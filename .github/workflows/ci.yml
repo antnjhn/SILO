@@ -36,7 +36,8 @@ jobs:
 
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          # The workspace root owns the lockfile and target directory now.
+          workspaces: "."
 
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-latest'
@@ -47,26 +48,23 @@ jobs:
       - name: npm install
         run: npm ci
 
+      # Scoped to the Tauri package: the existing tree is not rustfmt-clean, and
+      # a blanket `cargo fmt` would be a mechanical reformatting sweep.
       - name: cargo fmt --check (advisory, does not fail the build)
         continue-on-error: true
-        working-directory: src-tauri
-        run: cargo fmt --check
+        run: cargo fmt -p silo --check
 
       - name: cargo clippy
-        working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy -p silo --all-targets -- -D warnings
 
       - name: cargo test
-        working-directory: src-tauri
-        run: cargo test
+        run: cargo test -p silo
 
       - name: Build smoke test
-        working-directory: src-tauri
-        run: cargo build
+        run: cargo build -p silo
 
       - name: cargo audit (advisory, does not fail the build)
         continue-on-error: true
-        working-directory: src-tauri
         run: |
           cargo install cargo-audit --locked
           cargo audit
@@ -74,6 +72,65 @@ jobs:
       - name: npm audit (advisory, does not fail the build)
         continue-on-error: true
         run: npm audit
+
+  native-iced:
+    name: native Iced shell
+    # Windows only: the Iced target is the Windows replacement frontend, and its
+    # windowing backend would need X11/Wayland headers on Linux for no gain here.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+
+      - name: cargo fmt --check (silo-iced)
+        run: cargo fmt -p silo-iced --check
+
+      - name: cargo clippy (silo-iced)
+        run: cargo clippy -p silo-iced --all-targets -- -D warnings
+
+      - name: cargo test (silo-iced)
+        run: cargo test -p silo-iced
+
+      - name: cargo build (silo-iced)
+        run: cargo build -p silo-iced
+
+  msrv:
+    name: MSRV ${{ matrix.rust }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        rust:
+          - "1.88.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+          key: msrv-${{ matrix.rust }}
+
+      # The repository's rust-toolchain.toml selects stable, and a rustup
+      # directory override does not beat that file. RUSTUP_TOOLCHAIN does, so the
+      # declared floor is what actually gets compiled here.
+      - name: cargo check at the declared minimum
+        env:
+          RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+        run: |
+          rustc --version
+          cargo check -p silo
+          cargo check -p silo-iced
 
   renderer-modules:
     name: renderer ES module check

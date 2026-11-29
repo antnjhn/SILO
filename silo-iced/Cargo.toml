@@ -1,0 +1,44 @@
+[package]
+name = "silo-iced"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "SILO's native Iced frontend"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Iced 0.14 is the version that requires Rust 1.88, which sets this workspace's
+# minimum supported version. Only the GPU renderer and the thread-pool executor
+# are enabled: the software renderer and the web-compat colour path are not part
+# of SILO's target. `image` provides the widget that draws decoded artwork.
+iced = { version = "0.14", default-features = false, features = ["wgpu", "thread-pool", "image"] }
+
+# The library domain and its on-disk JSON, shared with the Tauri application.
+silo-core = { path = "../silo-core" }
+
+# The OS layer shared with the Tauri application: executable discovery, process
+# launching and identity, and session state. The views never import it; only the
+# application state and the off-thread launch task do.
+silo-platform = { path = "../silo-platform" }
+
+# Artwork is decoded by us, not by the renderer, so decoded memory can be bounded
+# and cached explicitly. Only the formats SILO itself accepts are enabled.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+
+# Native controller input. gilrs normalises pads across vendors (face buttons by
+# position, standard axes) so the mapping is not tied to one manufacturer. The
+# default `wgi` backend is the Windows.Gaming.Input path, which also covers pads
+# XInput does not enumerate; enabling `xinput` as well would report a duplicated
+# gamepad for every controller, so exactly one backend is used.
+gilrs = "0.11"
+
+# The platform application-data directory, so the native frontend opens the same
+# library the Tauri application writes.
+dirs = "6"
+# Archive timestamps use the same local-time format as the desktop application.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[dev-dependencies]
+# Tests build fixture records with the same JSON shape the library uses.
+serde_json = "1"

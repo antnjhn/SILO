@@ -1,0 +1,2445 @@
+//! Rendering for the native library.
+//!
+//! Layout and colour follow the shipping interface: full-bleed background
+//! artwork under a heavy scrim, the game logo held left of centre, and — only in
+//! details — a row of statistics and the action dock immediately to its right.
+//! Colours come from `src/renderer/tokens.css`.
+//!
+//! Every dimension is computed from the window's content size rather than left to
+//! `Fill`. A chain of `Fill` heights inside a `Stack` measured against more space
+//! than the window has, which pushed the interface below the bottom edge; fixed
+//! offsets from the viewport keep it in place and adapt when the window resizes.
+
+use iced::widget::{Space, Stack, button, container, image, row, text};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Shadow, Theme};
+use silo_core::Game;
+use silo_core::saveguard::BackupSnapshot;
+use std::sync::OnceLock;
+
+use crate::action::LibraryMode;
+use crate::app::{DockAction, EditField, LaunchTargetChoice, LibraryStatus, Message, Silo};
+use crate::format;
+use crate::game_actions::Availability;
+use crate::navigation::{Modal, ModalChoice, ModalState, Route};
+use crate::settings::{Row, Section, SettingsMessage};
+use crate::stats::{ChartKind, StatsMessage, StatsRange, StatsView};
+
+/// `--bg` / `--surface-0`: the app base.
+const BACKDROP: Color = Color::from_rgb(0.0, 0.0, 0.0);
+/// `--surface-1`: the raised surface the action bar sits on.
+const DOCK_SURFACE: Color = Color::from_rgb(0.039, 0.039, 0.039);
+/// `--surface-3`: hover.
+const DOCK_HOVER: Color = Color::from_rgb(0.098, 0.098, 0.098);
+/// `--hairline`.
+const HAIRLINE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.10);
+/// `--text`.
+const TEXT: Color = Color::from_rgb(0.929, 0.929, 0.929);
+/// `--text-muted`.
+const MUTED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.55);
+/// `--text-faint`, used for the small uppercase labels.
+const FAINT: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.42);
+/// `--accent`: the restrained ivory accent used as the focus fill.
+const ACCENT: Color = Color::from_rgb(0.910, 0.910, 0.933);
+/// `--accent-ink`: text drawn on the accent.
+const ACCENT_INK: Color = Color::from_rgb(0.0, 0.0, 0.0);
+
+const PADDING: f32 = 40.0;
+const HEADER_HEIGHT: f32 = 18.0;
+const FOOTER_HEIGHT: f32 = 16.0;
+const LOGO_WIDTH: f32 = 340.0;
+const LOGO_HEIGHT: f32 = 150.0;
+/// `#details-actions .action-bar .action-dock-btn` height.
+const DOCK_BUTTON_HEIGHT: f32 = 44.0;
+/// The bar the buttons sit in (`#details-actions > .action-bar`).
+const DOCK_BAR_HEIGHT: f32 = 56.0;
+/// `#details-stats` gap.
+const STAT_GAP: f32 = 56.0;
+const ROW_GAP: f32 = 32.0;
+/// Kept free at the right edge so a long value cannot touch the window border.
+/// Upper bound for the details column: statistics, dock and hints.
+const ROW_HEIGHT_ESTIMATE: f32 = 190.0;
+/// Bottom inset, measured from the window edge, for the hint line.
+const BOTTOM_RESERVE: f32 = 44.0;
+
+/// Sizes derived from the window, so the same code works at 1280×720 and at a
+/// smaller resized window.
+#[derive(Debug, Clone, Copy)]
+struct Metrics {
+    /// Distance from the header to the now-playing row.
+    row_top: f32,
+    logo_height: f32,
+}
+
+impl Metrics {
+    fn for_viewport(size: iced::Size) -> Self {
+        let usable_height = (size.height - PADDING * 2.0).max(240.0);
+
+        // The row plus the hint line beneath it, and the inset that keeps them off
+        // the window edge. The offset can never be larger than the space left.
+        let group_height = ROW_HEIGHT_ESTIMATE + 20.0 + FOOTER_HEIGHT;
+        let row_top =
+            (usable_height * 0.5).min((usable_height - group_height - BOTTOM_RESERVE).max(0.0));
+
+        Self {
+            row_top,
+            logo_height: LOGO_HEIGHT.min(usable_height * 0.32),
+        }
+    }
+}
+
+pub fn view(state: &Silo) -> Element<'_, Message> {
+    let viewport = state.viewport();
+    let metrics = Metrics::for_viewport(viewport);
+
+    // Every layer is pinned to the exact viewport. A `Fill` child of a `Stack`
+    // measures against unbounded space, which made `Cover` scale the wallpaper
+    // far past the window and left the overlay larger than the visible area.
+    let base: Element<'_, Message> = Stack::new()
+        .push(
+            container(backdrop(state))
+                .width(Length::Fixed(viewport.width))
+                .height(Length::Fixed(viewport.height))
+                .style(|_: &Theme| container::Style {
+                    background: Some(Background::Color(BACKDROP)),
+                    ..container::Style::default()
+                }),
+        )
+        // A `Stack` lays its children out with unbounded space, so `Fill` inside
+        // it resolves against infinity and the interface drew past the window's
+        // right and bottom edges. The content is therefore given the viewport's
+        // exact size.
+        .push(
+            container(content(state, metrics))
+                .width(Length::Fixed(viewport.width))
+                .height(Length::Fixed(viewport.height)),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+
+    // A dialog is drawn over the whole interface, never instead of it: the
+    // library stays visible behind the scrim, and every dimension of the card is
+    // derived from the same viewport the rest of the layout uses.
+    match state.modal() {
+        None => base,
+        Some(modal) => Stack::new()
+            .push(base)
+            // A stack measures children against unbounded space, so the overlay
+            // is pinned to the viewport exactly like the content underneath it.
+            // Without this the card is centred inside an infinite area and a
+            // taller dialog (the three-button removal options) is pushed past the
+            // bottom edge.
+            .push(
+                container(modal_layer(state, modal))
+                    .width(Length::Fixed(viewport.width))
+                    .height(Length::Fixed(viewport.height)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+    }
+}
+
+fn backdrop(state: &Silo) -> Element<'_, Message> {
+    match state.wallpaper() {
+        Some(handle) => image(handle.clone())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(ContentFit::Cover)
+            .opacity(state.fade())
+            .into(),
+        None => Space::new().width(Length::Fill).height(Length::Fill).into(),
+    }
+}
+
+/// Card metrics. Every number is derived from the window: the card never asks
+/// for more room than the interface has, so it cannot clip or overflow.
+const MODAL_MAX_WIDTH: f32 = 560.0;
+const MODAL_MIN_WIDTH: f32 = 300.0;
+// The card stays clear of the window edge even when Windows scales the window
+// and part of it sits near the screen bottom: the body is scrollable, so a
+// shorter card never hides a button.
+const MODAL_MAX_HEIGHT: f32 = 560.0;
+const MODAL_MIN_HEIGHT: f32 = 240.0;
+const MODAL_PADDING: f32 = 24.0;
+const MODAL_BUTTON_HEIGHT: f32 = 38.0;
+const MODAL_BUTTON_GAP: f32 = 8.0;
+/// Title, description, status line and hints around the scrollable body.
+const MODAL_CHROME: f32 = 210.0;
+
+fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Message> {
+    let size = state.viewport();
+    let card_width = (size.width - 96.0).clamp(MODAL_MIN_WIDTH, MODAL_MAX_WIDTH);
+    let max_height = (size.height - 96.0).clamp(MODAL_MIN_HEIGHT, MODAL_MAX_HEIGHT);
+
+    let choices = modal.modal().choices();
+    let buttons = choices.len() as f32 * (MODAL_BUTTON_HEIGHT + MODAL_BUTTON_GAP);
+    let body = (max_height - MODAL_CHROME - buttons).max(40.0);
+    let card_height = MODAL_CHROME + buttons + body;
+
+    let card = container(
+        iced::widget::column![
+            text(modal.modal().title()).size(20).color(TEXT),
+            text(modal.modal().description())
+                .size(12)
+                .color(MUTED)
+                .width(Length::Fill),
+            viewport_scroll(modal_details(state, modal), body),
+            modal_status(state),
+            modal_buttons(modal),
+            text(modal_hints(state)).size(11).color(FAINT),
+        ]
+        .spacing(12),
+    )
+    .width(Length::Fixed(card_width))
+    .height(Length::Fixed(card_height))
+    .padding(MODAL_PADDING)
+    .style(|_: &Theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(0.055, 0.055, 0.065))),
+        border: Border {
+            color: HAIRLINE,
+            width: 1.0,
+            radius: 14.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
+            offset: iced::Vector::new(0.0, 18.0),
+            blur_radius: 48.0,
+        },
+        ..container::Style::default()
+    });
+
+    Stack::new()
+        .push(
+            container(Space::new().width(Length::Fill).height(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_: &Theme| container::Style {
+                    // Heavier than the browsing scrim: the library is visibly
+                    // inert while a dialog owns input.
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.72))),
+                    ..container::Style::default()
+                }),
+        )
+        .push(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// A scrollable body with an exact height. `Fill` inside a `Stack` measures
+/// against infinity, so the height is passed in rather than left to layout.
+fn viewport_scroll<'a>(content: Element<'a, Message>, height: f32) -> Element<'a, Message> {
+    iced::widget::scrollable(content)
+        .width(Length::Fill)
+        .height(Length::Fixed(height))
+        .into()
+}
+
+fn field<'a>(label: &'static str, value: Option<String>) -> Element<'a, Message> {
+    let value = value.unwrap_or_else(|| "Not set".to_string());
+    iced::widget::column![
+        text(label).size(10).color(FAINT),
+        text(value).size(12).color(TEXT)
+    ]
+    .spacing(3)
+    .into()
+}
+
+/// One editable text row. Enter saves the dialog; the field itself only reports
+/// the new text, so validation and the write stay in one place.
+fn edit_input<'a>(
+    id: &'static str,
+    label: &'static str,
+    value: &'a str,
+    to_message: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    iced::widget::column![
+        text(label).size(10).color(FAINT),
+        iced::widget::text_input("", value)
+            .id(iced::widget::Id::new(id))
+            .size(12)
+            .padding(6)
+            .on_input(to_message)
+            .on_submit(Message::EditCommit)
+    ]
+    .spacing(3)
+    .into()
+}
+
+/// The Edit dialog: the fields the Tauri modal edits, with the same stored
+/// names and the same launch-target choices. Fonts, colours and artwork stay in
+/// the desktop application because choosing them needs its file pickers.
+fn edit_form<'a>(state: &'a Silo) -> Element<'a, Message> {
+    let Some(draft) = state.edit_draft() else {
+        return text("No game is selected.").size(12).color(MUTED).into();
+    };
+
+    let targets = LaunchTargetChoice::ALL
+        .iter()
+        .map(|choice| {
+            let selected = draft.launch_target == *choice;
+            button(text(choice.label()).size(12))
+                .padding([6, 14])
+                .on_press(Message::EditLaunchTarget(*choice))
+                .style(move |_theme: &Theme, status| dock_style(selected, status, TEXT))
+                .into()
+        })
+        .collect::<Vec<Element<'a, Message>>>();
+
+    iced::widget::column![
+        edit_input(
+            "edit-name",
+            "GAME",
+            &draft.name,
+            |value| Message::EditField(EditField::Name, value)
+        ),
+        edit_input("edit-exe", "EXECUTABLE", &draft.exe_path, |value| {
+            Message::EditField(EditField::Executable, value)
+        }),
+        edit_input("edit-save", "SAVE FOLDER", &draft.save_path, |value| {
+            Message::EditField(EditField::SaveFolder, value)
+        }),
+        edit_input(
+            "edit-tags",
+            "TAGS (COMMA SEPARATED)",
+            &draft.tags,
+            |value| Message::EditField(EditField::Tags, value),
+        ),
+        edit_input(
+            "edit-backups",
+            "BACKUPS (1-50)",
+            &draft.backup_count,
+            |value| { Message::EditField(EditField::Backups, value) }
+        ),
+        iced::widget::column![
+            text("LAUNCH TARGET").size(10).color(FAINT),
+            row(targets).spacing(8),
+        ]
+        .spacing(3),
+        text(if draft.saving {
+            "Saving…"
+        } else {
+            "Type in a field, then press Enter or Save changes. Esc cancels."
+        })
+        .size(11)
+        .color(FAINT),
+    ]
+    .spacing(10)
+    .into()
+}
+
+/// The whole-library Export and Import dialogs. Both are driven by the same
+/// state; only the rows below the path field differ.
+fn transfer_body<'a>(state: &'a Silo) -> Element<'a, Message> {
+    let Some(transfer) = state.transfer() else {
+        return text("Preparing the library dialog…")
+            .size(12)
+            .color(MUTED)
+            .into();
+    };
+
+    let label = match transfer.mode {
+        crate::app::TransferMode::Export => "DESTINATION",
+        crate::app::TransferMode::Import => "ARCHIVE",
+    };
+    // Enter in the path field does the next useful thing: validate an archive
+    // first, then import the validated one. That keeps the whole flow usable
+    // without a mouse while the field retains keyboard focus.
+    let submit = match transfer.mode {
+        crate::app::TransferMode::Export => Message::TransferCommit,
+        crate::app::TransferMode::Import if transfer.import.is_some() => Message::TransferCommit,
+        crate::app::TransferMode::Import => Message::TransferInspect,
+    };
+    let path_field = iced::widget::column![
+        text(label).size(10).color(FAINT),
+        iced::widget::text_input("", &transfer.path)
+            .id(iced::widget::Id::new("transfer-path"))
+            .size(12)
+            .padding(6)
+            .on_input(Message::TransferPath)
+            .on_submit(submit),
+    ]
+    .spacing(3);
+
+    let mut rows: Vec<Element<'a, Message>> = vec![path_field.into()];
+
+    if let Some(problem) = &transfer.problem {
+        rows.push(
+            text(problem.clone())
+                .size(12)
+                .color(ACCENT)
+                .width(Length::Fill)
+                .into(),
+        );
+    }
+
+    match transfer.mode {
+        crate::app::TransferMode::Export => {
+            if transfer.loading {
+                rows.push(
+                    text("Reading what would be exported…")
+                        .size(12)
+                        .color(MUTED)
+                        .into(),
+                );
+            } else if let Some(preview) = &transfer.export {
+                rows.push(field(
+                    "INCLUDED",
+                    Some(format!(
+                        "{} game(s) · {} backup archive(s) · {} file(s)",
+                        preview.games, preview.backups, preview.files
+                    )),
+                ));
+                rows.push(field(
+                    "ESTIMATED SIZE",
+                    Some(format!(
+                        "{} total, {} of backups{}",
+                        format::bytes(preview.bytes),
+                        format::bytes(preview.backup_bytes),
+                        if preview.skipped > 0 {
+                            format!(" · {} runtime file(s) excluded", preview.skipped)
+                        } else {
+                            String::new()
+                        }
+                    )),
+                ));
+                rows.push(field(
+                    "CONTENTS",
+                    Some(
+                        "games.json, saved settings without the API key, sessions, artwork and \
+                         every SaveGuard backup ZIP."
+                            .to_string(),
+                    ),
+                ));
+            }
+        }
+        crate::app::TransferMode::Import => {
+            if transfer.loading {
+                rows.push(text("Inspecting the archive…").size(12).color(MUTED).into());
+            } else if let Some(preview) = &transfer.import {
+                rows.push(field(
+                    "ARCHIVE CONTENTS",
+                    Some(format!(
+                        "{} game(s) · {} backup archive(s) · {} file(s) · {}{}",
+                        preview.games.len(),
+                        preview.backups,
+                        preview.files,
+                        format::bytes(preview.bytes),
+                        if preview.legacy {
+                            " · legacy archive (no manifest)"
+                        } else {
+                            " · verified manifest"
+                        }
+                    )),
+                ));
+                rows.push(field(
+                    "CONFLICTS",
+                    Some(if preview.conflicts() == 0 {
+                        "No game in the archive is already in this library.".to_string()
+                    } else {
+                        format!(
+                            "{} game(s) already exist. Choose whether to keep the live metadata \
+                             or replace it.",
+                            preview.conflicts()
+                        )
+                    }),
+                ));
+
+                for game in &preview.games {
+                    let action = if game.existing {
+                        if transfer.replace_existing {
+                            "REPLACE"
+                        } else {
+                            "EXISTS · KEEP"
+                        }
+                    } else {
+                        "NEW"
+                    };
+                    rows.push(
+                        row![
+                            text(action).size(9).color(FAINT).width(Length::Fixed(84.0)),
+                            text(game.name.clone())
+                                .size(12)
+                                .color(TEXT)
+                                .width(Length::Fill),
+                            text(format!("{} backup(s)", game.backups))
+                                .size(10)
+                                .color(MUTED),
+                            // The scrollbar is drawn over the content edge; keep
+                            // the count clear of it instead of clipping.
+                            Space::new().width(Length::Fixed(14.0)),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill)
+                        .into(),
+                    );
+                }
+
+                rows.push(
+                    iced::widget::checkbox(transfer.replace_existing)
+                        .label("Replace metadata of games that already exist")
+                        .size(14)
+                        .text_size(12)
+                        .on_toggle(Message::TransferReplaceExisting)
+                        .into(),
+                );
+                if preview.settings_present {
+                    rows.push(
+                        iced::widget::checkbox(transfer.import_settings)
+                            .label("Import settings (the API key is never imported)")
+                            .size(14)
+                            .text_size(12)
+                            .on_toggle(Message::TransferImportSettings)
+                            .into(),
+                    );
+                }
+                rows.push(
+                    text(format!(
+                        "Backups are added, never overwritten; a duplicate name gains a suffix. \
+                         {} artwork file(s) are included. Session history is not merged.",
+                        preview.wallpapers
+                    ))
+                    .size(10)
+                    .color(FAINT)
+                    .width(Length::Fill)
+                    .into(),
+                );
+            } else {
+                rows.push(
+                    text("Type the path to a SILO library ZIP, then choose Inspect archive.")
+                        .size(12)
+                        .color(MUTED)
+                        .into(),
+                );
+            }
+        }
+    }
+
+    if let Some(result) = &transfer.result {
+        rows.push(
+            text(result.clone())
+                .size(12)
+                .color(TEXT)
+                .width(Length::Fill)
+                .into(),
+        );
+    }
+
+    iced::widget::column(rows).spacing(10).into()
+}
+
+fn describe_backup(snapshot: &BackupSnapshot) -> String {
+    let label = snapshot
+        .custom_name
+        .clone()
+        .unwrap_or_else(|| snapshot.timestamp.clone());
+    format!(
+        "{} · {} · {}",
+        label,
+        snapshot.timestamp,
+        format::bytes(snapshot.size_bytes)
+    )
+}
+
+fn backup_file_count(state: &Silo) -> usize {
+    state
+        .backup()
+        .map(|backup| backup.existing_files)
+        .unwrap_or(0)
+}
+
+/// The SaveGuard dialog: a list of real archives with the selected one marked.
+/// Rows are clickable and left/right selects them from the keyboard or pad; no
+/// path is read here.
+fn saveguard_body<'a>(state: &'a Silo, game: &'a Game) -> Element<'a, Message> {
+    let Some(backup) = state.backup() else {
+        return text("Loading SaveGuard…").size(12).color(MUTED).into();
+    };
+
+    // The archive list comes first: it is the dialog's primary content, and the
+    // fixed-height body puts anything below it out of sight on a small window.
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+
+    if let Some(problem) = &backup.problem {
+        rows.push(
+            text(problem.clone())
+                .size(12)
+                .color(ACCENT)
+                .width(Length::Fill)
+                .into(),
+        );
+    }
+
+    if backup.loading {
+        rows.push(text("Reading backups…").size(12).color(MUTED).into());
+    } else if backup.snapshots.is_empty() {
+        rows.push(
+            text("No backups yet. Create one to capture the current save folder.")
+                .size(12)
+                .color(MUTED)
+                .into(),
+        );
+    } else {
+        rows.push(
+            text(format!(
+                "{} backup(s) — selected {}/{}",
+                backup.snapshots.len(),
+                backup.selected + 1,
+                backup.snapshots.len()
+            ))
+            .size(10)
+            .color(FAINT)
+            .into(),
+        );
+        for (index, snapshot) in backup.snapshots.iter().enumerate() {
+            rows.push(backup_row(snapshot, index == backup.selected, index));
+        }
+    }
+
+    rows.push(field("GAME", Some(game.name.clone())));
+    rows.push(field("SAVE FOLDER", game.save_path.clone()));
+    rows.push(field(
+        "LIVE FILES",
+        Some(format!(
+            "{} file(s) in the save folder",
+            backup.existing_files
+        )),
+    ));
+
+    iced::widget::column(rows).spacing(8).into()
+}
+
+fn backup_row<'a>(snapshot: &BackupSnapshot, selected: bool, index: usize) -> Element<'a, Message> {
+    let label = snapshot
+        .custom_name
+        .clone()
+        .unwrap_or_else(|| snapshot.timestamp.clone());
+    let kind = if snapshot.is_auto { "AUTO" } else { "MANUAL" };
+    // The selected row is filled with the accent, so its text has to use the
+    // accent ink; the button style alone cannot reach the child text widgets.
+    let ink = if selected { ACCENT_INK } else { TEXT };
+    let soft = if selected { ACCENT_INK } else { MUTED };
+    let faint = if selected { ACCENT_INK } else { FAINT };
+    button(
+        row![
+            text(kind).size(9).color(faint).width(Length::Fixed(50.0)),
+            text(label).size(12).color(ink).width(Length::Fill),
+            text(format::bytes(snapshot.size_bytes))
+                .size(11)
+                .color(soft),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([7, 10])
+    .on_press(Message::BackupSelected(index))
+    .style(move |_theme: &Theme, status| dock_style(selected, status, TEXT))
+    .into()
+}
+
+/// The body of a dialog. Read-only dialogs only read the loaded `Game`; no path
+/// is touched, resolved or checked here.
+fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Message> {
+    // The library transfer dialogs belong to the whole library, not to the
+    // selected game, so they are rendered before the game lookup.
+    if matches!(modal.modal(), Modal::ExportLibrary | Modal::ImportLibrary) {
+        return transfer_body(state);
+    }
+    if modal.modal() == Modal::CloseConfirmation {
+        return iced::widget::column![
+            field("CLOSE BEHAVIOUR", Some("Ask every time".to_string())),
+            text("Change this in Settings → Window.")
+                .size(11)
+                .color(FAINT),
+        ]
+        .spacing(10)
+        .into();
+    }
+    let Some(game) = state.selected() else {
+        return text("No game is selected.").size(12).color(MUTED).into();
+    };
+
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    match modal.modal() {
+        Modal::Edit => return edit_form(state),
+        Modal::Restore | Modal::Backup => return saveguard_body(state, game),
+        Modal::ExportLibrary | Modal::ImportLibrary => return transfer_body(state),
+        Modal::RestoreConfirmation => {
+            rows.push(field("GAME", Some(game.name.clone())));
+            rows.push(field("SAVE FOLDER", game.save_path.clone()));
+            match state.backup().and_then(|backup| backup.selected_snapshot()) {
+                Some(snapshot) => {
+                    rows.push(field("BACKUP", Some(describe_backup(snapshot))));
+                    rows.push(field(
+                        "CURRENT FILES",
+                        Some(format!(
+                            "{} in the live save folder",
+                            backup_file_count(state)
+                        )),
+                    ));
+                }
+                None => rows.push(field("BACKUP", Some("None selected".to_string()))),
+            }
+            rows.push(field(
+                "SAFETY SNAPSHOT",
+                Some(
+                    "The current save folder is archived before anything is replaced. Its \
+                     files can be restored from that snapshot."
+                        .to_string(),
+                ),
+            ));
+        }
+        Modal::DeleteOptions
+        | Modal::Uninstall
+        | Modal::RemoveConfirmation
+        | Modal::UninstallConfirmation
+        | Modal::DeleteConfirmation => return removal_body(state, game, modal.modal()),
+        // Handled above, before the game lookup: closing has no game context.
+        Modal::CloseConfirmation => {}
+    }
+
+    iced::widget::column(rows).spacing(10).into()
+}
+
+/// The removal dialogs: options, uninstaller review, and the three separate
+/// confirmations.
+///
+/// Only values the services already produced are shown. The view never resolves
+/// a path, lists a folder or checks whether a target is safe.
+fn removal_body<'a>(state: &'a Silo, game: &'a Game, modal: Modal) -> Element<'a, Message> {
+    let removal = state.removal();
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    rows.push(field("GAME", Some(game.name.clone())));
+
+    match modal {
+        Modal::DeleteOptions => {
+            rows.push(field("EXECUTABLE", game.exe_path.clone()));
+            rows.push(field(
+                "BACKUPS",
+                game.backup_count
+                    .map(|count| format!("{count} stored in SILO")),
+            ));
+            rows.push(removal_note(
+                "Choose one option below. Each opens its own confirmation; choosing here does nothing on its own.",
+            ));
+        }
+        Modal::Uninstall => {
+            match removal {
+                Some(state) if state.discovering => {
+                    rows.push(removal_note("Searching the game folder…"))
+                }
+                Some(state) if state.offers.is_empty() => rows.push(removal_note(
+                    "No uninstaller was found directly inside this game's folder.",
+                )),
+                Some(state) => {
+                    rows.push(removal_note(format!(
+                        "{} uninstaller(s) found — selected {}/{}",
+                        state.offers.len(),
+                        state.selected_offer + 1,
+                        state.offers.len()
+                    )));
+                    for (index, offer) in state.offers.iter().enumerate() {
+                        rows.push(uninstaller_row(
+                            &offer.file_name,
+                            index,
+                            index == state.selected_offer,
+                        ));
+                    }
+                }
+                None => {}
+            }
+            rows.push(removal_note(
+                "SILO starts the selected file directly, with no arguments and no shell.",
+            ));
+        }
+        Modal::RemoveConfirmation => {
+            rows.push(field("INSTALLATION", Some("Left untouched".to_string())));
+            rows.push(field("SAVEGUARD BACKUPS", Some("Kept".to_string())));
+            rows.push(field("ARTWORK", Some("Kept".to_string())));
+            rows.push(removal_note(
+                "Only the library entry is removed. The game stays installed.",
+            ));
+        }
+        Modal::UninstallConfirmation => {
+            let uninstaller = removal
+                .and_then(|state| state.selected_offer())
+                .map(|offer| offer.file_name.clone())
+                .unwrap_or_else(|| "None selected".to_string());
+            rows.push(field("UNINSTALLER", Some(uninstaller)));
+            rows.push(field("EXECUTABLE", game.exe_path.clone()));
+            rows.push(field("SAVEGUARD BACKUPS", Some("Kept".to_string())));
+            rows.push(removal_note(
+                "The uninstaller decides what it removes. SILO reports its exit code and re-checks the installation before anything else changes.",
+            ));
+        }
+        Modal::DeleteConfirmation => {
+            rows.push(field(
+                "TARGET FOLDER",
+                removal.and_then(|state| state.plan.as_ref()).map(|plan| {
+                    // The platform validates the canonical form; the display drops
+                    // the `\\?\` prefix so the path stays readable.
+                    silo_core::removal::comparable(&plan.target)
+                        .display()
+                        .to_string()
+                }),
+            ));
+            if let Some(plan) = removal.and_then(|state| state.plan.as_ref()) {
+                rows.push(field(
+                    "CONTENTS",
+                    Some(format!(
+                        "{} file(s) · {}",
+                        plan.files,
+                        format::bytes(plan.bytes)
+                    )),
+                ));
+                if !plan.links.is_empty() {
+                    rows.push(field(
+                        "LINKS",
+                        Some(format!(
+                            "{} link(s) inside will be removed as links, never followed",
+                            plan.links.len()
+                        )),
+                    ));
+                }
+            }
+            if removal.is_some_and(|state| state.validating) {
+                rows.push(removal_note("Validating the target…"));
+            }
+            rows.push(field(
+                "SAVEGUARD BACKUPS",
+                Some("Kept outside the folder".to_string()),
+            ));
+            rows.push(removal_note(
+                "Permanently deletes the folder above. Nothing outside it is touched.",
+            ));
+        }
+        _ => {}
+    }
+
+    if let Some(removal) = removal {
+        if let Some(progress) = &removal.progress {
+            rows.push(text(progress.clone()).size(11).color(ACCENT).into());
+        }
+        if let Some(problem) = &removal.problem {
+            rows.push(
+                text(problem.clone())
+                    .size(11)
+                    .color(ACCENT)
+                    .width(Length::Fill)
+                    .into(),
+            );
+        }
+        if let Some(result) = &removal.result {
+            rows.push(
+                text(result.clone())
+                    .size(11)
+                    .color(TEXT)
+                    .width(Length::Fill)
+                    .into(),
+            );
+        }
+    }
+
+    iced::widget::column(rows).spacing(8).into()
+}
+
+fn removal_note(message: impl Into<String>) -> Element<'static, Message> {
+    text(message.into())
+        .size(11)
+        .color(MUTED)
+        .width(Length::Fill)
+        .into()
+}
+
+fn uninstaller_row(file_name: &str, index: usize, selected: bool) -> Element<'static, Message> {
+    let ink = if selected { ACCENT_INK } else { TEXT };
+    button(text(file_name.to_string()).size(13).color(ink))
+        .width(Length::Fill)
+        .padding([7, 10])
+        .on_press(Message::RemovalOffer(index))
+        .style(move |_theme: &Theme, status| dock_style(selected, status, TEXT))
+        .into()
+}
+
+/// One status line: the reason the focused action cannot run, a write in
+/// progress, or the result of one.
+fn modal_status<'a>(state: &'a Silo) -> Element<'a, Message> {
+    if let Some(progress) = state
+        .transfer()
+        .and_then(|transfer| transfer.progress.clone())
+    {
+        return text(progress).size(11).color(ACCENT).into();
+    }
+    if state.notice().is_empty() {
+        let hint = match state.modal().map(ModalState::modal) {
+            Some(Modal::Backup | Modal::Restore) => {
+                "Archives stay inside SILO's backup folder. Restoring snapshots the live \
+                 saves first."
+            }
+            Some(Modal::RestoreConfirmation) => {
+                "The archive is verified while it is extracted into a staging folder, before \
+                 the live saves are touched."
+            }
+            Some(Modal::ExportLibrary) => {
+                "The archive is written to a temporary file, verified, then renamed into place."
+            }
+            Some(Modal::ImportLibrary) => {
+                "Validation and extraction happen in a staging folder; the live library changes \
+                 only when you choose Import library."
+            }
+            Some(Modal::DeleteOptions) => {
+                "Remove from SILO keeps the files. The uninstaller and permanent deletion each \
+                 ask for a separate confirmation."
+            }
+            Some(Modal::Uninstall) => "Only files already inside the game's folder are offered.",
+            Some(Modal::RemoveConfirmation) => {
+                "The installed game and its SaveGuard backups are left untouched."
+            }
+            Some(Modal::UninstallConfirmation) => {
+                "The uninstaller runs outside SILO; its own progress window is authoritative."
+            }
+            Some(Modal::DeleteConfirmation) => {
+                "The target was canonicalised and checked against the library; it is checked \
+                 again immediately before deletion."
+            }
+            Some(Modal::CloseConfirmation) => {
+                "Minimising keeps the launcher and any running session alive."
+            }
+            _ => "Changes are written through the shared library store.",
+        };
+        text(hint).size(11).color(FAINT)
+    } else {
+        text(state.notice().to_string()).size(11).color(ACCENT)
+    }
+    .into()
+}
+
+fn modal_buttons(modal: &ModalState) -> Element<'_, Message> {
+    let buttons = modal
+        .modal()
+        .choices()
+        .iter()
+        .enumerate()
+        .map(|(index, choice)| modal_button(*choice, index, modal.focus() == index))
+        .collect::<Vec<_>>();
+
+    iced::widget::column(buttons)
+        .spacing(MODAL_BUTTON_GAP)
+        .into()
+}
+
+fn modal_button(choice: ModalChoice, index: usize, focused: bool) -> Element<'static, Message> {
+    // Set the label colour explicitly: the filled (focused) button would
+    // otherwise inherit the light body text, which vanishes on the accent.
+    let label = if focused {
+        ACCENT_INK
+    } else {
+        availability_color(choice)
+    };
+    button(text(choice.label()).size(13).color(label))
+        .width(Length::Fill)
+        .height(Length::Fixed(MODAL_BUTTON_HEIGHT))
+        .padding(0)
+        .on_press(Message::ModalButton(index))
+        .style(move |_theme: &Theme, status| {
+            dock_style(focused, status, availability_color(choice))
+        })
+        .into()
+}
+
+/// How a dialog choice is coloured when it is not focused. Every choice is
+/// reachable — pressing one explains why it cannot act — but they never look
+/// like a working primary action.
+fn availability_color(choice: ModalChoice) -> Color {
+    if choice.is_cancel() { TEXT } else { MUTED }
+}
+
+fn modal_hints(state: &Silo) -> &'static str {
+    let lists_archives = matches!(
+        state.modal().map(ModalState::modal),
+        Some(Modal::Backup | Modal::Restore)
+    );
+    match (lists_archives, state.controller().is_some()) {
+        (true, true) => "← →  Backup      ↑ ↓  Buttons      A  Select      B  Close",
+        (true, false) => "← →  Backup      ↑ ↓  Buttons      Enter  Select      Esc  Close",
+        (false, true) => "A  Select      B  Close",
+        (false, false) => "Enter  Select      Esc  Close",
+    }
+}
+
+fn content(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
+    if state.route() == Route::Statistics {
+        return iced::widget::column![header(), stats_screen(state)]
+            .spacing(20)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(PADDING)
+            .into();
+    }
+
+    if state.route() == Route::Settings {
+        return iced::widget::column![header(), settings_screen(state)]
+            .spacing(20)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(PADDING)
+            .into();
+    }
+
+    let body = match state.status() {
+        LibraryStatus::Loading => notice_block(state, "Loading library…", ""),
+        LibraryStatus::Missing => notice_block(
+            state,
+            "No library found",
+            "Add a game in SILO, or point SILO_DATA_DIR at an existing library.",
+        ),
+        LibraryStatus::Failed(reason) => {
+            notice_block(state, "The library could not be read", reason)
+        }
+        LibraryStatus::Empty => notice_block(
+            state,
+            "The library is empty",
+            "Add a game in SILO to see it here.",
+        ),
+        LibraryStatus::Loaded => library(state, metrics),
+    };
+
+    iced::widget::column![header(), body]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(PADDING)
+        .into()
+}
+
+/// The renderer's icon assets, registered once and reused by every frame. They
+/// are the shipping PNGs from `src/renderer/assets/icons` (nav icons repainted
+/// white from their alpha mask, dock icons rasterised from the inline SVGs).
+fn icon(cell: &'static OnceLock<image::Handle>, bytes: &'static [u8]) -> image::Handle {
+    cell.get_or_init(|| image::Handle::from_bytes(bytes.to_vec()))
+        .clone()
+}
+
+fn nav_home_icon() -> image::Handle {
+    static ICON: OnceLock<image::Handle> = OnceLock::new();
+    icon(&ICON, include_bytes!("../assets/icons/nav-home.png"))
+}
+fn nav_import_icon() -> image::Handle {
+    static ICON: OnceLock<image::Handle> = OnceLock::new();
+    icon(&ICON, include_bytes!("../assets/icons/nav-import.png"))
+}
+fn nav_settings_icon() -> image::Handle {
+    static ICON: OnceLock<image::Handle> = OnceLock::new();
+    icon(&ICON, include_bytes!("../assets/icons/nav-settings.png"))
+}
+fn nav_stats_icon() -> image::Handle {
+    static ICON: OnceLock<image::Handle> = OnceLock::new();
+    icon(&ICON, include_bytes!("../assets/icons/nav-stats.png"))
+}
+fn dock_icon(action: DockAction) -> Option<image::Handle> {
+    static LAUNCH: OnceLock<image::Handle> = OnceLock::new();
+    static EDIT: OnceLock<image::Handle> = OnceLock::new();
+    static RESTORE: OnceLock<image::Handle> = OnceLock::new();
+    static BACKUP: OnceLock<image::Handle> = OnceLock::new();
+    static FAVOURITE: OnceLock<image::Handle> = OnceLock::new();
+    match action {
+        DockAction::Launch => Some(icon(&LAUNCH, include_bytes!("../assets/icons/launch.png"))),
+        DockAction::Edit => Some(icon(&EDIT, include_bytes!("../assets/icons/edit.png"))),
+        DockAction::Restore => Some(icon(
+            &RESTORE,
+            include_bytes!("../assets/icons/restore.png"),
+        )),
+        DockAction::Backup => Some(icon(&BACKUP, include_bytes!("../assets/icons/backup.png"))),
+        DockAction::Favourite => Some(icon(
+            &FAVOURITE,
+            include_bytes!("../assets/icons/favourite.png"),
+        )),
+        // Export and Import have no icon of their own in the reference dock.
+        DockAction::Export | DockAction::Import => None,
+    }
+}
+
+fn dock_icon_ink(action: DockAction) -> Option<image::Handle> {
+    static LAUNCH: OnceLock<image::Handle> = OnceLock::new();
+    static EDIT: OnceLock<image::Handle> = OnceLock::new();
+    static RESTORE: OnceLock<image::Handle> = OnceLock::new();
+    static BACKUP: OnceLock<image::Handle> = OnceLock::new();
+    static FAVOURITE: OnceLock<image::Handle> = OnceLock::new();
+    match action {
+        DockAction::Launch => Some(icon(
+            &LAUNCH,
+            include_bytes!("../assets/icons/launch-ink.png"),
+        )),
+        DockAction::Edit => Some(icon(&EDIT, include_bytes!("../assets/icons/edit-ink.png"))),
+        DockAction::Restore => Some(icon(
+            &RESTORE,
+            include_bytes!("../assets/icons/restore-ink.png"),
+        )),
+        DockAction::Backup => Some(icon(
+            &BACKUP,
+            include_bytes!("../assets/icons/backup-ink.png"),
+        )),
+        DockAction::Favourite => Some(icon(
+            &FAVOURITE,
+            include_bytes!("../assets/icons/favourite-ink.png"),
+        )),
+        DockAction::Export | DockAction::Import => None,
+    }
+}
+
+fn dock_message(action: DockAction) -> Message {
+    let index = DockAction::ALL
+        .iter()
+        .position(|candidate| *candidate == action)
+        .unwrap_or(0);
+    Message::Dock(index)
+}
+
+/// `.topnav-item`: a 60px hit area around a 30px icon, the accent underline on
+/// hover/focus, and a hairline divider between items.
+fn nav_item(handle: image::Handle, message: Message) -> Element<'static, Message> {
+    button(
+        image(handle)
+            .width(Length::Fixed(30.0))
+            .height(Length::Fixed(30.0))
+            .content_fit(ContentFit::Contain)
+            .opacity(0.9_f32),
+    )
+    .width(Length::Fixed(60.0))
+    .height(Length::Fixed(60.0))
+    .padding(0)
+    .on_press(message)
+    .style(|_theme: &Theme, status| {
+        let active = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: None,
+            text_color: if active { ACCENT } else { MUTED },
+            border: Border {
+                color: if active { ACCENT } else { Color::TRANSPARENT },
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    })
+    .into()
+}
+
+fn nav_divider() -> Element<'static, Message> {
+    container(Space::new())
+        .width(Length::Fixed(1.0))
+        .height(Length::Fixed(20.0))
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.13))),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn header() -> Element<'static, Message> {
+    // Centred four-item navigation, like `.topnav-items`: Home, Statistics,
+    // Import, Settings.
+    container(
+        row![
+            nav_item(
+                nav_home_icon(),
+                Message::Action(crate::action::UiAction::Back)
+            ),
+            nav_divider(),
+            nav_item(nav_stats_icon(), Message::OpenStats),
+            nav_divider(),
+            nav_item(nav_import_icon(), dock_message(DockAction::Import)),
+            nav_divider(),
+            nav_item(nav_settings_icon(), Message::OpenSettings),
+        ]
+        .spacing(26)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(60.0))
+    .align_x(Alignment::Center)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+// ── Statistics ────────────────────────────────────────────────────────────────
+// Ported from `src/renderer/js/stats.js` and the `.stats-*` rules in
+// `src/renderer/style.css`: four summary cards, a playtime chart, a sessions
+// chart, the most-played ranking, and the per-game list/detail view with the
+// recent sessions.
+
+const CARD_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.03);
+const CARD_BORDER: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
+const TRACK_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
+const PLOT_HEIGHT: f32 = 140.0;
+
+fn stats_screen(state: &Silo) -> Element<'_, Message> {
+    let stats = state.stats();
+
+    let tabs = row![
+        stats_tab(
+            StatsView::Overall.label(),
+            stats.view == StatsView::Overall,
+            Message::Stats(StatsMessage::View(StatsView::Overall)),
+        ),
+        stats_tab(
+            StatsView::Games.label(),
+            stats.view == StatsView::Games,
+            Message::Stats(StatsMessage::View(StatsView::Games)),
+        ),
+    ]
+    .spacing(0);
+
+    let body: Element<'_, Message> = match stats.view {
+        StatsView::Overall => stats_overall(state),
+        StatsView::Games => stats_games(state),
+    };
+
+    let status: Element<'_, Message> = if stats.loading {
+        text("Reading session history…")
+            .size(11)
+            .color(MUTED)
+            .into()
+    } else if let Some(error) = &stats.error {
+        text(error.clone()).size(11).color(ACCENT).into()
+    } else {
+        text(format!(
+            "{} session(s) tracked · history is stored locally.",
+            stats.sessions.len()
+        ))
+        .size(11)
+        .color(FAINT)
+        .into()
+    };
+
+    let back = button(text("← Back").size(12).color(MUTED))
+        .padding([7, 14])
+        .on_press(Message::Action(crate::action::UiAction::Back))
+        .style(|_theme: &Theme, status| dock_style(false, status, MUTED));
+
+    let card = container(
+        iced::widget::column![
+            text("Statistics").size(20).color(TEXT),
+            text("Session history & playtime, tracked locally. History begins from this version onward.")
+                .size(13)
+                .color(MUTED),
+            tabs,
+            iced::widget::scrollable(body)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            row![back, Space::new().width(Length::Fill), status]
+                .spacing(12)
+                .align_y(Alignment::Center),
+        ]
+        .spacing(16)
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding(32)
+    .style(|_: &Theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(0.055, 0.055, 0.065))),
+        border: Border {
+            color: HAIRLINE,
+            width: 1.0,
+            radius: 14.0.into(),
+        },
+        ..container::Style::default()
+    });
+
+    card.into()
+}
+
+fn stats_tab(label: &'static str, active: bool, message: Message) -> Element<'static, Message> {
+    let color = if active {
+        ACCENT
+    } else {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.60)
+    };
+    button(text(label).size(13).color(color))
+        .height(Length::Fixed(34.0))
+        .padding([0, 16])
+        .on_press(message)
+        .style(move |_theme: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if active {
+                    Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.12)
+                } else if hovered {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+                } else {
+                    Color::TRANSPARENT
+                })),
+                text_color: color,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 6.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            }
+        })
+        .into()
+}
+
+fn stat_card(value: String, label: &'static str) -> Element<'static, Message> {
+    container(
+        iced::widget::column![
+            text(value)
+                .size(28)
+                .font(crate::ui_font(iced::font::Weight::Semibold))
+                .color(Color::WHITE),
+            text(label).size(10).font(crate::mono_font()).color(FAINT),
+        ]
+        .spacing(8),
+    )
+    .width(Length::FillPortion(1))
+    .height(Length::Fixed(92.0))
+    .padding(20)
+    .align_y(Alignment::Center)
+    .style(|_: &Theme| container::Style {
+        background: Some(Background::Color(CARD_BG)),
+        border: Border {
+            color: CARD_BORDER,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+fn stats_overall(state: &Silo) -> Element<'_, Message> {
+    let games = state.games();
+    let stats = state.stats();
+
+    let total_minutes = games.iter().map(|game| game.playtime_minutes).sum::<u32>();
+    let total_sessions = games.iter().map(|game| game.session_count).sum::<u32>();
+    let played = games.iter().filter(|game| game.session_count > 0).count();
+
+    let cards = row![
+        stat_card(crate::stats::compact_time(total_minutes), "TOTAL PLAYTIME"),
+        stat_card(total_sessions.to_string(), "TOTAL SESSIONS"),
+        stat_card(played.to_string(), "GAMES PLAYED"),
+        stat_card(stats.active_days().to_string(), "DAYS ACTIVE"),
+    ]
+    .spacing(12)
+    .width(Length::Fill);
+
+    iced::widget::column![
+        cards,
+        stats_chart(state, ChartKind::Playtime, None),
+        stats_chart(state, ChartKind::Sessions, None),
+        stats_ranked(state),
+    ]
+    .spacing(28)
+    .width(Length::Fill)
+    .into()
+}
+
+/// One chart section: its title, the WEEK/MONTH toggle, the bars and the axis.
+fn stats_chart<'a>(
+    state: &'a Silo,
+    kind: ChartKind,
+    game_id: Option<&str>,
+) -> Element<'a, Message> {
+    let stats = state.stats();
+    let range = match kind {
+        ChartKind::Playtime => stats.playtime_range,
+        ChartKind::Sessions => stats.sessions_range,
+    };
+    let buckets = stats.buckets(game_id, range);
+    let sessions_metric = kind == ChartKind::Sessions;
+
+    let title = if sessions_metric {
+        "Sessions per Day"
+    } else {
+        "Playtime per Day"
+    };
+
+    let range_button = |label: &'static str, value: StatsRange| {
+        let active = range == value;
+        button(
+            text(label)
+                .size(10)
+                .font(crate::mono_font())
+                .color(if active { ACCENT } else { MUTED }),
+        )
+        .padding([4, 8])
+        .on_press(Message::Stats(StatsMessage::Range(kind, value)))
+        .style(move |_theme: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if active {
+                    Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.12)
+                } else if hovered {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+                } else {
+                    Color::TRANSPARENT
+                })),
+                text_color: if active { ACCENT } else { MUTED },
+                border: Border {
+                    color: if active { ACCENT } else { HAIRLINE },
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            }
+        })
+    };
+
+    let head = row![
+        text(title)
+            .size(14)
+            .font(crate::ui_font(iced::font::Weight::Semibold))
+            .color(Color::WHITE),
+        Space::new().width(Length::Fill),
+        range_button(StatsRange::Week.label(), StatsRange::Week),
+        range_button(StatsRange::Month.label(), StatsRange::Month),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    let has_any = buckets.iter().any(|bucket| bucket.count > 0);
+    let plot: Element<'a, Message> = if !has_any {
+        let hint = if sessions_metric {
+            "No sessions tracked yet."
+        } else {
+            "No playtime tracked yet."
+        };
+        container(
+            iced::widget::column![
+                text(hint).size(12).color(MUTED),
+                text("Launch a game — history appears after your first session.")
+                    .size(10)
+                    .color(FAINT),
+            ]
+            .spacing(6)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(PLOT_HEIGHT))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        let values: Vec<u32> = buckets
+            .iter()
+            .map(|bucket| {
+                if sessions_metric {
+                    bucket.count
+                } else {
+                    bucket.minutes
+                }
+            })
+            .collect();
+        let max = values.iter().copied().max().unwrap_or(0).max(1);
+
+        let bars = buckets
+            .iter()
+            .zip(values.iter())
+            .map(|(_bucket, value)| {
+                // A played day with no recorded minutes keeps a sliver, exactly
+                // like `renderChartBars`.
+                let height = if *value == 0 {
+                    0.0
+                } else {
+                    ((*value as f32 / max as f32) * PLOT_HEIGHT).max(4.0)
+                };
+                container(
+                    container(Space::new())
+                        .width(Length::Fill)
+                        .height(Length::Fixed(height))
+                        .style(|_: &Theme| container::Style {
+                            background: Some(Background::Color(Color::from_rgba(
+                                ACCENT.r, ACCENT.g, ACCENT.b, 0.75,
+                            ))),
+                            border: Border {
+                                color: Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: 2.0.into(),
+                            },
+                            ..container::Style::default()
+                        }),
+                )
+                .width(Length::FillPortion(1))
+                .height(Length::Fill)
+                .align_y(Alignment::End)
+                .into()
+            })
+            .collect::<Vec<Element<'a, Message>>>();
+
+        let label_every = if range == StatsRange::Week { 1 } else { 5 };
+        let axis = buckets
+            .iter()
+            .enumerate()
+            .map(|(index, bucket)| {
+                let label = if index % label_every == 0 {
+                    crate::stats::axis_label(bucket.day, range)
+                } else {
+                    String::new()
+                };
+                text(label)
+                    .size(9)
+                    .font(crate::mono_font())
+                    .color(FAINT)
+                    .width(Length::FillPortion(1))
+                    .align_x(Alignment::Center)
+                    .into()
+            })
+            .collect::<Vec<Element<'a, Message>>>();
+
+        iced::widget::column![
+            row(bars)
+                .spacing(2)
+                .height(Length::Fixed(PLOT_HEIGHT))
+                .align_y(Alignment::End)
+                .width(Length::Fill),
+            row(axis).spacing(2).width(Length::Fill),
+        ]
+        .spacing(6)
+        .width(Length::Fill)
+        .into()
+    };
+
+    iced::widget::column![head, plot]
+        .spacing(12)
+        .width(Length::Fill)
+        .into()
+}
+
+/// The Most Played ranking: position, name, a proportional track and the
+/// tracked time.
+fn stats_ranked(state: &Silo) -> Element<'_, Message> {
+    let mut ranked: Vec<&Game> = state
+        .games()
+        .iter()
+        .filter(|game| game.playtime_minutes > 0)
+        .collect();
+    ranked.sort_by_key(|game| std::cmp::Reverse(game.playtime_minutes));
+    ranked.truncate(8);
+
+    let head = iced::widget::column![
+        text("Most Played")
+            .size(14)
+            .font(crate::ui_font(iced::font::Weight::Semibold))
+            .color(Color::WHITE),
+        if ranked.is_empty() {
+            text("No playtime yet — launch a game to get started.")
+                .size(12)
+                .color(MUTED)
+        } else {
+            text("The eight games with the most recorded playtime.")
+                .size(11)
+                .color(FAINT)
+        },
+    ]
+    .spacing(4);
+
+    let max = ranked
+        .first()
+        .map(|game| game.playtime_minutes)
+        .unwrap_or(1)
+        .max(1);
+
+    let rows = ranked
+        .iter()
+        .enumerate()
+        .map(|(index, game)| {
+            let percent =
+                ((game.playtime_minutes as f32 / max as f32) * 100.0).clamp(0.0, 100.0) as u16;
+            let filled = percent.clamp(1, 100);
+            let track = container(
+                row![
+                    container(Space::new())
+                        .width(Length::FillPortion(filled))
+                        .height(Length::Fixed(4.0))
+                        .style(|_: &Theme| container::Style {
+                            background: Some(Background::Color(ACCENT)),
+                            ..container::Style::default()
+                        }),
+                    Space::new()
+                        .width(Length::FillPortion(100 - filled))
+                        .height(Length::Fixed(4.0)),
+                ]
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(4.0))
+            .style(|_: &Theme| container::Style {
+                background: Some(Background::Color(TRACK_BG)),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 2.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+            row![
+                text((index + 1).to_string())
+                    .size(11)
+                    .font(crate::mono_font())
+                    .color(FAINT)
+                    .width(Length::Fixed(24.0)),
+                text(game.name.clone())
+                    .size(14)
+                    .color(Color::WHITE)
+                    .width(Length::Fixed(220.0)),
+                track,
+                text(crate::stats::tracked_time(
+                    game.playtime_minutes,
+                    game.uncertain_playtime_minutes,
+                ))
+                .size(13)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.70))
+                .width(Length::Fixed(72.0)),
+            ]
+            .spacing(16)
+            .height(Length::Fixed(40.0))
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into()
+        })
+        .collect::<Vec<Element<'_, Message>>>();
+
+    iced::widget::column![head, iced::widget::column(rows).spacing(0)]
+        .spacing(12)
+        .width(Length::Fill)
+        .into()
+}
+
+fn stats_games(state: &Silo) -> Element<'_, Message> {
+    let stats = state.stats();
+    let ordered = stats.ordered_games(state.games());
+    if ordered.is_empty() {
+        return container(text("No games in your library yet.").size(12).color(MUTED))
+            .width(Length::Fill)
+            .height(Length::Fixed(PLOT_HEIGHT))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into();
+    }
+
+    let detail = stats.detail_game(state.games());
+    let list = ordered
+        .iter()
+        .map(|game| {
+            let active = detail.is_some_and(|shown| shown.id == game.id);
+            let ink = if active { ACCENT_INK } else { Color::WHITE };
+            let soft = if active {
+                ACCENT_INK
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.45)
+            };
+            button(
+                iced::widget::column![
+                    text(game.name.clone()).size(12).color(ink),
+                    text(format!(
+                        "{} · {} sessions",
+                        crate::stats::tracked_time(
+                            game.playtime_minutes,
+                            game.uncertain_playtime_minutes
+                        ),
+                        game.session_count
+                    ))
+                    .size(10)
+                    .color(soft),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([9, 11])
+            .on_press(Message::Stats(StatsMessage::Select(game.id.clone())))
+            .style(move |_theme: &Theme, status| {
+                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(if active {
+                        Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.10)
+                    } else if hovered {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.07)
+                    } else {
+                        CARD_BG
+                    })),
+                    text_color: ink,
+                    border: Border {
+                        color: if active {
+                            Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.45)
+                        } else {
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+                        },
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: false,
+                }
+            })
+            .into()
+        })
+        .collect::<Vec<Element<'_, Message>>>();
+
+    let list_col = container(
+        iced::widget::scrollable(iced::widget::column(list).spacing(4))
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(210.0))
+    .height(Length::Fill);
+
+    let detail_col: Element<'_, Message> = match detail {
+        Some(game) => stats_game_detail(state, game),
+        None => Space::new().width(Length::Fill).height(Length::Fill).into(),
+    };
+
+    row![
+        list_col,
+        Space::new().width(Length::Fixed(20.0)),
+        container(detail_col)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+fn stats_game_detail<'a>(state: &'a Silo, game: &'a Game) -> Element<'a, Message> {
+    let stats = state.stats();
+
+    let cards = row![
+        stat_card(
+            crate::stats::tracked_time(game.playtime_minutes, game.uncertain_playtime_minutes),
+            "PLAYTIME"
+        ),
+        stat_card(game.session_count.to_string(), "SESSIONS"),
+        stat_card(
+            crate::stats::relative_date(game.last_played.as_deref()),
+            "LAST PLAYED"
+        ),
+    ]
+    .spacing(12)
+    .width(Length::Fill);
+
+    let mut recent: Vec<&silo_core::HistoryRow> = stats
+        .sessions
+        .iter()
+        .filter(|row| row.game_id == game.id)
+        .collect();
+    recent.sort_by(|left, right| right.started_at.cmp(&left.started_at));
+    recent.truncate(8);
+
+    let recent_section: Element<'a, Message> = if recent.is_empty() {
+        Space::new().height(Length::Fixed(0.0)).into()
+    } else {
+        let rows = recent
+            .iter()
+            .map(|row| {
+                let duration = if row.duration_kind == silo_core::DurationKind::Uncertain {
+                    format!("≥ {}", crate::stats::compact_time(row.minutes))
+                } else {
+                    crate::stats::compact_time(row.minutes)
+                };
+                row![
+                    text(crate::stats::session_when(&row.started_at))
+                        .size(11)
+                        .color(FAINT),
+                    Space::new().width(Length::Fill),
+                    text(duration).size(12).color(MUTED),
+                ]
+                .padding([6, 2])
+                .width(Length::Fill)
+                .into()
+            })
+            .collect::<Vec<Element<'a, Message>>>();
+
+        iced::widget::column![
+            text("Recent Sessions")
+                .size(14)
+                .font(crate::ui_font(iced::font::Weight::Semibold))
+                .color(Color::WHITE),
+            iced::widget::column(rows).spacing(2),
+        ]
+        .spacing(8)
+        .into()
+    };
+
+    iced::widget::scrollable(
+        iced::widget::column![
+            text(game.name.clone())
+                .size(15)
+                .font(crate::ui_font(iced::font::Weight::Bold))
+                .color(Color::WHITE),
+            cards,
+            stats_chart(state, ChartKind::Playtime, Some(game.id.as_str())),
+            stats_chart(state, ChartKind::Sessions, Some(game.id.as_str())),
+            recent_section,
+        ]
+        .spacing(20)
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// The whole Settings screen: section sidebar, the section's rows, and the save
+/// line. Every value comes from the draft; nothing here reads or writes a file.
+fn settings_screen(state: &Silo) -> Element<'_, Message> {
+    let settings = state.settings();
+
+    let sections = Section::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, section)| {
+            let selected = settings.section == *section;
+            button(
+                text(section.label())
+                    .size(12)
+                    .color(if selected { ACCENT_INK } else { MUTED }),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(34.0))
+            .padding([0, 12])
+            .on_press(Message::Settings(SettingsMessage::Choose(index)))
+            .style(move |_theme: &Theme, status| dock_style(selected, status, MUTED))
+            .into()
+        })
+        .collect::<Vec<Element<'_, Message>>>();
+
+    let sidebar = container(iced::widget::column(sections).spacing(6))
+        .width(Length::Fixed(180.0))
+        .height(Length::Fill);
+
+    let focusable = settings.current_rows();
+    let rows = focusable
+        .iter()
+        .enumerate()
+        .map(|(index, row)| settings_row(settings, index, *row))
+        .collect::<Vec<Element<'_, Message>>>();
+
+    let status: Element<'_, Message> = if settings.section == Section::Discovery {
+        if let Some(error) = &settings.discovery.error {
+            text(error.clone()).size(11).color(ACCENT).into()
+        } else if settings.discovery.scanning {
+            text("Scanning the registered folders…")
+                .size(11)
+                .color(MUTED)
+                .into()
+        } else if settings.discovery.importing {
+            text("Adding the selected games…")
+                .size(11)
+                .color(MUTED)
+                .into()
+        } else if let Some(status) = &settings.discovery.status {
+            text(status.clone()).size(11).color(MUTED).into()
+        } else if !settings.discovery.loaded {
+            text("Reading discovery settings…")
+                .size(11)
+                .color(MUTED)
+                .into()
+        } else {
+            text("Nothing is added until you import a selected game.")
+                .size(11)
+                .color(FAINT)
+                .into()
+        }
+    } else if settings.loading {
+        text("Reading settings…").size(11).color(MUTED).into()
+    } else if let Some(error) = &settings.error {
+        text(error.clone()).size(11).color(ACCENT).into()
+    } else if let Some(status) = &settings.status {
+        text(status.clone()).size(11).color(MUTED).into()
+    } else if settings.dirty() {
+        text("Unsaved changes.").size(11).color(ACCENT).into()
+    } else {
+        text("Everything is saved.").size(11).color(FAINT).into()
+    };
+
+    let can_save = !settings.loading && !settings.saving && settings.dirty();
+    let save = button(
+        text(if settings.saving {
+            "Saving…"
+        } else {
+            "Save changes"
+        })
+        .size(12),
+    )
+    .padding([7, 16])
+    .style(move |_theme: &Theme, status| {
+        let focused = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        dock_style(can_save && focused, status, TEXT)
+    });
+    let save = if can_save {
+        save.on_press(Message::Settings(SettingsMessage::Save))
+    } else {
+        save
+    };
+    let discard = button(text("Discard").size(12).color(MUTED))
+        .padding([7, 14])
+        .on_press(Message::Settings(SettingsMessage::Close))
+        .style(|_theme: &Theme, status| dock_style(false, status, MUTED));
+
+    let pane = iced::widget::column![
+        text(settings.section.label()).size(20).color(TEXT),
+        text(settings.section.summary()).size(11).color(MUTED),
+        hairline(),
+        iced::widget::scrollable(iced::widget::column(rows).spacing(10))
+            .height(Length::Fill)
+            .width(Length::Fill),
+        row![save, discard, Space::new().width(Length::Fill), status]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        text("↑ ↓  Row      ← →  Section      Enter  Change      Ctrl+S  Save      Esc  Back")
+            .size(10)
+            .color(FAINT),
+    ]
+    .spacing(12)
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    row![sidebar, hairline_vertical(), pane]
+        .spacing(24)
+        .height(Length::Fill)
+        .into()
+}
+
+fn hairline_vertical() -> Element<'static, Message> {
+    container(Space::new().width(Length::Fixed(1.0)).height(Length::Fill))
+        .width(Length::Fixed(1.0))
+        .height(Length::Fill)
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Color(HAIRLINE)),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn settings_row<'a>(
+    settings: &'a crate::settings::SettingsState,
+    index: usize,
+    row: Row,
+) -> Element<'a, Message> {
+    let focused = settings.row == index;
+    let value = settings_value(settings, row);
+    let label = row_label(settings, row);
+    let detail = row_detail(settings, row);
+
+    let header = button(
+        row![
+            text(label).size(13).color(TEXT),
+            Space::new().width(Length::Fill),
+            text(value)
+                .size(11)
+                .color(if focused { TEXT } else { MUTED }),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([8, 12])
+    .on_press(Message::Settings(SettingsMessage::ActivateRow(index)))
+    .style(move |_theme: &Theme, status| settings_row_style(focused, status));
+
+    let mut items: Vec<Element<'a, Message>> =
+        vec![header.into(), text(detail).size(10).color(FAINT).into()];
+
+    if row == Row::ApiKey {
+        items.push(
+            iced::widget::text_input("", settings.draft.sgdb_api_key.as_deref().unwrap_or(""))
+                .id(iced::widget::Id::new("settings-key"))
+                .secure(!settings.reveal_key)
+                .size(12)
+                .padding(6)
+                .on_input(|value| Message::Settings(SettingsMessage::KeyChanged(value)))
+                .on_submit(Message::Settings(SettingsMessage::Save))
+                .into(),
+        );
+    }
+
+    if row == Row::DiscoveryFolderInput {
+        items.push(
+            iced::widget::text_input("C:\\Games", &settings.discovery.folder_input)
+                .id(iced::widget::Id::new("discovery-folder"))
+                .size(12)
+                .padding(6)
+                .on_input(|value| Message::Settings(SettingsMessage::DiscoveryFolderChanged(value)))
+                .on_submit(Message::Settings(SettingsMessage::DiscoveryAddFolder))
+                .into(),
+        );
+    }
+
+    container(iced::widget::column(items).spacing(6))
+        .width(Length::Fill)
+        .padding(6)
+        .style(move |_theme: &Theme| container::Style {
+            border: Border {
+                color: if focused { ACCENT } else { HAIRLINE },
+                width: 1.0,
+                radius: 9.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn settings_row_style(focused: bool, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(Background::Color(if focused {
+            DOCK_SURFACE
+        } else if hovered {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.03)
+        } else {
+            Color::TRANSPARENT
+        })),
+        text_color: TEXT,
+        border: Border::default(),
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+fn settings_value(settings: &crate::settings::SettingsState, row: Row) -> String {
+    match row {
+        Row::ShowTitles => yes_no(settings.draft.show_game_titles),
+        Row::CloseBehaviour => match settings.draft.close_behaviour {
+            silo_core::settings::CloseBehaviour::AskEveryTime => "Ask every time".to_string(),
+            silo_core::settings::CloseBehaviour::MinimiseToTray => "Minimise to tray".to_string(),
+            silo_core::settings::CloseBehaviour::ExitApplication => "Exit SILO".to_string(),
+        },
+        Row::ApiKey => match settings.draft.sgdb_api_key.as_deref() {
+            None => "Not set".to_string(),
+            Some(key) if settings.reveal_key => key.to_string(),
+            Some(_) => "••••••••  configured".to_string(),
+        },
+        Row::RevealKey => yes_no(settings.reveal_key),
+        Row::CheckUpdates => yes_no(settings.draft.check_updates_on_launch),
+        Row::DiscoveryEnabled => yes_no(settings.discovery.store.enabled),
+        Row::DiscoveryFolderInput => {
+            if settings.discovery.folder_input.trim().is_empty() {
+                "Not set".to_string()
+            } else {
+                settings.discovery.folder_input.clone()
+            }
+        }
+        Row::DiscoveryAddFolder => {
+            format!("{} registered", settings.discovery.store.folders.len())
+        }
+        Row::DiscoveryScan => {
+            if settings.discovery.scanning {
+                "Scanning…".to_string()
+            } else if settings.discovery.candidates.is_empty() {
+                "No games found yet".to_string()
+            } else {
+                format!("{} found", settings.discovery.candidates.len())
+            }
+        }
+        Row::DiscoveryImport => format!("{} selected", settings.discovery.selected.len()),
+        Row::Candidate(index) => {
+            let selected = settings
+                .discovery
+                .candidates
+                .get(index)
+                .is_some_and(|candidate| settings.discovery.selected.contains(&candidate.key));
+            if selected {
+                "Included".to_string()
+            } else {
+                "Skipped".to_string()
+            }
+        }
+        Row::Folder(index) => settings
+            .discovery
+            .store
+            .folders
+            .get(index)
+            .cloned()
+            .unwrap_or_default(),
+    }
+}
+
+/// A row's heading. Candidate and folder rows are named by their data.
+fn row_label(settings: &crate::settings::SettingsState, row: Row) -> String {
+    match row {
+        Row::Candidate(index) => settings
+            .discovery
+            .candidates
+            .get(index)
+            .map(|candidate| candidate.name.clone())
+            .unwrap_or_else(|| row.label().to_string()),
+        Row::Folder(index) => settings
+            .discovery
+            .store
+            .folders
+            .get(index)
+            .map(|folder| {
+                folder
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(folder)
+                    .to_string()
+            })
+            .unwrap_or_else(|| row.label().to_string()),
+        other => other.label().to_string(),
+    }
+}
+
+fn row_detail(settings: &crate::settings::SettingsState, row: Row) -> String {
+    match row {
+        Row::Candidate(index) => settings
+            .discovery
+            .candidates
+            .get(index)
+            .map(|candidate| candidate.install_dir.clone())
+            .unwrap_or_else(|| row.detail().to_string()),
+        Row::Folder(_) => {
+            "Activate to stop scanning this folder. Its games are left alone.".to_string()
+        }
+        other => other.detail().to_string(),
+    }
+}
+
+fn yes_no(value: bool) -> String {
+    if value {
+        "On".to_string()
+    } else {
+        "Off".to_string()
+    }
+}
+
+fn hairline() -> Element<'static, Message> {
+    container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
+        .width(Length::Fill)
+        .height(Length::Fixed(1.0))
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Color(HAIRLINE)),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn notice_block<'a>(state: &'a Silo, title: &str, detail: &str) -> Element<'a, Message> {
+    let mut block = iced::widget::column![text(title.to_string()).size(28).color(TEXT)].spacing(10);
+    if !detail.is_empty() {
+        block = block.push(text(detail.to_string()).size(14).color(MUTED));
+    }
+
+    // Centred in the space below the header, sized from the viewport so the
+    // block cannot drift with a `Fill` height.
+    let height = (state.viewport().height - PADDING * 2.0 - HEADER_HEIGHT).max(120.0);
+
+    container(block)
+        .width(Length::Fill)
+        .height(Length::Fixed(height))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn library(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
+    let Some(game) = state.selected() else {
+        return notice_block(state, "No game selected", "");
+    };
+
+    let logo = logo_block(state, game, metrics);
+    let now_playing: Element<'_, Message> = match state.mode() {
+        LibraryMode::Browsing => logo,
+        LibraryMode::Details => row![logo, details(state, game, metrics)]
+            .spacing(ROW_GAP)
+            .align_y(Alignment::End)
+            .width(Length::Fill)
+            .into(),
+    };
+
+    // The group hugs the bottom of a box whose height is known, so it is placed
+    // from the bottom edge up. Estimating the free space from the top instead
+    // left the instructions and the hints outside the window.
+    // Placement is a fixed offset from the top, clamped so the whole group always
+    // fits. Both a `Fill` height and a `Fill` spacer inside this column measured
+    // against more room than the window has, which drew the dock and the hints
+    // below the bottom edge; fixed spacers cannot overshoot.
+    iced::widget::column![
+        Space::new()
+            .width(Length::Fill)
+            .height(Length::Fixed(metrics.row_top)),
+        now_playing,
+        Space::new().width(Length::Fill).height(Length::Fixed(20.0)),
+        footer(state),
+        Space::new()
+            .width(Length::Fill)
+            .height(Length::Fixed(PADDING))
+    ]
+    .width(Length::Fill)
+    .align_x(Alignment::Start)
+    .into()
+}
+
+fn logo_block<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a, Message> {
+    match state.logo() {
+        Some(handle) => container(
+            // Both dimensions are fixed on the image itself: with only a height,
+            // the widget laid itself out at the artwork's aspect ratio and drew
+            // over the statistics to its right.
+            image(handle.clone())
+                .width(Length::Fixed(LOGO_WIDTH))
+                .height(Length::Fixed(metrics.logo_height))
+                .content_fit(ContentFit::Contain),
+        )
+        .width(Length::Fixed(LOGO_WIDTH))
+        .height(Length::Fixed(metrics.logo_height))
+        .align_x(Alignment::Start)
+        .align_y(Alignment::End)
+        .into(),
+        // No logo on disk: the title carries the identity instead of an empty gap.
+        None => container(text(game.name.clone()).size(38).color(TEXT))
+            .width(Length::Fixed(LOGO_WIDTH))
+            .height(Length::Fixed(metrics.logo_height))
+            .align_x(Alignment::Start)
+            .align_y(Alignment::End)
+            .into(),
+    }
+}
+
+fn details<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a, Message> {
+    // Every block divides the width it is given, so the column adapts to a
+    // resized window instead of relying on pixel values computed elsewhere.
+    let stats = row![
+        stat(format::playtime(game.playtime_minutes), "PLAYTIME"),
+        stat(game.session_count.to_string(), "SESSIONS"),
+        stat(
+            format::last_played(game.last_played.as_deref()),
+            "LAST PLAYED"
+        ),
+        stat(game.stage().to_string(), "STAGE"),
+    ]
+    .spacing(STAT_GAP)
+    .align_y(Alignment::Start)
+    .width(Length::Fill);
+
+    iced::widget::column![stats, dock(state, metrics), instructions(state)]
+        .spacing(16)
+        .width(Length::Fill)
+        .align_x(Alignment::Start)
+        .into()
+}
+
+/// `--fs-stat` 27px at weight 500, with the mono uppercase label 8px beneath.
+fn stat(value: String, label: &'static str) -> Element<'static, Message> {
+    iced::widget::column![
+        text(value)
+            .size(27)
+            .font(crate::ui_font(iced::font::Weight::Medium))
+            .color(Color::WHITE),
+        text(label)
+            .size(10)
+            .font(crate::mono_font())
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.50))
+    ]
+    .spacing(8)
+    .width(Length::FillPortion(1))
+    .into()
+}
+
+fn dock(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
+    let buttons = DockAction::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, action)| {
+            dock_button(
+                *action,
+                index,
+                state.dock_index() == index,
+                state.dock_availability(*action),
+                metrics,
+            )
+        })
+        .collect::<Vec<_>>();
+
+    // One bar, like `#details-actions > .action-bar`: 56px tall, 14px radius,
+    // `--surface-1`, a hairline, and 44px buttons inside it. The bar hugs its
+    // content instead of stretching across the window.
+    container(
+        row(buttons)
+            .spacing(2)
+            .align_y(Alignment::Center)
+            .height(Length::Fixed(DOCK_BUTTON_HEIGHT)),
+    )
+    .width(Length::Shrink)
+    .height(Length::Fixed(DOCK_BAR_HEIGHT))
+    .padding([0, 6])
+    .align_y(Alignment::Center)
+    .style(|_: &Theme| container::Style {
+        background: Some(Background::Color(DOCK_SURFACE)),
+        border: Border {
+            color: HAIRLINE,
+            width: 1.0,
+            radius: 14.0.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+fn dock_button(
+    action: DockAction,
+    index: usize,
+    focused: bool,
+    availability: Availability,
+    _metrics: Metrics,
+) -> Element<'static, Message> {
+    // The wrapper owns the exact dock dimensions; the button fills it. Without
+    // the wrapper a button's intrinsic size leaks into the row and pushes the
+    // dock past the window's right edge.
+    let label = action.label();
+    let color = if availability.is_available() {
+        TEXT
+    } else if availability.is_focusable() {
+        MUTED
+    } else {
+        FAINT
+    };
+    // `.action-dock-btn`: icon tile then label, 18px icon, 8px gap.
+    let glyph = if focused {
+        dock_icon_ink(action).or_else(|| dock_icon(action))
+    } else {
+        dock_icon(action)
+    };
+    let content: Element<'static, Message> = match glyph {
+        Some(handle) => row![
+            image(handle)
+                .width(Length::Fixed(18.0))
+                .height(Length::Fixed(18.0))
+                .content_fit(ContentFit::Contain),
+            text(label)
+                .size(13)
+                .font(crate::ui_font(iced::font::Weight::Semibold))
+                .color(color),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into(),
+        None => text(label)
+            .size(13)
+            .font(crate::ui_font(iced::font::Weight::Semibold))
+            .color(color)
+            .into(),
+    };
+
+    button(content)
+        .height(Length::Fixed(DOCK_BUTTON_HEIGHT))
+        .padding([0, 14])
+        .on_press(Message::Dock(index))
+        .style(move |_theme: &Theme, status| dock_style(focused, status, color))
+        .into()
+}
+
+/// Shared button treatment: focus is an accent fill with no border and no size
+/// change, so the focused control never shifts its neighbours.
+fn dock_style(focused: bool, status: button::Status, idle: Color) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+
+    let background = if focused {
+        ACCENT
+    } else if hovered {
+        DOCK_HOVER
+    } else {
+        Color::TRANSPARENT
+    };
+
+    button::Style {
+        background: Some(Background::Color(background)),
+        text_color: if focused { ACCENT_INK } else { idle },
+        // Focus is a fill, never a border, so nothing appears to resize.
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 10.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+/// Contextual instructions for the details layer.
+///
+/// The same actions are described with the vocabulary of whichever input is
+/// actually available, so a controller user is never told to press Tab and a
+/// keyboard-only user is never told to press A.
+fn instructions(state: &Silo) -> Element<'_, Message> {
+    let hint = if state.notice().is_empty() {
+        let hint = if state.controller().is_some() {
+            "D-pad  Navigate      A  Select      B  Back      X  Hold to delete"
+        } else {
+            "A / Enter  Select      B / Esc  Back      Tab  Next game      Del  Hold to remove"
+        };
+        text(hint).size(12).color(FAINT)
+    } else {
+        // A pressed dock button, or a completed delete hold, says why nothing
+        // happened.
+        text(state.notice().to_string()).size(12).color(ACCENT)
+    };
+
+    // The launch line takes precedence while a session is in flight or just
+    // finished: it is the one fact the user needs from outside the library.
+    // The hold line takes the place of the dock notice, so starting a hold does
+    // not add a line and shift the layout.
+    let secondary = if let Some(status) = state.launch_status() {
+        status.line()
+    } else {
+        match state.hold_progress() {
+            Some(progress) => format!(
+                "Delete hold {}% — release to cancel.",
+                (progress * 100.0).round() as u32
+            ),
+            None => state
+                .dock_availability(state.dock_action())
+                .reason()
+                .unwrap_or("This action is ready.")
+                .to_string(),
+        }
+    };
+
+    iced::widget::column![hint, text(secondary).size(11).color(FAINT)]
+        .spacing(6)
+        .into()
+}
+
+fn footer(state: &Silo) -> Element<'_, Message> {
+    let mut line: Vec<Element<'_, Message>> = Vec::new();
+    if let Some(warning) = state.warning() {
+        line.push(text(warning.to_string()).size(12).color(ACCENT).into());
+    }
+    if state.mode() == LibraryMode::Browsing {
+        let hint = if state.controller().is_some() {
+            "D-pad  Navigate      A  Details      LB / RB  Previous / next"
+        } else {
+            "↑ ↓  Previous / next      →  Details"
+        };
+        line.push(text(hint).size(12).color(FAINT).into());
+    }
+    if line.is_empty() {
+        return Space::new()
+            .width(Length::Fill)
+            .height(Length::Fixed(FOOTER_HEIGHT))
+            .into();
+    }
+    row(line)
+        .spacing(24)
+        .height(Length::Fixed(FOOTER_HEIGHT))
+        .into()
+}

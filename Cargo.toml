@@ -1,0 +1,14 @@
+# SILO is one workspace with two frontends during the native migration:
+# `silo` (the shipping Tauri application) and `silo-iced` (the native Iced
+# shell). The workspace lives at the repository root so both packages share a
+# single lockfile and target directory; the Tauri package itself stays where it
+# was, so its build scripts and installed identifiers do not move.
+[workspace]
+resolver = "3"
+members = [
+    "src-tauri",
+    "silo-core",
+    "silo-platform",
+    "silo-iced",
+    "apps/silo-desktop",
+]

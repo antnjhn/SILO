@@ -1,0 +1,176 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// SILO — action dock
+//
+// Six actions in one bar plus a separate remove tile. There is exactly ONE
+// accent fill for the whole dock, and it is drawn in a layer of its own:
+//
+//   1. the bar's surface and the separate delete tile
+//   2. the shared accent fill, oversized by 4px on every side
+//   3. the icons and labels
+//
+// That layering is the whole point. The fill covers the button's hairline while
+// it is focused, so there is no second ring, no outline and no size change —
+// the same reason the renderer draws `.dock-focus-fill` above the button
+// surfaces and below their labels (js/dockfill.js). Moving focus moves one
+// rectangle; nothing else on screen participates.
+//
+// The fill's 4px oversize stays inside the bar's 6px inset, so the dock's
+// silhouette, height and radius never change when focus travels to the edge.
+// ─────────────────────────────────────────────────────────────────────────────
+
+component DockAction inherits Rectangle {
+    in property <int> index: 0;
+    in property <string> label: "";
+    in property <image> icon;
+    in property <image> icon-focused;
+    in property <bool> focused: false;
+    in property <bool> usable: true;
+    in property <color> ink: #000000;
+    callback activated(int);
+
+    width: 130px;
+    height: 58px;
+    background: transparent;
+
+    Image {
+        x: 16px;
+        y: 20px;
+        width: 18px;
+        height: 18px;
+        source: root.focused ? root.icon-focused : root.icon;
+        image-fit: contain;
+        opacity: root.usable ? 1 : 0.35;
+    }
+
+    Text {
+        x: 44px;
+        y: 0;
+        width: 78px;
+        height: 58px;
+        text: root.label;
+        color: root.focused ? root.ink : #ededed;
+        opacity: root.usable ? 1 : 0.42;
+        font-size: 13px;
+        font-weight: 500;
+        vertical-alignment: center;
+        overflow: elide;
+        animate color { duration: 180ms; easing: ease-out; }
+    }
+
+    // A dimmed action still accepts the press and explains itself, so it keeps
+    // its exact geometry instead of disappearing.
+    TouchArea {
+        clicked => {
+            root.activated(root.index);
+        }
+    }
+}
+
+export component Dock inherits Rectangle {
+    // Which action owns the fill. 0–4 are the bar, 5 is the remove tile.
+    in property <int> focus-index: 0;
+    // `availability` rather than `enabled`: `enabled` is a built-in element
+    // property and shadowing it would change interaction semantics.
+    in property <[bool]> availability: [true, true, true, true, true, true];
+    in property <color> accent: #e8e8ee;
+    in property <color> accent-ink: #000000;
+    callback activated(int);
+
+    width: 858px;
+    height: 70px;
+    background: transparent;
+
+    // ── 1. Surfaces ──────────────────────────────────────────────────────────
+    // 8px inset + 5 × 130px + 4 × 10px gaps = 690px of content.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 706px;
+        height: 70px;
+        border-radius: 16px;
+        background: #0a0a0acc;
+        border-width: 1px;
+        border-color: #ffffff12;
+    }
+
+    // The remove tile is a separate object, 22px away, so the fill's oversize
+    // can never reach it (specs/action-dock-unified-accent.md §3).
+    Rectangle {
+        x: 728px;
+        y: 6px;
+        width: 130px;
+        height: 58px;
+        border-radius: 12px;
+        background: #0a0a0acc;
+        border-width: 1px;
+        border-color: #ffffff12;
+    }
+
+    // ── 2. The one shared fill ───────────────────────────────────────────────
+    Rectangle {
+        x: root.focus-index == 5 ? 724px : 4px + root.focus-index * 140px;
+        y: 2px;
+        width: 138px;
+        height: 66px;
+        border-radius: 14px;
+        background: root.accent;
+        animate x { duration: 240ms; easing: ease-out; }
+        animate background { duration: 200ms; easing: ease-out; }
+    }
+
+    // ── 3. Content ───────────────────────────────────────────────────────────
+    action-launch := DockAction {
+        x: 8px; y: 6px; index: 0; label: "Launch";
+        icon: @image-url("../icons/launch.png");
+        icon-focused: @image-url("../icons/launch-ink.png");
+        focused: root.focus-index == 0;
+        usable: root.availability[0];
+        ink: root.accent-ink;
+        activated(i) => { root.activated(i); }
+    }
+    action-edit := DockAction {
+        x: 148px; y: 6px; index: 1; label: "Edit";
+        icon: @image-url("../icons/edit.png");
+        icon-focused: @image-url("../icons/edit-ink.png");
+        focused: root.focus-index == 1;
+        usable: root.availability[1];
+        ink: root.accent-ink;
+        activated(i) => { root.activated(i); }
+    }
+    action-restore := DockAction {
+        x: 288px; y: 6px; index: 2; label: "Restore";
+        icon: @image-url("../icons/restore.png");
+        icon-focused: @image-url("../icons/restore-ink.png");
+        focused: root.focus-index == 2;
+        usable: root.availability[2];
+        ink: root.accent-ink;
+        activated(i) => { root.activated(i); }
+    }
+    action-backup := DockAction {
+        x: 428px; y: 6px; index: 3; label: "Backup";
+        icon: @image-url("../icons/backup.png");
+        icon-focused: @image-url("../icons/backup-ink.png");
+        focused: root.focus-index == 3;
+        usable: root.availability[3];
+        ink: root.accent-ink;
+        activated(i) => { root.activated(i); }
+    }
+    action-favourite := DockAction {
+        x: 568px; y: 6px; index: 4; label: "Favourite";
+        icon: @image-url("../icons/favourite.png");
+        icon-focused: @image-url("../icons/favourite-ink.png");
+        focused: root.focus-index == 4;
+        usable: root.availability[4];
+        ink: root.accent-ink;
+        activated(i) => { root.activated(i); }
+    }
+    action-remove := DockAction {
+        x: 728px; y: 6px; index: 5; label: "Remove";
+        icon: @image-url("../icons/delete.png");
+        icon-focused: @image-url("../icons/delete.png");
+        focused: root.focus-index == 5;
+        usable: root.availability[5];
+        ink: root.accent-ink;
+        activated(i) => { root.activated(i); }
+    }
+}

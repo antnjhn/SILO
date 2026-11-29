@@ -1,0 +1,10 @@
+# Development and release builds use current stable Rust. The minimum supported
+# version is declared per package (`rust-version = "1.88"`), which is what Iced
+# 0.14 requires, and CI checks that floor explicitly with Rust 1.88.0.
+#
+# The channel is deliberately `stable` rather than pinned to 1.88.0: pinning made
+# every contributor build with a nearly year-old compiler while the MSRV check in
+# CI is what actually guards the floor.
+[toolchain]
+channel = "stable"
+profile = "minimal"

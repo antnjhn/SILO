@@ -2,7 +2,10 @@
 node_modules/
 
 # Build output
-src-tauri/target/
+/src-tauri/target/
+/target/
+# Local visual-verification fixtures and captures
+/.verify/
 src-tauri/gen/schemas/
 
 # OS files
@@ -109,3 +112,7 @@ __pycache__/
 # Scratch modal extraction and local doc screenshots
 /.tmp-modal.html
 /docs/screenshots/
+
+# Local secrets (AgentMail keys, copied from .env.example)
+.env
+.env.local

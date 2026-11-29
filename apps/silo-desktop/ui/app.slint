@@ -1,0 +1,235 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// SILO — native application window
+//
+// The library screen as a Slint scene: wallpaper, logo, statistics and the
+// action dock. There is no HTML, no stylesheet and no script: every colour,
+// size and animation below is compiled into the binary, and the Rust side only
+// supplies data (artwork paths, strings, the focused index and the accent).
+//
+// Lengths are written explicitly (`x`, `y`, `width`, `height`) rather than with
+// layouts, because the launcher is a cinematic full-screen composition whose
+// parts align to the artwork's baseline, not a stack of rows. That also makes
+// the scene independent of the window size: every measurement is derived from
+// `root.width` / `root.height`.
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { Dock } from "components/Dock.slint";
+
+export component AppWindow inherits Window {
+    // ── Data supplied by Rust ────────────────────────────────────────────────
+    in property <image> wallpaper;
+    in property <image> logo;
+    in property <bool> has-logo: false;
+    in property <bool> details: false;
+    in property <string> game-title: "";
+    in property <string> playtime: "";
+    in property <string> sessions: "";
+    in property <string> last-played: "";
+    in property <string> hint: "";
+    in property <string> notice: "";
+    in property <string> library-line: "";
+    in property <[bool]> dock-availability: [true, true, true, true, true, true];
+    in property <int> dock-index: 0;
+    // Wallpaper-derived in the shipping application; here it comes from the
+    // game's stored title colour, with a neutral ivory fallback.
+    in property <color> accent: #e8e8ee;
+    in property <color> accent-ink: #000000;
+
+    callback handle-key(string);
+    callback dock-activated(int);
+
+    title: "SILO";
+    background: #060608;
+    default-font-family: "Inter";
+    default-font-size: 14px;
+
+    // ── One keyboard entry point ─────────────────────────────────────────────
+    // Keys arrive as text and are translated into the same action vocabulary the
+    // gamepad uses (src/input.rs). Nothing in this scene interprets a key.
+    forward-focus: key-scope;
+    key-scope := FocusScope {
+        key-pressed(event) => {
+            root.handle-key(event.text);
+            return accept;
+        }
+    }
+
+    // ── Composition metrics ──────────────────────────────────────────────────
+    property <length> pad: 60px;
+    property <length> logo-w: min(root.width * 0.28, 430px);
+    property <length> logo-h: min(root.height * 0.42, 330px);
+    property <length> dock-y: root.height - 60px - 70px;
+    // The dock is 858px wide and must always be fully visible, so the content
+    // column starts where the logo column ends *or* where the dock still fits —
+    // whichever is further left. On a 1280px surface that pulls the column in by
+    // ~96px instead of letting the Remove tile hang off the edge.
+    property <length> dock-w: 858px;
+    property <length> content-x: max(root.pad, min(root.pad + root.logo-w + 40px, root.width - root.dock-w - root.pad));
+    // The logo shrinks rather than colliding with the column when it moves left.
+    property <length> logo-draw-w: min(root.logo-w, max(120px, root.content-x - root.pad - 40px));
+
+    // ── Background ───────────────────────────────────────────────────────────
+    Image {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        source: root.wallpaper;
+        image-fit: cover;
+    }
+
+    // SILO's renderer dims the wallpaper with two gradient washes. Slint paints
+    // them natively; this single vertical wash is the equivalent here.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: @linear-gradient(180deg, #06060c38 0%, #06060c66 55%, #06060ca6 100%);
+    }
+
+    // ── Chrome ───────────────────────────────────────────────────────────────
+    Text {
+        x: root.pad;
+        y: 26px;
+        width: 240px;
+        height: 20px;
+        text: "SILO";
+        color: #ffffffb3;
+        font-family: "JetBrains Mono";
+        font-size: 11px;
+        font-weight: 500;
+        letter-spacing: 3px;
+    }
+
+    Text {
+        x: root.width - 460px;
+        y: 26px;
+        width: 400px;
+        height: 20px;
+        text: root.library-line;
+        color: #ffffff8c;
+        font-size: 12px;
+        horizontal-alignment: right;
+    }
+
+    // ── Artwork identity ─────────────────────────────────────────────────────
+    if root.has-logo : Image {
+        x: root.pad;
+        y: root.details ? root.dock-y + 58px - root.logo-h : root.height - 80px - root.logo-h;
+        width: root.logo-draw-w;
+        height: root.logo-h;
+        source: root.logo;
+        image-fit: contain;
+    }
+
+    if !root.has-logo : Text {
+        x: root.pad;
+        y: root.details ? root.dock-y - 44px : root.height - 140px;
+        width: min(root.width * 0.6, 760px);
+        height: 60px;
+        text: root.game-title;
+        color: #ffffff;
+        font-size: 48px;
+        font-weight: 900;
+        vertical-alignment: bottom;
+        overflow: elide;
+    }
+
+    // ── Statistics ───────────────────────────────────────────────────────────
+    // Six texts bound directly in this component's scope, toggled with
+    // `visible` rather than nested inside a conditional block. A statistic is
+    // two texts, and keeping them here means every binding reads this window's
+    // properties with no scope indirection.
+    Text {
+        x: root.content-x; y: root.dock-y - 78px; width: 168px; height: 40px;
+        visible: root.details;
+        text: root.playtime;
+        color: #ffffff; font-size: 27px; font-weight: 500;
+        vertical-alignment: bottom;
+    }
+    Text {
+        x: root.content-x; y: root.dock-y - 38px; width: 168px; height: 14px;
+        visible: root.details;
+        text: "PLAYTIME";
+        color: #ffffff8c; font-family: "JetBrains Mono";
+        font-size: 10px; font-weight: 500; letter-spacing: 1.4px;
+        vertical-alignment: top;
+    }
+
+    Text {
+        x: root.content-x + 176px; y: root.dock-y - 78px; width: 168px; height: 40px;
+        visible: root.details;
+        text: root.sessions;
+        color: #ffffff; font-size: 27px; font-weight: 500;
+        vertical-alignment: bottom;
+    }
+    Text {
+        x: root.content-x + 176px; y: root.dock-y - 38px; width: 168px; height: 14px;
+        visible: root.details;
+        text: "SESSIONS";
+        color: #ffffff8c; font-family: "JetBrains Mono";
+        font-size: 10px; font-weight: 500; letter-spacing: 1.4px;
+        vertical-alignment: top;
+    }
+
+    Text {
+        x: root.content-x + 352px; y: root.dock-y - 78px; width: 168px; height: 40px;
+        visible: root.details;
+        text: root.last-played;
+        color: #ffffff; font-size: 27px; font-weight: 500;
+        vertical-alignment: bottom;
+    }
+    Text {
+        x: root.content-x + 352px; y: root.dock-y - 38px; width: 168px; height: 14px;
+        visible: root.details;
+        text: "LAST PLAYED";
+        color: #ffffff8c; font-family: "JetBrains Mono";
+        font-size: 10px; font-weight: 500; letter-spacing: 1.4px;
+        vertical-alignment: top;
+    }
+
+    // ── Action dock ──────────────────────────────────────────────────────────
+    if root.details : Dock {
+        x: root.content-x;
+        y: root.dock-y;
+        focus-index: root.dock-index;
+        availability: root.dock-availability;
+        accent: root.accent;
+        accent-ink: root.accent-ink;
+        activated(i) => { root.dock-activated(i); }
+    }
+
+    // ── Hints and status ─────────────────────────────────────────────────────
+    if root.details : Text {
+        x: root.content-x;
+        y: root.dock-y + 86px;
+        width: root.width - root.content-x - root.pad;
+        height: 18px;
+        text: root.hint;
+        color: #ffffff73;
+        font-size: 12px;
+        overflow: elide;
+    }
+
+    if root.details && root.notice != "" : Text {
+        x: root.content-x;
+        y: root.dock-y + 108px;
+        width: root.width - root.content-x - root.pad;
+        height: 18px;
+        text: root.notice;
+        color: #ffffffa6;
+        font-size: 12px;
+        overflow: elide;
+    }
+
+    if !root.details : Text {
+        x: root.pad;
+        y: root.height - 60px - 18px;
+        width: 620px;
+        height: 18px;
+        text: "→  Details     ↑ ↓  Change game     Tab / LB · RB  Next";
+        color: #ffffff73;
+        font-size: 12px;
+    }
+}

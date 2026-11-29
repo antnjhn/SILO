@@ -1,0 +1,46 @@
+[package]
+name = "silo-desktop"
+version = "0.5.5"
+edition = "2021"
+rust-version = "1.88"
+description = "SILO's native Slint desktop application"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Slint is the application's only UI toolkit: a declarative .slint scene graph
+# rendered by a native backend, with no WebView, HTML, CSS or JavaScript.
+# Default features are kept so the winit windowing backend, the femtovg GPU
+# renderer and the software fallback are all available on Windows and Linux.
+slint = { version = "1", features = [
+    "compat-1-2",
+    # The supported escape hatch to winit, used only to remove the window
+    # decorations before the surface is shown.
+    "unstable-winit-030",
+    # Runtime font registration, so the bundled Inter and JetBrains Mono faces
+    # are used instead of the system's fonts.
+    "unstable-fontique-08",
+] }
+
+# The shared domain and OS layers. This shell only reads the library and drives
+# the UI; it never gains its own copy of SILO's business rules.
+silo-core = { path = "../../silo-core" }
+silo-platform = { path = "../../silo-platform" }
+
+# Native controller input. The same crate the Iced shell uses, with the default
+# Windows.Gaming.Input backend on Windows and evdev on Linux.
+gilrs = "0.11"
+
+# The platform application-data directory, so the native shell opens exactly the
+# library the shipping application writes.
+dirs = "6"
+
+# PNG encoding for the scene-capture mode (`SILO_SNAPSHOT`). No decoding is done
+# here: artwork is decoded by Slint.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+slint-build = "1"
+
+[dev-dependencies]
+serde_json = "1"

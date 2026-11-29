@@ -1,0 +1,5242 @@
+//! The Iced application state and its message loop.
+//!
+//! The native frontend reads the real library through `silo_core` and writes
+//! only through the shared locked services. Loading happens on an executor
+//! thread; artwork is decoded on an
+//! executor thread and cached under a bounded budget. The UI thread only ever
+//! assembles views from what is already in memory.
+//!
+//! Invariants worth keeping:
+//!
+//! * the selected game is one `focus: Option<usize>` and every displayed value is
+//!   derived from it, so switching games cannot leave the previous game's stats
+//!   or artwork on screen;
+//! * route, library layer, dock focus and the modal stack all live in one
+//!   [`Navigation`] value, and `Navigation::focus()` is the only answer to "what
+//!   has focus?";
+//! * `Back` is one operation with one priority order, so Escape and controller B
+//!   cannot drift apart;
+//! * while a dialog is open it owns every navigation action;
+//! * a dock button that has no service behind it says so instead of pretending to
+//!   succeed.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use iced::futures::SinkExt;
+use iced::keyboard;
+use iced::widget::image::Handle;
+use iced::{Subscription, Task};
+use silo_core::removal::RemovalAction;
+use silo_core::session::{self, GamingSessionJournal, RecoveryAction};
+use silo_core::{DataBackend, Game, GamePatch, LibraryLoad, LibraryRepository, Recovery};
+use silo_platform::process::{ProcessIdentity, ProcessStatus};
+use silo_platform::session::{Session, SessionLedger, SessionObservation};
+use silo_platform::window::{self as platform_window, Surface, WindowAction};
+
+use crate::action::{LibraryMode, UiAction, action_for_key};
+use crate::app_paths;
+use crate::artwork::{self, ArtworkCache, DecodedArtwork, Fingerprint};
+use crate::controller::{self, ControllerOutput};
+use crate::format;
+use crate::game_actions::{self, Availability, GameIntent};
+use crate::launch;
+use crate::navigation::{
+    FocusOrigin, FocusTarget, Modal, ModalChoice, ModalState, Navigation, Route,
+};
+use crate::persistence::{self, BackupOverview, RecoveryOutcome};
+use crate::removal;
+use crate::settings::{self as settings_screen, Row, SettingsMessage, SettingsState};
+use crate::stats::{ChartKind, StatsMessage, StatsState, StatsView};
+use silo_core::saveguard::BackupSnapshot;
+use silo_core::settings::CloseBehaviour;
+
+pub use crate::game_actions::DockAction;
+
+/// How many upcoming games have their wallpaper decoded ahead of time. One is
+/// enough to make the next press feel instant without preloading a library.
+pub const PRELOAD_AHEAD: usize = 1;
+
+/// How often a live session's durable checkpoint is refreshed. A crash can lose
+/// at most this much of the lower bound used by recovery.
+pub const CHECKPOINT_SECONDS: u64 = 15;
+
+/// Which artwork slot a decode belongs to; the two have different size limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtworkRole {
+    Wallpaper,
+    Logo,
+}
+
+impl ArtworkRole {
+    pub fn max_dimension(self) -> u32 {
+        match self {
+            ArtworkRole::Wallpaper => artwork::WALLPAPER_MAX_DIMENSION,
+            ArtworkRole::Logo => artwork::LOGO_MAX_DIMENSION,
+        }
+    }
+}
+
+/// What the library currently looks like to the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LibraryStatus {
+    Loading,
+    Loaded,
+    /// The file exists and holds no games.
+    Empty,
+    /// There is no library file at all: a fresh installation.
+    Missing,
+    Failed(String),
+}
+
+/// A library load, flattened so a message can carry it without lifetimes.
+#[derive(Debug, Clone, Default)]
+pub struct LoadedLibrary {
+    pub games: Vec<Game>,
+    pub warning: Option<String>,
+    pub problem: Option<String>,
+    pub missing: bool,
+}
+
+impl From<LibraryLoad> for LoadedLibrary {
+    fn from(load: LibraryLoad) -> Self {
+        let (problem, missing) = match &load.recovery {
+            Recovery::Failed(error) => (Some(error.to_string()), false),
+            Recovery::Missing => (None, true),
+            Recovery::Clean | Recovery::FromBackup => (None, false),
+        };
+        let warning = load.warning();
+        Self {
+            games: load.games,
+            warning,
+            problem,
+            missing,
+        }
+    }
+}
+
+/// One editable field of the Edit dialog. The values live in [`EditDraft`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditField {
+    Name,
+    Executable,
+    SaveFolder,
+    Tags,
+    Backups,
+}
+
+/// The stored launch preference, presented as three choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchTargetChoice {
+    Auto,
+    Launcher,
+    Game,
+}
+
+impl LaunchTargetChoice {
+    pub const ALL: [LaunchTargetChoice; 3] = [
+        LaunchTargetChoice::Auto,
+        LaunchTargetChoice::Launcher,
+        LaunchTargetChoice::Game,
+    ];
+
+    pub fn from_stored(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("launcher") => LaunchTargetChoice::Launcher,
+            Some("game") => LaunchTargetChoice::Game,
+            _ => LaunchTargetChoice::Auto,
+        }
+    }
+
+    pub fn stored(self) -> &'static str {
+        match self {
+            LaunchTargetChoice::Auto => "auto",
+            LaunchTargetChoice::Launcher => "launcher",
+            LaunchTargetChoice::Game => "game",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LaunchTargetChoice::Auto => "Auto",
+            LaunchTargetChoice::Launcher => "Launcher",
+            LaunchTargetChoice::Game => "Game",
+        }
+    }
+}
+
+/// The values the Edit dialog shows and saves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditDraft {
+    pub game_id: String,
+    pub name: String,
+    pub exe_path: String,
+    pub save_path: String,
+    pub tags: String,
+    pub backup_count: String,
+    pub launch_target: LaunchTargetChoice,
+    /// True between the save request and its result: the dialog refuses a second
+    /// save and nothing is reported as stored until the result arrives.
+    pub saving: bool,
+}
+
+/// The open SaveGuard dialog's data. It is tied to the game selected when the
+/// dialog opened; the modal stack prevents that selection from changing while
+/// it is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupState {
+    pub game_id: String,
+    pub game_name: String,
+    pub save_path: PathBuf,
+    pub snapshots: Vec<BackupSnapshot>,
+    pub selected: usize,
+    pub existing_files: usize,
+    pub loading: bool,
+    pub busy: bool,
+    /// The reason this game cannot be backed up or restored right now.
+    pub problem: Option<String>,
+}
+
+impl BackupState {
+    pub fn selected_snapshot(&self) -> Option<&BackupSnapshot> {
+        self.snapshots.get(self.selected)
+    }
+}
+
+/// The two whole-library transfer dialogs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferMode {
+    Export,
+    Import,
+}
+
+/// The Import or Export dialog. `path` is the destination for an export and the
+/// archive to inspect for an import; both are typed because the native frontend
+/// has no platform file picker yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferState {
+    pub mode: TransferMode,
+    pub path: String,
+    pub busy: bool,
+    pub loading: bool,
+    pub export: Option<persistence::ExportPreviewView>,
+    pub import: Option<persistence::ImportPreviewView>,
+    pub replace_existing: bool,
+    pub import_settings: bool,
+    pub progress: Option<String>,
+    pub problem: Option<String>,
+    pub result: Option<String>,
+}
+
+impl TransferState {
+    fn new(mode: TransferMode) -> Self {
+        Self {
+            mode,
+            path: String::new(),
+            busy: false,
+            loading: false,
+            export: None,
+            import: None,
+            replace_existing: false,
+            import_settings: false,
+            progress: None,
+            problem: None,
+            result: None,
+        }
+    }
+}
+
+/// What a finished transfer reports. The imported library is carried back so the
+/// interface does not need a second blocking read on the UI thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferOutcome {
+    Exported(persistence::ExportSummary),
+    Imported(persistence::ImportSummary),
+}
+
+/// The reviewed deletion plan, flattened for display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovalPlanView {
+    pub target: PathBuf,
+    pub files: u64,
+    pub bytes: u64,
+    /// Links inside the target. They are removed as links and never followed.
+    pub links: Vec<String>,
+}
+
+/// One uninstaller offered by the service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UninstallerView {
+    pub candidate_id: String,
+    pub file_name: String,
+}
+
+/// What an uninstaller process did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UninstallReportView {
+    pub file_name: String,
+    pub exit_code: Option<i32>,
+    /// Re-read from the filesystem after the process exited.
+    pub installation_present: bool,
+}
+
+/// What a permanent deletion did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteReportView {
+    pub target: PathBuf,
+    pub files: u64,
+    pub bytes: u64,
+    pub links: u64,
+    pub failures: Vec<String>,
+    pub remaining: bool,
+    pub cancelled: bool,
+}
+
+/// A finished removal. The library is carried back only when the operation
+/// actually changed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemovalOutcome {
+    RemovedFromLibrary(Vec<Game>),
+    Uninstalled {
+        report: UninstallReportView,
+    },
+    Deleted {
+        report: DeleteReportView,
+        /// Present only after a complete deletion whose metadata cleanup worked.
+        library: Option<Vec<Game>>,
+        library_error: Option<String>,
+    },
+}
+
+/// The removal dialog's data, for whichever operation is being reviewed.
+///
+/// One value covers the whole removal flow so a result can never be applied to
+/// a game or an action other than the one that was reviewed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovalState {
+    pub game_id: String,
+    pub game_name: String,
+    pub action: RemovalAction,
+    pub plan: Option<RemovalPlanView>,
+    pub validating: bool,
+    pub offers: Vec<UninstallerView>,
+    pub selected_offer: usize,
+    pub discovering: bool,
+    pub busy: bool,
+    pub progress: Option<String>,
+    pub problem: Option<String>,
+    pub result: Option<String>,
+}
+
+impl RemovalState {
+    fn new(game: &Game, action: RemovalAction) -> Self {
+        Self {
+            game_id: game.id.clone(),
+            game_name: game.name.clone(),
+            action,
+            plan: None,
+            validating: false,
+            offers: Vec::new(),
+            selected_offer: 0,
+            discovering: false,
+            busy: false,
+            progress: None,
+            problem: None,
+            result: None,
+        }
+    }
+
+    pub fn selected_offer(&self) -> Option<&UninstallerView> {
+        self.offers.get(self.selected_offer)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Action(UiAction),
+    Key(keyboard::Event),
+    /// Controller input, already reduced to the shared action vocabulary.
+    Controller(ControllerOutput),
+    /// A dock button was clicked, which also focuses it.
+    Dock(usize),
+    /// A dialog button was clicked. The dialog still owns the state change.
+    ModalButton(usize),
+    /// The native window's id, which minimising and restoring it require.
+    Window(Option<iced::window::Id>),
+    /// An off-thread launch request created a process.
+    LaunchSpawned {
+        launch: u64,
+        game_id: String,
+        identity: ProcessIdentity,
+    },
+    /// An off-thread launch request did not produce a trackable process.
+    LaunchFailed {
+        launch: u64,
+        game_id: String,
+        reason: String,
+    },
+    /// One periodic observation of the running session.
+    PollLaunch,
+    /// The library loaded after startup recovery ran.
+    Booted {
+        load: LoadedLibrary,
+        recovery: RecoveryOutcome,
+    },
+    /// The journal for a session was written (or could not be).
+    SessionJournalWritten {
+        launch: u64,
+        written: bool,
+    },
+    /// A live session's durable checkpoint finished.
+    CheckpointDone,
+    /// The storage layer confirmed a finished session.
+    SessionPersisted {
+        launch: u64,
+        game_name: String,
+        minutes: u32,
+        game: Option<Game>,
+    },
+    /// The storage layer refused a finished session. Its journal is retained.
+    SessionPersistFailed {
+        launch: u64,
+        game_name: String,
+        minutes: u32,
+        reason: String,
+    },
+    /// A text field in the Edit dialog changed.
+    EditField(EditField, String),
+    /// The launch-target row of the Edit dialog.
+    EditLaunchTarget(LaunchTargetChoice),
+    /// Save the Edit dialog through the shared library store.
+    EditCommit,
+    /// The store confirmed an edit; the dialog closes and the library updates.
+    EditSaved {
+        game: Game,
+    },
+    /// The store refused an edit; the dialog stays open with the reason.
+    EditFailed {
+        reason: String,
+    },
+    /// The store confirmed a Favourite change.
+    FavoriteSaved {
+        game: Game,
+    },
+    /// The store refused a Favourite change.
+    FavoriteFailed {
+        reason: String,
+    },
+    /// The SaveGuard archives and live save folder were inspected.
+    BackupsLoaded {
+        game_id: String,
+        result: Result<BackupOverview, String>,
+    },
+    /// The SaveGuard list moved to another archive.
+    BackupSelected(usize),
+    /// Create a backup through the shared SaveGuard service.
+    BackupCreate,
+    /// The archive was written, or the write failed.
+    BackupCreated {
+        result: Result<BackupSnapshot, String>,
+    },
+    /// Ask for the second confirmation before replacing the live save folder.
+    BackupRestoreRequest,
+    /// The user confirmed; restore through the shared SaveGuard service.
+    BackupRestoreConfirmed,
+    /// The restore finished or failed.
+    BackupRestored {
+        backup_name: String,
+        result: Result<usize, String>,
+    },
+    /// The path field of the Import/Export dialog changed.
+    TransferPath(String),
+    /// Replace games that already exist, after the user reviewed the conflicts.
+    TransferReplaceExisting(bool),
+    /// Import `settings.json` from the archive (off by default).
+    TransferImportSettings(bool),
+    /// Read and validate the archive, without extracting it.
+    TransferInspect,
+    /// Inspection finished.
+    TransferInspected(Result<persistence::ImportPreviewView, String>),
+    /// The export preview finished.
+    TransferPreviewed(Result<persistence::ExportPreviewView, String>),
+    /// Write the archive, or import the inspected one.
+    TransferCommit,
+    /// One off-thread progress update.
+    TransferProgress {
+        label: String,
+        done: usize,
+        total: usize,
+    },
+    /// A transfer completed or failed.
+    TransferFinished(Result<TransferOutcome, String>),
+    /// One uninstaller row was clicked.
+    RemovalOffer(usize),
+    /// The deletion plan was built, or refused.
+    RemovalPlanned {
+        game_id: String,
+        result: Result<RemovalPlanView, String>,
+    },
+    /// The game folder was scanned for uninstallers.
+    RemovalUninstallers {
+        game_id: String,
+        result: Result<Vec<UninstallerView>, String>,
+    },
+    /// One off-thread deletion progress update.
+    RemovalProgress {
+        label: String,
+        done: u64,
+        total: u64,
+    },
+    /// A removal completed or failed.
+    RemovalFinished {
+        game_id: String,
+        result: Result<RemovalOutcome, String>,
+    },
+    /// Open the settings screen (header button, F1, controller Start).
+    OpenSettings,
+    /// One message from the settings screen or its services.
+    Settings(SettingsMessage),
+    /// Open the statistics page (header button).
+    OpenStats,
+    /// One message from the statistics page or its reader.
+    Stats(StatsMessage),
+    /// The window manager asked to close the window.
+    CloseRequested,
+    LibraryLoaded(LoadedLibrary),
+    /// The window changed size; the layout is computed from it.
+    Resized(iced::Size),
+    ArtworkDecoded {
+        role: ArtworkRole,
+        path: PathBuf,
+        decoded: Option<Arc<DecodedArtwork>>,
+        error: Option<String>,
+    },
+    /// One rendering frame, used only while a wallpaper is fading in.
+    Tick,
+}
+
+/// Opt-in diagnostics: `SILO_INPUT_TRACE=1` logs received keys, generated
+/// actions and the navigation mode around each one.
+fn trace_input() -> bool {
+    std::env::var_os("SILO_INPUT_TRACE").is_some_and(|value| value != "0")
+}
+
+/// A trimmed optional text field: empty means "no value", never an empty path.
+fn clean_optional(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+/// What the interface can say about the launch that is in flight, or the one
+/// that just ended.
+///
+/// `Starting` is deliberately not success: it exists only between the request
+/// and the process-creation confirmation. `Playing` can only be reached from a
+/// real identity returned by the platform service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchStatus {
+    Starting {
+        game_name: String,
+    },
+    Playing {
+        game_name: String,
+        pid: u32,
+    },
+    /// The game exited and the session is being committed. Nothing is claimed
+    /// to be recorded until the storage layer answers.
+    Saving {
+        game_name: String,
+        minutes: u32,
+    },
+    Ended {
+        game_name: String,
+        minutes: u32,
+    },
+    Uncertain {
+        game_name: String,
+        message: String,
+    },
+}
+
+impl LaunchStatus {
+    /// The one line the interface shows for this status.
+    pub fn line(&self) -> String {
+        match self {
+            LaunchStatus::Starting { game_name } => format!("{game_name}: launching…"),
+            LaunchStatus::Playing { game_name, pid } => {
+                format!("{game_name} is running (pid {pid}).")
+            }
+            LaunchStatus::Saving { game_name, minutes } => format!(
+                "{game_name}: session ended, saving {}…",
+                format::playtime(*minutes)
+            ),
+            LaunchStatus::Ended { game_name, minutes } => format!(
+                "{game_name}: session ended, {} played.",
+                format::playtime(*minutes)
+            ),
+            LaunchStatus::Uncertain { game_name, message } => {
+                format!("{game_name}: session not tracked ({message}).")
+            }
+        }
+    }
+}
+
+/// A launch request whose process has not been created yet.
+#[derive(Debug, Clone)]
+struct PendingLaunch {
+    id: u64,
+    game_id: String,
+    game_name: String,
+}
+
+/// A launch request that owns a running session.
+#[derive(Debug)]
+struct ActiveLaunch {
+    id: u64,
+    game_id: String,
+    game_name: String,
+    session: Session,
+    /// The journal that makes this session crash-recoverable, when it was written.
+    session_id: Option<String>,
+    started_at: String,
+    /// Elapsed seconds already known from a journal this process reattached to.
+    /// They are necessarily a lower bound, so such a session is committed as
+    /// uncertain rather than inflating exact playtime.
+    prior_seconds: u64,
+    reattached: bool,
+    /// The last elapsed value written to the journal.
+    checkpointed_seconds: u64,
+}
+
+pub struct Silo {
+    repository: LibraryRepository,
+    /// Every library and session write goes through this backend, off the UI
+    /// thread. It is the same port the Tauri application uses.
+    backend: Arc<dyn DataBackend>,
+    status: LibraryStatus,
+    games: Vec<Game>,
+    focus: Option<usize>,
+    nav: Navigation,
+    notice: String,
+    warning: Option<String>,
+    artwork: ArtworkCache,
+    wallpaper: Option<Handle>,
+    logo: Option<Handle>,
+    wallpaper_path: Option<PathBuf>,
+    logo_path: Option<PathBuf>,
+    fade: f32,
+    viewport: iced::Size,
+    /// The active controller's name, or `None` when only the keyboard is usable.
+    controller: Option<String>,
+    /// Progress of a hold-to-delete gesture in `0.0..=1.0`.
+    hold: Option<f32>,
+    /// When the keyboard's Delete hold started. Frames advance it, so the hold
+    /// survives at any refresh rate without a timer runtime.
+    keyboard_hold: Option<std::time::Instant>,
+    /// The native window, once Iced has told us its id.
+    window: Option<iced::window::Id>,
+    /// The launch request that has not produced a process yet.
+    pending: Option<PendingLaunch>,
+    /// The session currently owned by SILO, if any.
+    active: Option<ActiveLaunch>,
+    /// The authoritative session records. Duplicate exit observations are
+    /// refused here rather than in the view or by trusting the UI.
+    sessions: SessionLedger,
+    /// Monotonic launch ids, so a stale result can be recognised.
+    launch_counter: u64,
+    launch_status: Option<LaunchStatus>,
+    /// The Edit dialog's values while it is open.
+    edit: Option<EditDraft>,
+    /// The SaveGuard dialog's data while it is open.
+    backup: Option<BackupState>,
+    /// The Import/Export dialog while it is open.
+    transfer: Option<TransferState>,
+    /// The removal dialog while it is open.
+    removal: Option<RemovalState>,
+    /// The settings screen's draft and the values last confirmed by the store.
+    settings: SettingsState,
+    /// The statistics page's history and its view state.
+    stats: StatsState,
+}
+
+impl Silo {
+    /// Boot the real application: resolve the SILO data root and load the
+    /// library off the UI thread.
+    pub fn boot() -> (Self, Task<Message>) {
+        let root = app_paths::data_root();
+        let state = Self::at_root(root.clone());
+        let backend = Arc::clone(&state.backend);
+        let library = Task::perform(
+            async move {
+                // Recovery runs before the library load: it may commit a finished
+                // session and rewrite the totals, and the interface must open on
+                // the committed values rather than the pre-recovery ones.
+                let recovery = persistence::recover(&*backend);
+                let load = LibraryRepository::new(root).load_with_recovery();
+                Message::Booted {
+                    load: LoadedLibrary::from(load),
+                    recovery,
+                }
+            },
+            std::convert::identity,
+        );
+        // The window id is needed to step the launcher aside for a session and
+        // to bring it back afterwards.
+        let window = iced::window::latest().map(Message::Window);
+        // The close policy must be known before the first close request, so the
+        // settings are read at boot as well as on every open of the screen.
+        let settings = settings_screen::load(Arc::clone(&state.backend));
+        (state, Task::batch([library, window, settings]))
+    }
+
+    /// A state that has not loaded anything yet, rooted at `root`.
+    ///
+    /// Tests use this with a fixture directory; `boot` uses it with the real
+    /// application-data root.
+    pub fn at_root(root: PathBuf) -> Self {
+        let backend = persistence::backend(root.clone());
+        Self::with_backend(root, backend)
+    }
+
+    /// A state rooted at `root` that writes through `backend`. Tests use this
+    /// with an in-memory backend, so exercising a session never touches a disk.
+    pub fn with_backend(root: PathBuf, backend: Arc<dyn DataBackend>) -> Self {
+        Self {
+            repository: LibraryRepository::new(root),
+            backend,
+            status: LibraryStatus::Loading,
+            games: Vec::new(),
+            focus: None,
+            nav: Navigation::new(),
+            notice: String::new(),
+            warning: None,
+            artwork: ArtworkCache::with_default_budget(),
+            wallpaper: None,
+            logo: None,
+            wallpaper_path: None,
+            logo_path: None,
+            fade: 1.0,
+            viewport: iced::Size::new(crate::WINDOW_WIDTH, crate::WINDOW_HEIGHT),
+            controller: None,
+            hold: None,
+            keyboard_hold: None,
+            window: None,
+            pending: None,
+            active: None,
+            sessions: SessionLedger::new(),
+            launch_counter: 0,
+            launch_status: None,
+            edit: None,
+            backup: None,
+            transfer: None,
+            removal: None,
+            settings: SettingsState::new(),
+            stats: StatsState::new(),
+        }
+    }
+
+    pub fn root(&self) -> &std::path::Path {
+        self.repository.root()
+    }
+
+    pub fn status(&self) -> &LibraryStatus {
+        &self.status
+    }
+
+    pub fn games(&self) -> &[Game] {
+        &self.games
+    }
+
+    pub fn focus(&self) -> Option<usize> {
+        self.focus
+    }
+
+    pub fn mode(&self) -> LibraryMode {
+        self.nav.mode()
+    }
+
+    /// Position of the focused dock button, kept for the view's existing shape.
+    pub fn dock_index(&self) -> usize {
+        self.nav.dock_index()
+    }
+
+    pub fn dock_action(&self) -> DockAction {
+        self.nav.dock()
+    }
+
+    pub fn route(&self) -> Route {
+        self.nav.route()
+    }
+
+    /// The topmost dialog, if one is open.
+    pub fn modal(&self) -> Option<&ModalState> {
+        self.nav.modal()
+    }
+
+    /// How many dialogs are stacked; `1` means a single dialog is open.
+    pub fn modal_count(&self) -> usize {
+        self.nav.modals().len()
+    }
+
+    /// The single focus target, whichever layer owns it.
+    pub fn focus_target(&self) -> FocusTarget {
+        self.nav.focus()
+    }
+
+    /// Whether a dock button's action can run, and why not when it cannot.
+    pub fn dock_availability(&self, action: DockAction) -> Availability {
+        game_actions::dock_availability(action, self.selected())
+    }
+
+    /// Why the last dock press did nothing useful, or the recovery warning.
+    pub fn notice(&self) -> &str {
+        &self.notice
+    }
+
+    pub fn warning(&self) -> Option<&str> {
+        self.warning.as_deref()
+    }
+
+    pub fn wallpaper(&self) -> Option<&Handle> {
+        self.wallpaper.as_ref()
+    }
+
+    pub fn logo(&self) -> Option<&Handle> {
+        self.logo.as_ref()
+    }
+
+    pub fn fade(&self) -> f32 {
+        self.fade
+    }
+
+    pub fn artwork_cache(&self) -> &ArtworkCache {
+        &self.artwork
+    }
+
+    /// The content area the layout is drawn into, updated on every resize.
+    pub fn viewport(&self) -> iced::Size {
+        self.viewport
+    }
+
+    /// The active controller's name. Used only to choose which hint line to
+    /// show: navigation behaviour is identical with or without one.
+    pub fn controller(&self) -> Option<&str> {
+        self.controller.as_deref()
+    }
+
+    /// Hold-to-delete progress while a controller hold is in flight.
+    pub fn hold_progress(&self) -> Option<f32> {
+        self.hold
+    }
+
+    /// What to say about the launch that is in flight, or the last one.
+    pub fn launch_status(&self) -> Option<&LaunchStatus> {
+        self.launch_status.as_ref()
+    }
+
+    /// Whether a process SILO started is currently being followed.
+    pub fn session_is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// The game whose session SILO owns, if any.
+    pub fn active_game_id(&self) -> Option<&str> {
+        self.active.as_ref().map(|active| active.game_id.as_str())
+    }
+
+    /// The authoritative session records for this run of the application.
+    pub fn sessions(&self) -> &SessionLedger {
+        &self.sessions
+    }
+
+    /// The Edit dialog's values, while it is open.
+    pub fn edit_draft(&self) -> Option<&EditDraft> {
+        self.edit.as_ref()
+    }
+
+    /// The SaveGuard dialog's data, while it is open.
+    pub fn backup(&self) -> Option<&BackupState> {
+        self.backup.as_ref()
+    }
+
+    /// The Import/Export dialog's data, while it is open.
+    pub fn transfer(&self) -> Option<&TransferState> {
+        self.transfer.as_ref()
+    }
+
+    /// The removal dialog's data, while it is open.
+    pub fn removal(&self) -> Option<&RemovalState> {
+        self.removal.as_ref()
+    }
+
+    /// The settings screen's state (and the last stored close policy).
+    pub fn settings(&self) -> &SettingsState {
+        &self.settings
+    }
+
+    /// The statistics page's state and its loaded history.
+    pub fn stats(&self) -> &StatsState {
+        &self.stats
+    }
+
+    /// The game under the cursor. Every view reads details through this, so
+    /// there is exactly one source of truth for "which game is on screen".
+    pub fn selected(&self) -> Option<&Game> {
+        self.focus.and_then(|index| self.games.get(index))
+    }
+
+    /// Escape is the documented way out of every dialog, but a focused
+    /// `text_input` captures it (it uses Escape to leave the field), so the
+    /// ordinary ignored-event subscription never sees it. This listener keeps
+    /// that one captured Escape and routes it through the same `Back` action.
+    fn captured_escape() -> Subscription<Message> {
+        iced::event::listen_with(|event, status, _window| match (event, status) {
+            (
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                }),
+                iced::event::Status::Captured,
+            ) => Some(Message::Action(UiAction::Back)),
+            _ => None,
+        })
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let keys = keyboard::listen().map(Message::Key);
+        let captured_escape = Self::captured_escape();
+        let resizes = iced::window::resize_events().map(|(_id, size)| Message::Resized(size));
+        let closes = iced::window::close_requests().map(|_| Message::CloseRequested);
+
+        // One controller subscription for the life of the application: it is
+        // keyed by its builder function, so UI updates never restart the polling
+        // thread.
+        let controllers = controller::subscription();
+
+        if self.fade < 1.0 || self.keyboard_hold.is_some() {
+            Subscription::batch([
+                keys,
+                captured_escape,
+                resizes,
+                closes,
+                controllers,
+                iced::window::frames().map(|_| Message::Tick),
+            ])
+        } else {
+            Subscription::batch([keys, captured_escape, resizes, closes, controllers])
+        }
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Action(action) => self.apply(action),
+            Message::OpenSettings => self.open_settings(),
+            Message::Settings(message) => self.settings_message(message),
+            Message::OpenStats => self.open_stats(),
+            Message::Stats(message) => self.stats_message(message),
+            Message::CloseRequested => self.close_requested(),
+            Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                if trace_input() {
+                    eprintln!(
+                        "[input] key={key:?} modifiers={modifiers:?} mode={:?}",
+                        self.mode()
+                    );
+                }
+                if matches!(key, keyboard::Key::Named(keyboard::key::Named::Delete)) {
+                    return self.begin_keyboard_delete_hold();
+                }
+                let action = action_for_key(&key, modifiers);
+                if trace_input() {
+                    eprintln!("[input] action={action:?}");
+                }
+                let task = match action {
+                    Some(action) => self.apply(action),
+                    None => Task::none(),
+                };
+                if trace_input() {
+                    eprintln!("[input] mode_after={:?}", self.mode());
+                }
+                task
+            }
+            Message::Key(keyboard::Event::KeyReleased { key, .. }) => {
+                // Releasing the key before the hold elapses cancels it. A release
+                // after the options opened has nothing left to cancel.
+                if matches!(key, keyboard::Key::Named(keyboard::key::Named::Delete)) {
+                    self.hold = None;
+                    self.keyboard_hold = None;
+                }
+                Task::none()
+            }
+            Message::Key(_) => Task::none(),
+            Message::Controller(output) => self.controller_output(output),
+            Message::Dock(index) => {
+                // A dialog owns input while it is open: a click that would land
+                // on the dock underneath it must not move the library.
+                if self.nav.is_modal_open() {
+                    return Task::none();
+                }
+                self.nav.enter_details();
+                self.nav
+                    .focus_dock(DockAction::ALL[index.min(DockAction::ALL.len() - 1)]);
+                self.activate_dock()
+            }
+            Message::ModalButton(index) => {
+                if self.nav.is_modal_open() {
+                    self.nav.set_modal_focus(index);
+                    return self.activate_modal_choice();
+                }
+                Task::none()
+            }
+            Message::Window(id) => {
+                self.window = id;
+                Task::none()
+            }
+            Message::LaunchSpawned {
+                launch: id,
+                game_id,
+                identity,
+            } => self.launch_spawned(id, game_id, identity),
+            Message::LaunchFailed {
+                launch: id,
+                game_id,
+                reason,
+            } => self.launch_failed(id, game_id, reason),
+            Message::PollLaunch => self.poll_launch(),
+            Message::Booted { load, recovery } => {
+                let load_task = self.absorb(load);
+                Task::batch([load_task, self.recovered(recovery)])
+            }
+            Message::SessionJournalWritten { launch, written } => {
+                self.session_journal_written(launch, written)
+            }
+            Message::CheckpointDone => Task::none(),
+            Message::SessionPersisted {
+                launch,
+                game_name,
+                minutes,
+                game,
+            } => self.session_persisted(launch, game_name, minutes, game),
+            Message::SessionPersistFailed {
+                launch,
+                game_name,
+                minutes,
+                reason,
+            } => self.session_persist_failed(launch, game_name, minutes, reason),
+            Message::EditField(field, value) => {
+                self.edit_field(field, value);
+                Task::none()
+            }
+            Message::EditLaunchTarget(choice) => {
+                if let Some(draft) = self.edit.as_mut().filter(|draft| !draft.saving) {
+                    draft.launch_target = choice;
+                }
+                Task::none()
+            }
+            Message::EditCommit => self.commit_edit(),
+            Message::EditSaved { game } => self.edit_saved(game),
+            Message::EditFailed { reason } => {
+                if let Some(draft) = self.edit.as_mut() {
+                    draft.saving = false;
+                }
+                self.notice = reason;
+                Task::none()
+            }
+            Message::FavoriteSaved { game } => self.favorite_saved(game),
+            Message::FavoriteFailed { reason } => {
+                self.notice = reason;
+                Task::none()
+            }
+            Message::BackupsLoaded { game_id, result } => self.backups_loaded(game_id, result),
+            Message::BackupSelected(index) => {
+                self.select_backup_index(index);
+                Task::none()
+            }
+            Message::BackupCreate => self.create_backup(),
+            Message::BackupCreated { result } => self.backup_created(result),
+            Message::BackupRestoreRequest => {
+                self.prepare_restore();
+                Task::none()
+            }
+            Message::BackupRestoreConfirmed => self.restore_backup_confirmed(),
+            Message::BackupRestored {
+                backup_name,
+                result,
+            } => self.backup_restored(backup_name, result),
+            Message::TransferPath(path) => {
+                if let Some(state) = self.transfer.as_mut().filter(|state| !state.busy) {
+                    state.path = path;
+                    state.problem = None;
+                    state.result = None;
+                    state.import = None;
+                }
+                Task::none()
+            }
+            Message::TransferReplaceExisting(replace) => {
+                if let Some(state) = self.transfer.as_mut() {
+                    state.replace_existing = replace;
+                }
+                Task::none()
+            }
+            Message::TransferImportSettings(import) => {
+                if let Some(state) = self.transfer.as_mut() {
+                    state.import_settings = import;
+                }
+                Task::none()
+            }
+            Message::TransferInspect => self.inspect_transfer(),
+            Message::TransferInspected(result) => self.transfer_inspected(result),
+            Message::TransferPreviewed(result) => self.transfer_previewed(result),
+            Message::TransferCommit => self.commit_transfer(),
+            Message::TransferProgress { label, done, total } => {
+                if let Some(state) = self.transfer.as_mut() {
+                    state.progress = Some(if total > 0 {
+                        format!("{label} — {done}/{total}")
+                    } else {
+                        label
+                    });
+                }
+                Task::none()
+            }
+            Message::TransferFinished(result) => self.transfer_finished(result),
+            Message::RemovalOffer(index) => {
+                self.select_offer(index);
+                Task::none()
+            }
+            Message::RemovalPlanned { game_id, result } => self.removal_planned(&game_id, result),
+            Message::RemovalUninstallers { game_id, result } => {
+                self.removal_uninstallers(&game_id, result)
+            }
+            Message::RemovalProgress { label, done, total } => {
+                if let Some(state) = self.removal.as_mut() {
+                    state.progress = Some(if total > 0 {
+                        format!("{label}: {done} of {total} file(s)")
+                    } else {
+                        label
+                    });
+                }
+                Task::none()
+            }
+            Message::RemovalFinished { game_id, result } => self.removal_finished(&game_id, result),
+            Message::LibraryLoaded(loaded) => self.absorb(loaded),
+            Message::Resized(size) => {
+                if size.width > 0.0 && size.height > 0.0 {
+                    self.viewport = size;
+                }
+                Task::none()
+            }
+            Message::ArtworkDecoded {
+                role,
+                path,
+                decoded,
+                error,
+            } => self.receive_artwork(role, path, decoded, error),
+            Message::Tick => {
+                self.fade = (self.fade + 0.12).min(1.0);
+                if let Some(started) = self.keyboard_hold {
+                    if self.hold.is_none() {
+                        // The gesture was cancelled elsewhere (Back, leaving
+                        // details, a modal opening).
+                        self.keyboard_hold = None;
+                    } else {
+                        let hold = crate::controller::DELETE_HOLD;
+                        let progress =
+                            (started.elapsed().as_secs_f32() / hold.as_secs_f32()).clamp(0.0, 1.0);
+                        self.hold = Some(progress);
+                        if progress >= 1.0 {
+                            self.keyboard_hold = None;
+                            self.hold = None;
+                            if self.nav.mode() == LibraryMode::Details && !self.nav.is_modal_open()
+                            {
+                                self.open_removal_options();
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+        }
+    }
+
+    /// Take a finished library load. Selection resets to the first game, which
+    /// is what a freshly opened library shows.
+    pub fn absorb(&mut self, loaded: LoadedLibrary) -> Task<Message> {
+        self.games = loaded.games;
+        self.warning = loaded.warning;
+        self.focus = if self.games.is_empty() { None } else { Some(0) };
+        self.nav.reset();
+        self.notice.clear();
+        self.hold = None;
+        self.removal = None;
+
+        self.status = if let Some(problem) = loaded.problem {
+            LibraryStatus::Failed(problem)
+        } else if loaded.missing {
+            LibraryStatus::Missing
+        } else if self.games.is_empty() {
+            LibraryStatus::Empty
+        } else {
+            LibraryStatus::Loaded
+        };
+
+        self.refresh_artwork()
+    }
+
+    /// Apply one action. This is the only place library behaviour changes, so a
+    /// controller button and a key that produce the same action cannot diverge.
+    pub fn apply(&mut self, action: UiAction) -> Task<Message> {
+        match action {
+            UiAction::Quit => return iced::exit(),
+            // One back operation, one priority order. Escape and controller B
+            // both arrive here as `Back` and cannot drift apart.
+            UiAction::Back => return self.back(),
+            // The settings screen owns navigation while it is the visible route;
+            // its rows are the only focusable controls there.
+            UiAction::OpenSettings => return self.open_settings(),
+            UiAction::SaveSettings => return self.save_settings(),
+            _ if self.nav.route() == Route::Settings && !self.nav.is_modal_open() => {
+                return self.settings_action(action);
+            }
+            // The statistics page owns left/right (view) and up/down (game);
+            // Back is handled above and returns to the library.
+            _ if self.nav.route() == Route::Statistics && !self.nav.is_modal_open() => {
+                return self.stats_action(action);
+            }
+            // While the Edit dialog has text fields, typing and entering belong to
+            // those fields. Back still closes the dialog; every other navigation
+            // action is ignored so a keystroke cannot also move the dock.
+            _ if self.edit.is_some() && self.nav.is_modal_open() => return Task::none(),
+            // The hold is the outermost gesture: it can always be cancelled, and
+            // completing it opens the removal options rather than deleting.
+            UiAction::BeginDeleteHold => {
+                if self.nav.mode() == LibraryMode::Details && !self.nav.is_modal_open() {
+                    self.hold = Some(0.0);
+                }
+            }
+            UiAction::CancelDeleteHold => {
+                self.hold = None;
+                self.keyboard_hold = None;
+            }
+            UiAction::ConfirmDelete => {
+                // Only a completed hold reaches the options. A quick press (or a
+                // duplicated completion event) must never open a destructive flow.
+                let completed = self.hold.is_some();
+                self.hold = None;
+                if completed {
+                    self.open_removal_options();
+                }
+            }
+            // A dialog owns every navigation action while it is open. Nothing
+            // underneath it can move, including the game selection.
+            _ if self.nav.is_modal_open() => return self.modal_action(action),
+            UiAction::NavigateLeft => match self.nav.mode() {
+                // Left is the documented way back out of details.
+                LibraryMode::Details => {
+                    self.nav.leave_details();
+                    self.hold = None;
+                }
+                LibraryMode::Browsing => return self.change_selection(-1),
+            },
+            UiAction::NavigateRight => match self.nav.mode() {
+                LibraryMode::Browsing => {
+                    if self.selected().is_some() {
+                        self.nav.enter_details();
+                    }
+                }
+                LibraryMode::Details => self.nav.step_dock(1),
+            },
+            UiAction::NavigateUp => match self.nav.mode() {
+                LibraryMode::Browsing => return self.change_selection(-1),
+                LibraryMode::Details => self.nav.step_dock(-1),
+            },
+            UiAction::NavigateDown => match self.nav.mode() {
+                LibraryMode::Browsing => return self.change_selection(1),
+                LibraryMode::Details => self.nav.step_dock(1),
+            },
+            UiAction::Select => match self.nav.mode() {
+                LibraryMode::Browsing => {
+                    if self.selected().is_some() {
+                        self.nav.enter_details();
+                    }
+                }
+                LibraryMode::Details => return self.activate_dock(),
+            },
+            UiAction::NextGame => return self.change_selection(1),
+            UiAction::PreviousGame => return self.change_selection(-1),
+        }
+        Task::none()
+    }
+
+    /// Back, in one priority order.
+    ///
+    /// 1. an active hold is cancelled;
+    /// 2. the topmost dialog closes, and only that one;
+    /// 3. details return to browsing;
+    /// 4. any other route returns to the library.
+    fn back(&mut self) -> Task<Message> {
+        if self.hold.take().is_some() {
+            return Task::none();
+        }
+        if self.backup.as_ref().is_some_and(|backup| backup.busy) {
+            self.notice = "Wait for the SaveGuard operation to finish.".to_string();
+            return Task::none();
+        }
+        if self.transfer.as_ref().is_some_and(|transfer| transfer.busy) {
+            self.notice = "Wait for the library transfer to finish.".to_string();
+            return Task::none();
+        }
+        if self.removal.as_ref().is_some_and(|removal| removal.busy) {
+            self.notice = "Wait for the removal to finish.".to_string();
+            return Task::none();
+        }
+        if self.nav.is_modal_open() {
+            self.close_modal();
+            return Task::none();
+        }
+        // Leaving settings discards an unsaved draft; the stored values, and
+        // therefore the close policy, are never changed by Escape.
+        if self.nav.route() == Route::Settings {
+            self.leave_settings();
+            return Task::none();
+        }
+        if self.nav.route() == Route::Statistics {
+            self.leave_stats();
+            return Task::none();
+        }
+        if self.nav.mode() == LibraryMode::Details {
+            self.nav.leave_details();
+            return Task::none();
+        }
+        if self.nav.route() != Route::Library {
+            self.nav.go_route(Route::Library);
+        }
+        Task::none()
+    }
+
+    /// Show the statistics page and read `sessions.json` off the UI thread.
+    ///
+    /// The per-game selection starts on the game the library is showing, which
+    /// is what the reference's stat preview hands over when it opens the page.
+    fn open_stats(&mut self) -> Task<Message> {
+        if self.nav.is_modal_open() {
+            return Task::none();
+        }
+        self.nav.leave_details();
+        self.nav.go_route(Route::Statistics);
+        self.hold = None;
+        self.keyboard_hold = None;
+        self.notice.clear();
+        self.stats.loading = true;
+        self.stats.error = None;
+        if self.stats.selected_game.is_none() {
+            self.stats.selected_game = self.selected().map(|game| game.id.clone());
+        }
+        crate::stats::load(Arc::clone(&self.backend))
+    }
+
+    fn leave_stats(&mut self) {
+        self.nav.go_route(Route::Library);
+        self.notice.clear();
+    }
+
+    /// Navigation while the statistics page is the visible route.
+    fn stats_action(&mut self, action: UiAction) -> Task<Message> {
+        match action {
+            // The reference switches views with left/right, so the two inputs
+            // agree instead of one of them being pointer-only.
+            UiAction::NavigateLeft | UiAction::NavigateRight => {
+                self.stats.view = match self.stats.view {
+                    StatsView::Overall => StatsView::Games,
+                    StatsView::Games => StatsView::Overall,
+                };
+            }
+            UiAction::NavigateUp | UiAction::NavigateDown
+                if self.stats.view == StatsView::Games =>
+            {
+                let ordered = self.stats.ordered_games(&self.games);
+                if ordered.is_empty() {
+                    return Task::none();
+                }
+                let current = self
+                    .stats
+                    .detail_game(&self.games)
+                    .map(|game| game.id.clone());
+                let index = ordered
+                    .iter()
+                    .position(|game| Some(&game.id) == current.as_ref())
+                    .unwrap_or(0) as isize;
+                let delta = if action == UiAction::NavigateUp {
+                    -1
+                } else {
+                    1
+                };
+                let next = (index + delta).rem_euclid(ordered.len() as isize) as usize;
+                self.stats.selected_game = Some(ordered[next].id.clone());
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn stats_message(&mut self, message: StatsMessage) -> Task<Message> {
+        // A read can finish after the page was left; installing it is still
+        // correct, because the next open shows those rows.
+        if let StatsMessage::Loaded(result) = message {
+            match result {
+                Ok(sessions) => self.stats.install(sessions),
+                Err(reason) => self.stats.fail(reason),
+            }
+            return Task::none();
+        }
+        if self.nav.route() != Route::Statistics {
+            return Task::none();
+        }
+        match message {
+            StatsMessage::Loaded(_) => {}
+            StatsMessage::View(view) => self.stats.view = view,
+            StatsMessage::Select(id) => self.stats.selected_game = Some(id),
+            StatsMessage::Range(kind, range) => match kind {
+                ChartKind::Playtime => self.stats.playtime_range = range,
+                ChartKind::Sessions => self.stats.sessions_range = range,
+            },
+        }
+        Task::none()
+    }
+
+    /// Show the settings screen and re-read the stored values.
+    ///
+    /// The read happens off the UI thread on every open, so a change written by
+    /// the Tauri application while this one was running is visible rather than
+    /// being overwritten with a stale draft.
+    fn open_settings(&mut self) -> Task<Message> {
+        if self.nav.is_modal_open() {
+            return Task::none();
+        }
+        self.nav.leave_details();
+        self.nav.go_route(Route::Settings);
+        self.hold = None;
+        self.keyboard_hold = None;
+        self.notice.clear();
+        self.settings.begin();
+        self.settings.loading = true;
+        Task::batch([
+            settings_screen::load(Arc::clone(&self.backend)),
+            settings_screen::load_discovery(Arc::clone(&self.backend)),
+        ])
+    }
+
+    /// Return to the library without saving.
+    fn leave_settings(&mut self) {
+        self.settings.cancel();
+        self.settings.loading = false;
+        self.nav.go_route(Route::Library);
+        self.notice.clear();
+    }
+
+    /// Navigation while Settings is the visible route.
+    fn settings_action(&mut self, action: UiAction) -> Task<Message> {
+        match action {
+            UiAction::NavigateLeft => self.settings.step_section(-1),
+            UiAction::NavigateRight => self.settings.step_section(1),
+            UiAction::NavigateUp => self.settings.step_row(-1),
+            UiAction::NavigateDown => self.settings.step_row(1),
+            UiAction::Select => return self.activate_settings_row(self.settings.focused_row()),
+            UiAction::SaveSettings => return self.save_settings(),
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn settings_message(&mut self, message: SettingsMessage) -> Task<Message> {
+        // A read can finish after the screen was left; installing it is still
+        // correct because the close policy uses the same stored values. Every
+        // other result belongs to a screen that is no longer visible.
+        if let SettingsMessage::Loaded(settings) = message {
+            self.settings.install(settings);
+            return Task::none();
+        }
+        if self.nav.route() != Route::Settings {
+            return Task::none();
+        }
+        match message {
+            SettingsMessage::Loaded(_) => {}
+            SettingsMessage::Saved(Ok(settings)) => {
+                self.settings.install(settings);
+                self.settings.status = Some("Saved.".to_string());
+            }
+            SettingsMessage::Saved(Err(reason)) => {
+                self.settings.saving = false;
+                self.settings.error = Some(reason);
+            }
+            SettingsMessage::Section(delta) => self.settings.step_section(delta),
+            SettingsMessage::Choose(index) => self.settings.choose(index),
+            SettingsMessage::Close => self.leave_settings(),
+            SettingsMessage::Move(delta) => self.settings.step_row(delta),
+            SettingsMessage::Activate => {
+                return self.activate_settings_row(self.settings.focused_row());
+            }
+            SettingsMessage::Focus(row) => {
+                self.settings.row = row.min(self.settings.current_rows().len() - 1);
+            }
+            SettingsMessage::ActivateRow(row) => {
+                self.settings.row = row.min(self.settings.current_rows().len() - 1);
+                return self.activate_settings_row(self.settings.focused_row());
+            }
+            SettingsMessage::KeyChanged(value) => self.settings.set_key(value),
+            SettingsMessage::Reveal(reveal) => self.settings.reveal_key = reveal,
+            SettingsMessage::Save => return self.save_settings(),
+            SettingsMessage::DiscoveryLoaded(store) => self.settings.install_discovery(store),
+            SettingsMessage::DiscoveryFolderChanged(value) => {
+                self.settings.discovery.folder_input = value;
+            }
+            SettingsMessage::DiscoveryAddFolder => return self.add_discovery_folder(),
+            SettingsMessage::DiscoveryScan => return self.scan_discovery(),
+            SettingsMessage::DiscoveryScanned(Ok((store, candidates))) => {
+                self.settings.absorb_scan(store, candidates);
+            }
+            SettingsMessage::DiscoveryScanned(Err(reason)) => {
+                self.settings.discovery.scanning = false;
+                self.settings.discovery.error = Some(reason);
+            }
+            SettingsMessage::DiscoveryToggleCandidate(index) => {
+                self.settings.toggle_candidate(index);
+            }
+            SettingsMessage::DiscoveryRemoveFolder(index) => {
+                self.settings.remove_folder(index);
+                return self.persist_discovery();
+            }
+            SettingsMessage::DiscoveryImport => return self.import_discovered(),
+            SettingsMessage::DiscoveryImported(result) => match *result {
+                Ok(outcome) => {
+                    let added = outcome.added.len();
+                    self.settings.absorb_import(outcome);
+                    if added > 0 {
+                        return self.refresh_library_after_import();
+                    }
+                }
+                Err(reason) => {
+                    self.settings.discovery.importing = false;
+                    self.settings.discovery.error = Some(reason);
+                }
+            },
+            SettingsMessage::DiscoverySaved(Ok(())) => {}
+            SettingsMessage::DiscoverySaved(Err(reason)) => {
+                self.settings.discovery.error = Some(reason);
+            }
+        }
+        Task::none()
+    }
+
+    /// Act on one focused or clicked row. Stored settings mutate the draft; the
+    /// Discovery rows run through the shared services and persist themselves.
+    fn activate_settings_row(&mut self, row: Row) -> Task<Message> {
+        match row {
+            Row::DiscoveryEnabled => {
+                self.settings.toggle_discovery();
+                self.persist_discovery()
+            }
+            Row::DiscoveryFolderInput => {
+                iced::widget::operation::focus(iced::widget::Id::new("discovery-folder"))
+            }
+            Row::DiscoveryAddFolder => self.add_discovery_folder(),
+            Row::DiscoveryScan => self.scan_discovery(),
+            Row::DiscoveryImport => self.import_discovered(),
+            Row::Candidate(index) => {
+                self.settings.toggle_candidate(index);
+                Task::none()
+            }
+            Row::Folder(index) => {
+                self.settings.remove_folder(index);
+                self.persist_discovery()
+            }
+            _ => {
+                if let Some(Row::ApiKey) = self.settings.activate() {
+                    iced::widget::operation::focus(iced::widget::Id::new("settings-key"))
+                } else {
+                    Task::none()
+                }
+            }
+        }
+    }
+
+    fn persist_discovery(&mut self) -> Task<Message> {
+        self.settings.discovery.error = None;
+        settings_screen::save_discovery(
+            Arc::clone(&self.backend),
+            self.settings.discovery.store.clone(),
+        )
+    }
+
+    fn add_discovery_folder(&mut self) -> Task<Message> {
+        match self.settings.add_folder() {
+            Ok(true) => self.persist_discovery(),
+            Ok(false) => {
+                self.settings.discovery.status = Some("That folder is already registered.".into());
+                Task::none()
+            }
+            Err(reason) => {
+                self.settings.discovery.error = Some(reason);
+                Task::none()
+            }
+        }
+    }
+
+    fn scan_discovery(&mut self) -> Task<Message> {
+        if self.settings.discovery.scanning {
+            return Task::none();
+        }
+        if !self.settings.discovery.store.enabled {
+            self.settings.discovery.error = Some("Scanning is turned off.".into());
+            return Task::none();
+        }
+        if self.settings.discovery.store.folders.is_empty() {
+            self.settings.discovery.error = Some("Register at least one folder first.".into());
+            return Task::none();
+        }
+        self.settings.discovery.scanning = true;
+        self.settings.discovery.error = None;
+        self.settings.discovery.status = None;
+        settings_screen::scan(
+            Arc::clone(&self.backend),
+            self.settings.discovery.store.clone(),
+            self.repository.root().to_path_buf(),
+        )
+    }
+
+    fn import_discovered(&mut self) -> Task<Message> {
+        if self.settings.discovery.importing {
+            return Task::none();
+        }
+        let candidates = self.settings.selected_candidates();
+        if candidates.is_empty() {
+            self.settings.discovery.error = Some("Tick at least one game first.".into());
+            return Task::none();
+        }
+        self.settings.discovery.importing = true;
+        self.settings.discovery.error = None;
+        settings_screen::import(
+            Arc::clone(&self.backend),
+            self.settings.discovery.store.clone(),
+            candidates,
+        )
+    }
+
+    /// Read the library again after an import and stay on the settings screen.
+    fn refresh_library_after_import(&mut self) -> Task<Message> {
+        let loaded = LoadedLibrary::from(self.repository.load_with_recovery());
+        let task = self.absorb(loaded);
+        self.nav.go_route(Route::Settings);
+        self.notice.clear();
+        task
+    }
+
+    /// Save the exposed fields through the locked shared service.
+    fn save_settings(&mut self) -> Task<Message> {
+        if self.nav.route() != Route::Settings || self.settings.saving || self.settings.loading {
+            return Task::none();
+        }
+        self.settings.error = None;
+        self.settings.status = None;
+        self.settings.saving = true;
+        settings_screen::save(Arc::clone(&self.backend), self.settings.draft.clone())
+    }
+
+    /// The window manager asked to close SILO. The stored policy decides what
+    /// happens, and an unsaved settings draft is never consulted.
+    fn close_requested(&mut self) -> Task<Message> {
+        if self.nav.is_modal_open() {
+            return Task::none();
+        }
+        match self.settings.stored.close_behaviour {
+            CloseBehaviour::AskEveryTime => {
+                self.nav
+                    .push_modal(Modal::CloseConfirmation, FocusOrigin::Dock(self.nav.dock()));
+                Task::none()
+            }
+            CloseBehaviour::MinimiseToTray => self.minimise_window(),
+            CloseBehaviour::ExitApplication => iced::exit(),
+        }
+    }
+
+    /// Minimise instead of exiting, keeping sessions and polling alive.
+    fn minimise_window(&mut self) -> Task<Message> {
+        match self.window {
+            Some(id) => {
+                self.notice = "SILO is still running; open it from the taskbar.".to_string();
+                iced::window::minimize(id, true)
+            }
+            None => {
+                self.notice = "The window is not ready yet.".to_string();
+                Task::none()
+            }
+        }
+    }
+
+    /// Close the topmost dialog and put focus back where it came from.
+    fn close_modal(&mut self) {
+        if let Some(origin) = self.nav.close_modal() {
+            // Closing the confirmation returns to the archive list; only closing
+            // the list itself (opened from the dock) ends the SaveGuard session.
+            if matches!(origin, FocusOrigin::Dock(_)) {
+                self.backup = None;
+                self.transfer = None;
+                self.removal = None;
+            }
+            self.restore_dock_focus(origin);
+        }
+        self.edit = None;
+        self.notice.clear();
+    }
+
+    /// Restore dock focus after the last dialog closes.
+    ///
+    /// The button that opened the dialog wins, unless it can no longer be used
+    /// for the selected game; then focus falls back to the first usable button.
+    /// Focus is never left on a control that is gone or unusable.
+    fn restore_dock_focus(&mut self, origin: FocusOrigin) {
+        let FocusOrigin::Dock(preferred) = origin else {
+            return;
+        };
+
+        let target = if self.dock_availability(preferred).is_focusable() {
+            preferred
+        } else {
+            DockAction::ALL
+                .into_iter()
+                .find(|action| self.dock_availability(*action).is_focusable())
+                .unwrap_or(DockAction::Launch)
+        };
+        self.nav.focus_dock(target);
+    }
+
+    /// Navigation while a dialog is open: arrows and Tab move its buttons, A or
+    /// Enter activates one, and nothing reaches the library.
+    fn modal_action(&mut self, action: UiAction) -> Task<Message> {
+        // The SaveGuard list uses left/right for the archive and up/down for the
+        // buttons, so the list is reachable without a mouse and without adding a
+        // second focus model.
+        let browsing_archives = matches!(
+            self.nav.modal().map(ModalState::modal),
+            Some(Modal::Backup | Modal::Restore)
+        );
+        if self.nav.modal().map(ModalState::modal) == Some(Modal::Uninstall) {
+            match action {
+                UiAction::NavigateLeft | UiAction::PreviousGame => {
+                    self.step_offer(-1);
+                    return Task::none();
+                }
+                UiAction::NavigateRight | UiAction::NextGame => {
+                    self.step_offer(1);
+                    return Task::none();
+                }
+                _ => {}
+            }
+        }
+        if browsing_archives {
+            match action {
+                UiAction::NavigateLeft | UiAction::PreviousGame => {
+                    self.select_backup(-1);
+                    return Task::none();
+                }
+                UiAction::NavigateRight | UiAction::NextGame => {
+                    self.select_backup(1);
+                    return Task::none();
+                }
+                _ => {}
+            }
+        }
+        match action {
+            UiAction::NavigateUp | UiAction::NavigateLeft | UiAction::PreviousGame => {
+                self.nav.step_modal(-1);
+                Task::none()
+            }
+            UiAction::NavigateDown | UiAction::NavigateRight | UiAction::NextGame => {
+                self.nav.step_modal(1);
+                Task::none()
+            }
+            UiAction::Select => self.activate_modal_choice(),
+            _ => Task::none(),
+        }
+    }
+
+    fn activate_modal_choice(&mut self) -> Task<Message> {
+        let Some(choice) = self.nav.modal_choice() else {
+            return Task::none();
+        };
+
+        match choice {
+            ModalChoice::Cancel => {
+                if self.backup.as_ref().is_some_and(|backup| backup.busy) {
+                    self.notice = "Wait for the SaveGuard operation to finish.".to_string();
+                    return Task::none();
+                }
+                if self.transfer.as_ref().is_some_and(|transfer| transfer.busy) {
+                    self.notice = "Wait for the library transfer to finish.".to_string();
+                    return Task::none();
+                }
+                if self.removal.as_ref().is_some_and(|removal| removal.busy) {
+                    self.notice = "Wait for the removal to finish.".to_string();
+                    return Task::none();
+                }
+                self.close_modal();
+                Task::none()
+            }
+            ModalChoice::SaveChanges => self.commit_edit(),
+            ModalChoice::CreateBackup => self.create_backup(),
+            ModalChoice::WriteArchive => self.commit_transfer(),
+            ModalChoice::InspectImport => self.inspect_transfer(),
+            ModalChoice::ImportLibrary => self.commit_transfer(),
+            ModalChoice::RestoreSelected => {
+                self.prepare_restore();
+                Task::none()
+            }
+            ModalChoice::RestoreNow => self.restore_backup_confirmed(),
+            // Every destructive option leads to its own second step. None of
+            // these arms touches a file or a process.
+            ModalChoice::RemoveFromLibrary => {
+                if self.nav.modal().map(ModalState::modal) == Some(Modal::RemoveConfirmation) {
+                    self.remove_from_library_now()
+                } else {
+                    self.begin_remove_confirmation()
+                }
+            }
+            ModalChoice::Uninstall => self.open_uninstallers(),
+            ModalChoice::DeleteInstallation => self.begin_delete_confirmation(),
+            ModalChoice::RunSelectedUninstaller => self.review_uninstaller(),
+            ModalChoice::RunUninstaller => self.run_uninstaller_now(),
+            ModalChoice::DeletePermanently => self.delete_now(),
+            ModalChoice::MinimiseToTray => {
+                self.close_modal();
+                self.minimise_window()
+            }
+            ModalChoice::ExitApplication => iced::exit(),
+        }
+    }
+
+    /// The single seam between the interface and SILO's services.
+    ///
+    /// Launching is the one ported service: it becomes a task that does the
+    /// discovery, planning and spawning off the UI thread, and reports back
+    /// through a message. Every other intent still answers from the availability
+    /// table. Nothing here reads a path, spawns a process or blocks.
+    pub fn request(&mut self, intent: GameIntent) -> Task<Message> {
+        match intent {
+            GameIntent::Launch => self.launch_selected(),
+            GameIntent::ToggleFavourite => self.toggle_favorite(),
+            GameIntent::Edit => {
+                self.open_edit();
+                Task::none()
+            }
+            other => {
+                let availability = game_actions::availability(other, self.selected());
+                self.notice = availability
+                    .reason()
+                    .unwrap_or("That action is not connected yet.")
+                    .to_string();
+                Task::none()
+            }
+        }
+    }
+
+    /// Ask SILO to launch the selected game.
+    ///
+    /// The request is recorded before any OS work starts, so a second press
+    /// cannot start a second process; the result is matched back by launch id and
+    /// game id rather than "whatever is selected now".
+    fn launch_selected(&mut self) -> Task<Message> {
+        if self.pending.is_some() || self.active.is_some() {
+            self.notice = "A game is already running under SILO.".to_string();
+            return Task::none();
+        }
+        let Some(game) = self.selected().cloned() else {
+            self.notice = "No game is selected.".to_string();
+            return Task::none();
+        };
+        let availability = game_actions::availability(GameIntent::Launch, Some(&game));
+        if !availability.is_available() {
+            self.notice = availability
+                .reason()
+                .unwrap_or("That game cannot be launched.")
+                .to_string();
+            return Task::none();
+        }
+
+        self.launch_counter += 1;
+        let id = self.launch_counter;
+        let game_name = game.name.clone();
+        self.pending = Some(PendingLaunch {
+            id,
+            game_id: game.id.clone(),
+            game_name: game_name.clone(),
+        });
+        self.launch_status = Some(LaunchStatus::Starting { game_name });
+        self.notice.clear();
+        launch::request(id, game)
+    }
+
+    fn launch_spawned(
+        &mut self,
+        launch_id: u64,
+        game_id: String,
+        identity: ProcessIdentity,
+    ) -> Task<Message> {
+        let matches = self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.id == launch_id && pending.game_id == game_id);
+        if !matches {
+            // A stale or duplicated result must not touch the current session.
+            return Task::none();
+        }
+        let pending = self.pending.take().expect("checked above");
+        if !self.sessions.begin(&identity) {
+            self.launch_status = None;
+            self.notice = format!(
+                "{}: SILO already has a session for this process.",
+                pending.game_name
+            );
+            return Task::none();
+        }
+
+        let pid = identity.pid;
+        // The journal is a pure value (uuid + timestamp); writing it is the
+        // off-thread task below. It carries the pinned identity, so a session
+        // interrupted by SILO closing can be recovered conservatively.
+        let started_at = session::now_rfc3339();
+        let mut journal =
+            GamingSessionJournal::new(pending.game_id.clone(), identity.pid, started_at.clone());
+        journal.pin_process(
+            identity.pid,
+            identity.creation_filetime,
+            identity.executable.clone(),
+        );
+        let session_id = journal.session_id.clone();
+        let launch_id = pending.id;
+
+        self.launch_status = Some(LaunchStatus::Playing {
+            game_name: pending.game_name.clone(),
+            pid,
+        });
+        self.active = Some(ActiveLaunch {
+            id: pending.id,
+            game_id: pending.game_id,
+            game_name: pending.game_name,
+            session: Session::begin(identity),
+            session_id: Some(session_id),
+            started_at,
+            prior_seconds: 0,
+            reattached: false,
+            checkpointed_seconds: 0,
+        });
+        self.notice.clear();
+        // The launcher steps aside but stays alive and restorable. It is never
+        // hidden or destroyed, so a game exit always leaves a usable SILO.
+        let window =
+            self.apply_window_action(platform_window::enter_session(Surface::Native, false));
+        let backend = Arc::clone(&self.backend);
+        let journal_task = Task::perform(
+            async move {
+                let written = persistence::begin_session(&*backend, &journal);
+                Message::SessionJournalWritten {
+                    launch: launch_id,
+                    written,
+                }
+            },
+            std::convert::identity,
+        );
+        // Start the observation chain: each poll reschedules itself while the
+        // session is active, and stops as soon as the session ends.
+        Task::batch([window, launch::poll_again(), journal_task])
+    }
+
+    fn launch_failed(&mut self, launch_id: u64, game_id: String, reason: String) -> Task<Message> {
+        let matches = self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.id == launch_id && pending.game_id == game_id);
+        if !matches {
+            return Task::none();
+        }
+        let pending = self.pending.take().expect("checked above");
+        self.launch_status = None;
+        self.notice = format!("{}: {reason}", pending.game_name);
+        self.apply_window_action(platform_window::exit_session())
+    }
+
+    /// One periodic observation. Only a definite exit produces playtime; an
+    /// unobservable process is reported as untracked, never as a session end.
+    fn poll_launch(&mut self) -> Task<Message> {
+        let Some((id, elapsed, due, session_id)) = self.active.as_ref().map(|active| {
+            let elapsed = active.session.elapsed_secs();
+            let due = active.session_id.is_some()
+                && elapsed.saturating_sub(active.checkpointed_seconds) >= CHECKPOINT_SECONDS;
+            (active.id, elapsed, due, active.session_id.clone())
+        }) else {
+            return Task::none();
+        };
+
+        let checkpoint = if due {
+            if let Some(active) = self.active.as_mut() {
+                active.checkpointed_seconds = elapsed;
+            }
+            match session_id {
+                Some(session_id) => {
+                    let backend = Arc::clone(&self.backend);
+                    Task::perform(
+                        async move {
+                            let _ = persistence::checkpoint(&*backend, &session_id, elapsed);
+                            Message::CheckpointDone
+                        },
+                        std::convert::identity,
+                    )
+                }
+                None => Task::none(),
+            }
+        } else {
+            Task::none()
+        };
+
+        let Some(status) = self.active.as_ref().map(|active| active.session.poll()) else {
+            return checkpoint;
+        };
+        let task = self.observe_session(id, status);
+        if self.active.is_some() {
+            Task::batch([task, checkpoint, launch::poll_again()])
+        } else {
+            Task::batch([task, checkpoint])
+        }
+    }
+
+    /// Apply one observation to the session machine.
+    ///
+    /// Public so tests can drive the exact transitions the poller drives with
+    /// synthetic statuses, without starting a process.
+    pub fn observe_session(&mut self, launch_id: u64, status: ProcessStatus) -> Task<Message> {
+        let Some(active) = self.active.as_ref() else {
+            return Task::none();
+        };
+        if active.id != launch_id {
+            return Task::none();
+        }
+
+        match active.session.observe(status) {
+            SessionObservation::Running => Task::none(),
+            SessionObservation::Ended(report) => {
+                let active = self.active.take().expect("checked above");
+                let counted = self.sessions.end(report.clone()).is_some();
+                // A reattached session missed the part before this run, so its
+                // combined duration is a lower bound and never exact playtime.
+                let minutes = if active.reattached {
+                    (active.prior_seconds + report.elapsed_secs)
+                        .div_ceil(60)
+                        .min(u32::MAX as u64) as u32
+                } else {
+                    report.playtime_minutes()
+                };
+                if !counted {
+                    return Task::none();
+                }
+                self.launch_status = Some(LaunchStatus::Saving {
+                    game_name: active.game_name.clone(),
+                    minutes,
+                });
+                self.notice = format!("{} ended. Saving the session…", active.game_name);
+                let window = self.apply_window_action(platform_window::exit_session());
+
+                let backend = Arc::clone(&self.backend);
+                let session_id = active.session_id.clone();
+                let game_id = active.game_id.clone();
+                let started_at = active.started_at.clone();
+                let game_name = active.game_name.clone();
+                let uncertain = active.reattached;
+                let launch_id = active.id;
+                let ended_at = session::now_rfc3339();
+                let persist = Task::perform(
+                    async move {
+                        match persistence::commit_session(
+                            &*backend,
+                            session_id.as_deref(),
+                            &game_id,
+                            &started_at,
+                            minutes,
+                            uncertain,
+                            &ended_at,
+                        ) {
+                            Ok(game) => Message::SessionPersisted {
+                                launch: launch_id,
+                                game_name,
+                                minutes,
+                                game,
+                            },
+                            Err(error) => Message::SessionPersistFailed {
+                                launch: launch_id,
+                                game_name,
+                                minutes,
+                                reason: error.message,
+                            },
+                        }
+                    },
+                    std::convert::identity,
+                );
+                Task::batch([window, persist])
+            }
+            SessionObservation::Uncertain(reason) => {
+                let active = self.active.take().expect("checked above");
+                self.sessions.abandon();
+                self.launch_status = Some(LaunchStatus::Uncertain {
+                    game_name: active.game_name.clone(),
+                    message: format!("{reason:?}"),
+                });
+                self.notice = format!(
+                    "SILO could not confirm that {} is still running, so this session was not recorded.",
+                    active.game_name
+                );
+                self.apply_window_action(platform_window::exit_session())
+            }
+        }
+    }
+
+    /// Take the result of startup recovery.
+    ///
+    /// A journal whose game is still running is adopted again; the rest is
+    /// committed or preserved by the shared rules before the library loaded, so
+    /// only the explanation is left to show here.
+    pub fn recovered(&mut self, outcome: RecoveryOutcome) -> Task<Message> {
+        match outcome {
+            RecoveryOutcome::Nothing => Task::none(),
+            RecoveryOutcome::Failed(reason) => {
+                self.warning = Some(format!(
+                    "A previous session could not be recovered: {reason}"
+                ));
+                Task::none()
+            }
+            RecoveryOutcome::Preserved { action } => {
+                self.notice = match action {
+                    RecoveryAction::FinalizeInterrupted | RecoveryAction::RetryFinalization => {
+                        "A session interrupted when SILO closed was recovered. Its minutes were saved as uncertain playtime."
+                            .to_string()
+                    }
+                    RecoveryAction::PreserveExitedUnresolved
+                    | RecoveryAction::PreserveUncertain => {
+                        "A previous session could not be verified, so no playtime was added. Its record was preserved."
+                            .to_string()
+                    }
+                    RecoveryAction::KeepRunning | RecoveryAction::NoJournal => String::new(),
+                };
+                Task::none()
+            }
+            RecoveryOutcome::Reattached {
+                session_id,
+                game_id,
+                identity,
+                started_at,
+                elapsed_seconds,
+            } => {
+                if self.active.is_some() || self.pending.is_some() {
+                    return Task::none();
+                }
+                if !self.sessions.begin(&identity) {
+                    return Task::none();
+                }
+                let game_name = self
+                    .games
+                    .iter()
+                    .find(|game| game.id == game_id)
+                    .map(|game| game.name.clone())
+                    .unwrap_or_else(|| "That game".to_string());
+                self.launch_counter += 1;
+                let id = self.launch_counter;
+                self.launch_status = Some(LaunchStatus::Playing {
+                    game_name: game_name.clone(),
+                    pid: identity.pid,
+                });
+                self.active = Some(ActiveLaunch {
+                    id,
+                    game_id,
+                    game_name: game_name.clone(),
+                    session: Session::begin(identity),
+                    session_id: Some(session_id),
+                    started_at,
+                    prior_seconds: elapsed_seconds,
+                    reattached: true,
+                    checkpointed_seconds: elapsed_seconds,
+                });
+                self.notice = format!("{game_name} is still running; the session was reattached.");
+                launch::poll_again()
+            }
+        }
+    }
+
+    fn session_journal_written(&mut self, launch: u64, written: bool) -> Task<Message> {
+        if written {
+            return Task::none();
+        }
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.id == launch)
+        {
+            self.notice = "This session could not be made crash-recoverable. Playtime will still be saved when the game exits."
+                .to_string();
+        }
+        Task::none()
+    }
+
+    /// The storage layer confirmed the session. Only now may the interface say
+    /// it was recorded, and only now does the library show the new totals.
+    fn session_persisted(
+        &mut self,
+        launch: u64,
+        game_name: String,
+        minutes: u32,
+        game: Option<Game>,
+    ) -> Task<Message> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.id == launch)
+        {
+            return Task::none();
+        }
+        if let Some(game) = game
+            && let Some(slot) = self.games.iter_mut().find(|stored| stored.id == game.id)
+        {
+            *slot = game;
+        }
+        self.launch_status = Some(LaunchStatus::Ended {
+            game_name: game_name.clone(),
+            minutes,
+        });
+        self.notice = format!(
+            "{game_name} ended. {} recorded for this session.",
+            format::playtime(minutes)
+        );
+        Task::none()
+    }
+
+    fn session_persist_failed(
+        &mut self,
+        launch: u64,
+        game_name: String,
+        minutes: u32,
+        reason: String,
+    ) -> Task<Message> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.id == launch)
+        {
+            return Task::none();
+        }
+        self.launch_status = Some(LaunchStatus::Uncertain {
+            game_name: game_name.clone(),
+            message: reason.clone(),
+        });
+        self.notice = format!(
+            "{game_name} ended ({}) but the session could not be saved: {reason} The journal was kept, so it can be recovered next time SILO starts.",
+            format::playtime(minutes)
+        );
+        Task::none()
+    }
+
+    /// Fill the Edit dialog from the selected game. Nothing is copied from a
+    /// previous game: switching selection and opening Edit always starts from the
+    /// stored record.
+    fn open_edit(&mut self) {
+        let Some(game) = self.selected() else {
+            self.edit = None;
+            return;
+        };
+        self.edit = Some(EditDraft {
+            game_id: game.id.clone(),
+            name: game.name.clone(),
+            exe_path: game.exe_path.clone().unwrap_or_default(),
+            save_path: game.save_path.clone().unwrap_or_default(),
+            tags: game.tags.join(", "),
+            backup_count: game.backup_count.unwrap_or(5).to_string(),
+            launch_target: LaunchTargetChoice::from_stored(game.launch_target.as_deref()),
+            saving: false,
+        });
+    }
+
+    fn edit_field(&mut self, field: EditField, value: String) {
+        let Some(draft) = self.edit.as_mut() else {
+            return;
+        };
+        if draft.saving {
+            return;
+        }
+        match field {
+            EditField::Name => draft.name = value,
+            EditField::Executable => draft.exe_path = value,
+            EditField::SaveFolder => draft.save_path = value,
+            EditField::Tags => draft.tags = value,
+            EditField::Backups => draft.backup_count = value,
+        }
+    }
+
+    /// Validate the draft, then save it off the UI thread through the shared
+    /// library store. The dialog stays open and reports the reason on failure.
+    pub fn commit_edit(&mut self) -> Task<Message> {
+        let Some(draft) = self.edit.clone() else {
+            return Task::none();
+        };
+        if draft.saving {
+            return Task::none();
+        }
+        if draft.name.trim().is_empty() {
+            self.notice = "A game needs a name.".to_string();
+            return Task::none();
+        }
+        let backup_count = match draft.backup_count.trim().parse::<u32>() {
+            Ok(count) if (1..=50).contains(&count) => count,
+            _ => {
+                self.notice = "Backups must be a number between 1 and 50.".to_string();
+                return Task::none();
+            }
+        };
+        if let Some(draft) = self.edit.as_mut() {
+            draft.saving = true;
+        }
+        self.notice = "Saving…".to_string();
+
+        let backend = Arc::clone(&self.backend);
+        Task::perform(
+            async move {
+                let save_path = match persistence::normalize_save_folder(&draft.save_path) {
+                    Ok(path) => path,
+                    Err(error) => return Message::EditFailed { reason: error },
+                };
+                let tags: Vec<String> = draft
+                    .tags
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                let patch = GamePatch {
+                    name: Some(draft.name.trim().to_string()),
+                    exe_path: Some(clean_optional(&draft.exe_path)),
+                    save_path: Some(save_path),
+                    tags: Some(tags),
+                    backup_count: Some(backup_count),
+                    launch_target: Some(Some(draft.launch_target.stored().to_string())),
+                    ..GamePatch::default()
+                };
+                match persistence::save_edit(&*backend, &draft.game_id, &patch) {
+                    Ok(Some(game)) => Message::EditSaved { game },
+                    Ok(None) => Message::EditFailed {
+                        reason: "This game is no longer in the library.".to_string(),
+                    },
+                    Err(error) => Message::EditFailed { reason: error },
+                }
+            },
+            std::convert::identity,
+        )
+    }
+
+    fn edit_saved(&mut self, game: Game) -> Task<Message> {
+        let name = game.name.clone();
+        if let Some(slot) = self.games.iter_mut().find(|stored| stored.id == game.id) {
+            *slot = game;
+        }
+        if let Some(origin) = self.nav.close_modal() {
+            self.restore_dock_focus(origin);
+        }
+        self.edit = None;
+        self.notice = format!("{name} saved.");
+        Task::none()
+    }
+
+    /// Flip Favourite through the shared store. The visible star only changes
+    /// once the write is confirmed.
+    fn toggle_favorite(&mut self) -> Task<Message> {
+        let Some(game) = self.selected().cloned() else {
+            self.notice = "No game is selected.".to_string();
+            return Task::none();
+        };
+        self.notice = "Saving favourite…".to_string();
+        let backend = Arc::clone(&self.backend);
+        let game_id = game.id.clone();
+        Task::perform(
+            async move {
+                match persistence::toggle_favorite(&*backend, &game_id) {
+                    Ok(Some(game)) => Message::FavoriteSaved { game },
+                    Ok(None) => Message::FavoriteFailed {
+                        reason: "This game is no longer in the library.".to_string(),
+                    },
+                    Err(error) => Message::FavoriteFailed { reason: error },
+                }
+            },
+            std::convert::identity,
+        )
+    }
+
+    fn favorite_saved(&mut self, game: Game) -> Task<Message> {
+        let favorite = game.favorite;
+        let name = game.name.clone();
+        if let Some(slot) = self.games.iter_mut().find(|stored| stored.id == game.id) {
+            *slot = game;
+        }
+        self.notice = if favorite {
+            format!("{name} added to favourites.")
+        } else {
+            format!("{name} removed from favourites.")
+        };
+        Task::none()
+    }
+
+    /// Apply the shared window decision. Iced can minimise and restore; there is
+    /// no renderer surface to release, so that action is never used here.
+    fn apply_window_action(&self, action: WindowAction) -> Task<Message> {
+        let Some(window) = self.window else {
+            return Task::none();
+        };
+        match action {
+            WindowAction::Minimize => iced::window::minimize(window, true),
+            WindowAction::Restore => iced::window::minimize(window, false),
+            WindowAction::KeepVisible | WindowAction::Hide | WindowAction::ReleaseSurface => {
+                Task::none()
+            }
+        }
+    }
+
+    /// Open the SaveGuard dialog for the selected game and load its archives.
+    fn open_saveguard(&mut self) -> Task<Message> {
+        let Some(game) = self.selected().cloned() else {
+            return Task::none();
+        };
+        let save_path = game
+            .save_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        let problem = save_path.is_none().then(|| {
+            "This game has no save path. Edit the game before using SaveGuard.".to_string()
+        });
+        let loading = problem.is_none();
+        self.transfer = None;
+        self.backup = Some(BackupState {
+            game_id: game.id,
+            game_name: game.name,
+            save_path: save_path.unwrap_or_default(),
+            snapshots: Vec::new(),
+            selected: 0,
+            existing_files: 0,
+            loading,
+            busy: false,
+            problem,
+        });
+        self.notice.clear();
+        if loading {
+            self.load_backups()
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Read the archive list and the live save folder off the UI thread.
+    fn load_backups(&mut self) -> Task<Message> {
+        let Some(state) = self.backup.as_ref() else {
+            return Task::none();
+        };
+        let game_id = state.game_id.clone();
+        let save_path = state.save_path.clone();
+        let root = self.repository.root().to_path_buf();
+        let task_game = game_id.clone();
+        Task::perform(
+            async move { persistence::backup_overview(&root, &task_game, &save_path) },
+            move |result| Message::BackupsLoaded {
+                game_id: game_id.clone(),
+                result,
+            },
+        )
+    }
+
+    fn backups_loaded(
+        &mut self,
+        game_id: String,
+        result: Result<BackupOverview, String>,
+    ) -> Task<Message> {
+        let Some(state) = self.backup.as_mut() else {
+            return Task::none();
+        };
+        if state.game_id != game_id {
+            // A stale load for a dialog that is no longer open.
+            return Task::none();
+        }
+        state.loading = false;
+        match result {
+            Ok(overview) => {
+                let BackupOverview {
+                    snapshots,
+                    existing_files,
+                    save_folder_present,
+                } = overview;
+                state.snapshots = snapshots;
+                state.existing_files = existing_files;
+                if !save_folder_present {
+                    state.problem = Some(
+                        "The save folder recorded for this game is missing. Edit the game to point at the right folder."
+                            .to_string(),
+                    );
+                }
+                if state.selected >= state.snapshots.len() {
+                    state.selected = state.snapshots.len().saturating_sub(1);
+                }
+            }
+            Err(reason) => state.problem = Some(reason),
+        }
+        Task::none()
+    }
+
+    fn select_backup(&mut self, delta: isize) {
+        let Some(state) = self.backup.as_mut() else {
+            return;
+        };
+        if state.snapshots.is_empty() {
+            return;
+        }
+        let len = state.snapshots.len() as isize;
+        state.selected = (state.selected as isize + delta).rem_euclid(len) as usize;
+    }
+
+    fn select_backup_index(&mut self, index: usize) {
+        let Some(state) = self.backup.as_mut() else {
+            return;
+        };
+        if index < state.snapshots.len() {
+            state.selected = index;
+        }
+    }
+
+    fn create_backup(&mut self) -> Task<Message> {
+        let Some(state) = self.backup.as_ref() else {
+            return Task::none();
+        };
+        if state.busy {
+            return Task::none();
+        }
+        if let Some(problem) = state.problem.clone() {
+            self.notice = problem;
+            return Task::none();
+        }
+        if state.save_path.as_os_str().is_empty() {
+            self.notice = "This game has no save path.".to_string();
+            return Task::none();
+        }
+        let limit = self.selected().and_then(|game| game.backup_count);
+        let root = self.repository.root().to_path_buf();
+        let game_id = state.game_id.clone();
+        let save_path = state.save_path.clone();
+        if let Some(state) = self.backup.as_mut() {
+            state.busy = true;
+        }
+        self.notice = "Creating a backup…".to_string();
+        Task::perform(
+            async move { persistence::create_backup(&root, &game_id, &save_path, limit) },
+            |result| Message::BackupCreated { result },
+        )
+    }
+
+    fn backup_created(&mut self, result: Result<BackupSnapshot, String>) -> Task<Message> {
+        if self.backup.is_none() {
+            return Task::none();
+        }
+        match result {
+            Ok(snapshot) => {
+                if let Some(state) = self.backup.as_mut() {
+                    state.busy = false;
+                }
+                self.notice = format!(
+                    "Backup created: {} ({}).",
+                    snapshot.timestamp,
+                    format::bytes(snapshot.size_bytes)
+                );
+                self.load_backups()
+            }
+            Err(reason) => {
+                if let Some(state) = self.backup.as_mut() {
+                    state.busy = false;
+                }
+                self.notice = reason;
+                Task::none()
+            }
+        }
+    }
+
+    /// Ask for the second confirmation. Nothing is written here; the restore
+    /// service validates the archive into a staging folder only after that.
+    fn prepare_restore(&mut self) {
+        let Some(state) = self.backup.as_ref() else {
+            return;
+        };
+        if state.busy {
+            return;
+        }
+        if let Some(problem) = state.problem.clone() {
+            self.notice = problem;
+            return;
+        }
+        if state.selected_snapshot().is_none() {
+            self.notice = "There are no backups to restore yet. Create one first.".to_string();
+            return;
+        }
+        let focus = self.nav.modal().map(ModalState::focus).unwrap_or(0);
+        self.nav
+            .push_modal(Modal::RestoreConfirmation, FocusOrigin::ModalButton(focus));
+        self.notice.clear();
+    }
+
+    fn restore_backup_confirmed(&mut self) -> Task<Message> {
+        let Some(state) = self.backup.as_ref() else {
+            return Task::none();
+        };
+        if state.busy {
+            return Task::none();
+        }
+        if matches!(
+            self.nav.modal().map(ModalState::modal),
+            Some(Modal::Backup | Modal::Restore)
+        ) {
+            // A restore can only start from the confirmation step.
+            return Task::none();
+        }
+        let Some(snapshot) = state.selected_snapshot() else {
+            return Task::none();
+        };
+        let backup_name = snapshot.name.clone();
+        let root = self.repository.root().to_path_buf();
+        let game_id = state.game_id.clone();
+        let save_path = state.save_path.clone();
+        if let Some(state) = self.backup.as_mut() {
+            state.busy = true;
+        }
+        self.notice = format!("Restoring {backup_name}…");
+        Task::perform(
+            async move {
+                let result = persistence::restore_backup(&root, &game_id, &save_path, &backup_name);
+                Message::BackupRestored {
+                    backup_name,
+                    result,
+                }
+            },
+            std::convert::identity,
+        )
+    }
+
+    fn backup_restored(
+        &mut self,
+        backup_name: String,
+        result: Result<usize, String>,
+    ) -> Task<Message> {
+        let Some(state) = self.backup.as_mut() else {
+            return Task::none();
+        };
+        if !state.busy {
+            return Task::none();
+        }
+        state.busy = false;
+        match result {
+            Ok(files) => {
+                // Both the confirmation and the archive list close; the notice
+                // survives on the details screen.
+                while self.nav.is_modal_open() {
+                    self.close_modal();
+                }
+                self.notice = format!(
+                    "Restored {files} files from {backup_name}. The previous save files were snapshotted first."
+                );
+                Task::none()
+            }
+            Err(reason) => {
+                self.notice = reason;
+                Task::none()
+            }
+        }
+    }
+
+    // --- whole-library Import / Export -------------------------------------
+
+    /// Open the Export or Import dialog. Export immediately reads what would be
+    /// included; Import waits for the user to type an archive path and inspect it.
+    fn open_transfer(&mut self, modal: Modal) -> Task<Message> {
+        let mode = if modal == Modal::ExportLibrary {
+            TransferMode::Export
+        } else {
+            TransferMode::Import
+        };
+        let mut state = TransferState::new(mode);
+        let mut task = Task::none();
+        if mode == TransferMode::Export {
+            let folder = dirs::document_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(std::env::temp_dir);
+            let name = format!(
+                "silo-library-{}.zip",
+                chrono::Local::now().format("%Y%m%d-%H%M%S")
+            );
+            state.path = folder.join(name).to_string_lossy().into_owned();
+            state.loading = true;
+            task = self.load_export_preview();
+        }
+        self.backup = None;
+        self.transfer = Some(state);
+        self.notice.clear();
+        task
+    }
+
+    fn load_export_preview(&mut self) -> Task<Message> {
+        let root = self.repository.root().to_path_buf();
+        Task::perform(
+            async move { persistence::export_preview(&root) },
+            Message::TransferPreviewed,
+        )
+    }
+
+    fn transfer_previewed(
+        &mut self,
+        result: Result<persistence::ExportPreviewView, String>,
+    ) -> Task<Message> {
+        let Some(state) = self.transfer.as_mut() else {
+            return Task::none();
+        };
+        state.loading = false;
+        match result {
+            Ok(preview) => state.export = Some(preview),
+            Err(reason) => state.problem = Some(reason),
+        }
+        Task::none()
+    }
+
+    fn inspect_transfer(&mut self) -> Task<Message> {
+        let Some(state) = self.transfer.as_ref() else {
+            return Task::none();
+        };
+        if state.busy || state.loading {
+            return Task::none();
+        }
+        let path = state.path.trim();
+        if path.is_empty() {
+            self.notice = "Choose the library ZIP to inspect first.".to_string();
+            return Task::none();
+        }
+        let archive = PathBuf::from(path);
+        let root = self.repository.root().to_path_buf();
+        if let Some(state) = self.transfer.as_mut() {
+            state.loading = true;
+            state.problem = None;
+            state.result = None;
+            state.import = None;
+        }
+        self.notice = "Inspecting the archive…".to_string();
+        Task::perform(
+            async move { persistence::inspect_import(&root, &archive) },
+            Message::TransferInspected,
+        )
+    }
+
+    fn transfer_inspected(
+        &mut self,
+        result: Result<persistence::ImportPreviewView, String>,
+    ) -> Task<Message> {
+        let Some(state) = self.transfer.as_mut() else {
+            return Task::none();
+        };
+        state.loading = false;
+        match result {
+            Ok(preview) => {
+                self.notice = format!(
+                    "Archive validated: {} game(s), {} backup(s).",
+                    preview.games.len(),
+                    preview.backups
+                );
+                state.import = Some(preview);
+            }
+            Err(reason) => {
+                self.notice = reason.clone();
+                state.problem = Some(reason);
+            }
+        }
+        Task::none()
+    }
+
+    fn commit_transfer(&mut self) -> Task<Message> {
+        let Some(state) = self.transfer.as_ref() else {
+            return Task::none();
+        };
+        if state.busy || state.loading {
+            return Task::none();
+        }
+        let path = state.path.trim();
+        if path.is_empty() {
+            self.notice = match state.mode {
+                TransferMode::Export => "Choose where to write the archive.".to_string(),
+                TransferMode::Import => "Choose the library ZIP to import.".to_string(),
+            };
+            return Task::none();
+        }
+        if state.mode == TransferMode::Import && state.import.is_none() {
+            self.notice = "Inspect the archive before importing it.".to_string();
+            return Task::none();
+        }
+        let mode = state.mode;
+        let replace_existing = state.replace_existing;
+        let import_settings = state.import_settings;
+        let root = self.repository.root().to_path_buf();
+        let archive = PathBuf::from(path);
+        if let Some(state) = self.transfer.as_mut() {
+            state.busy = true;
+            state.problem = None;
+            state.result = None;
+            state.progress = Some(match mode {
+                TransferMode::Export => "Preparing archive".to_string(),
+                TransferMode::Import => "Validating archive".to_string(),
+            });
+        }
+        self.notice = match mode {
+            TransferMode::Export => "Writing the library archive…".to_string(),
+            TransferMode::Import => "Importing the library…".to_string(),
+        };
+
+        Task::stream(iced::stream::channel::<Message>(
+            64,
+            move |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
+                let result = match mode {
+                    TransferMode::Export => {
+                        persistence::export_library(&root, &archive, |progress| {
+                            let _ = output.try_send(Message::TransferProgress {
+                                label: progress.label.to_string(),
+                                done: progress.done,
+                                total: progress.total,
+                            });
+                        })
+                        .map(TransferOutcome::Exported)
+                    }
+                    TransferMode::Import => persistence::import_library(
+                        &root,
+                        &archive,
+                        replace_existing,
+                        import_settings,
+                        |progress| {
+                            let _ = output.try_send(Message::TransferProgress {
+                                label: progress.label.to_string(),
+                                done: progress.done,
+                                total: progress.total,
+                            });
+                        },
+                    )
+                    .map(TransferOutcome::Imported),
+                };
+                let _ = output.send(Message::TransferFinished(result)).await;
+            },
+        ))
+    }
+
+    fn transfer_finished(&mut self, result: Result<TransferOutcome, String>) -> Task<Message> {
+        if self.transfer.is_none() {
+            return Task::none();
+        }
+        if let Some(state) = self.transfer.as_mut() {
+            state.busy = false;
+            state.progress = None;
+        }
+        match result {
+            Ok(TransferOutcome::Exported(summary)) => {
+                let message = format!(
+                    "Exported {} game(s) and {} backup(s) to {} ({}).",
+                    summary.games,
+                    summary.backups,
+                    summary.path.display(),
+                    format::bytes(summary.bytes)
+                );
+                if let Some(state) = self.transfer.as_mut() {
+                    state.result = Some(message.clone());
+                }
+                self.notice = message;
+                Task::none()
+            }
+            Ok(TransferOutcome::Imported(summary)) => {
+                let message = format!(
+                    "Imported {} new game(s), replaced {}, skipped {}; {} backup(s) and {} artwork file(s).{}",
+                    summary.new_games,
+                    summary.replaced_games,
+                    summary.skipped_games,
+                    summary.backups,
+                    summary.wallpapers,
+                    if summary.settings_imported {
+                        " Settings were imported without the API key."
+                    } else {
+                        ""
+                    }
+                );
+                self.games = summary.games;
+                self.focus = if self.games.is_empty() {
+                    None
+                } else {
+                    Some(self.focus.unwrap_or(0).min(self.games.len() - 1))
+                };
+                self.status = if self.games.is_empty() {
+                    LibraryStatus::Empty
+                } else {
+                    LibraryStatus::Loaded
+                };
+                if let Some(state) = self.transfer.as_mut() {
+                    state.result = Some(message.clone());
+                }
+                self.notice = message;
+                self.refresh_artwork()
+            }
+            Err(reason) => {
+                if let Some(state) = self.transfer.as_mut() {
+                    state.problem = Some(reason.clone());
+                }
+                self.notice = reason;
+                Task::none()
+            }
+        }
+    }
+
+    /// The keyboard's hold-to-remove: the same 900 ms and the same action as
+    /// controller X, so both inputs reach one gesture. The future only measures
+    /// time; releasing the key clears `hold`, and the completion is ignored.
+    fn begin_keyboard_delete_hold(&mut self) -> Task<Message> {
+        if self.hold.is_some()
+            || self.nav.mode() != LibraryMode::Details
+            || self.nav.is_modal_open()
+        {
+            return Task::none();
+        }
+        self.hold = Some(0.0);
+        self.keyboard_hold = Some(std::time::Instant::now());
+        Task::none()
+    }
+
+    /// A completed hold opens the removal options. Nothing is deleted here.
+    fn open_removal_options(&mut self) {
+        let Some(game) = self.selected().cloned() else {
+            self.notice = "No game is selected.".to_string();
+            return;
+        };
+        self.removal = Some(RemovalState::new(&game, RemovalAction::RemoveFromLibrary));
+        let origin = FocusOrigin::Dock(self.nav.dock());
+        self.nav.push_modal(Modal::DeleteOptions, origin);
+        self.notice.clear();
+    }
+
+    // --- removal -----------------------------------------------------------
+
+    /// Remove from SILO: the confirmation, then the locked store write. No
+    /// filesystem target exists for this action at all.
+    fn begin_remove_confirmation(&mut self) -> Task<Message> {
+        let Some(state) = self.removal.as_mut() else {
+            return Task::none();
+        };
+        state.action = RemovalAction::RemoveFromLibrary;
+        state.problem = None;
+        state.result = None;
+        let focus = self.nav.modal().map(ModalState::focus).unwrap_or(0);
+        self.nav
+            .push_modal(Modal::RemoveConfirmation, FocusOrigin::ModalButton(focus));
+        self.notice.clear();
+        Task::none()
+    }
+
+    /// Permanent deletion: show the exact target and validate it before offering
+    /// the confirmation's action.
+    fn begin_delete_confirmation(&mut self) -> Task<Message> {
+        let Some(game) = self.selected().cloned() else {
+            return Task::none();
+        };
+        if self.active_game_id() == Some(game.id.as_str()) {
+            self.notice =
+                "That game is running under SILO. Close it before deleting it.".to_string();
+            return Task::none();
+        }
+        let Some(state) = self.removal.as_mut() else {
+            return Task::none();
+        };
+        state.action = RemovalAction::DeleteInstallationDirectory;
+        state.validating = true;
+        state.plan = None;
+        state.problem = None;
+        state.result = None;
+        let focus = self.nav.modal().map(ModalState::focus).unwrap_or(0);
+        self.nav
+            .push_modal(Modal::DeleteConfirmation, FocusOrigin::ModalButton(focus));
+        self.notice.clear();
+        removal::plan_deletion(self.repository.root(), &game.id, &self.games)
+    }
+
+    /// Find the uninstallers shipped with this game. Discovery reads the folder
+    /// off the UI thread; nothing is started.
+    fn open_uninstallers(&mut self) -> Task<Message> {
+        let Some(game) = self.selected().cloned() else {
+            return Task::none();
+        };
+        if game
+            .exe_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .is_none()
+        {
+            self.notice =
+                "This game has no executable path, so its folder cannot be searched.".to_string();
+            return Task::none();
+        }
+        let Some(state) = self.removal.as_mut() else {
+            return Task::none();
+        };
+        state.action = RemovalAction::RunUninstaller;
+        state.offers.clear();
+        state.selected_offer = 0;
+        state.discovering = true;
+        state.problem = None;
+        state.result = None;
+        state.plan = None;
+        let focus = self.nav.modal().map(ModalState::focus).unwrap_or(0);
+        self.nav
+            .push_modal(Modal::Uninstall, FocusOrigin::ModalButton(focus));
+        self.notice.clear();
+        removal::discover_uninstallers(self.repository.root(), &game.id, &self.games)
+    }
+
+    /// Move the highlighted uninstaller, wrapping.
+    fn step_offer(&mut self, delta: isize) {
+        let Some(state) = self.removal.as_mut() else {
+            return;
+        };
+        if state.offers.is_empty() {
+            return;
+        }
+        let len = state.offers.len() as isize;
+        state.selected_offer = ((state.selected_offer as isize + delta).rem_euclid(len)) as usize;
+    }
+
+    fn select_offer(&mut self, index: usize) {
+        let Some(state) = self.removal.as_mut() else {
+            return;
+        };
+        if state.offers.is_empty() {
+            return;
+        }
+        state.selected_offer = index.min(state.offers.len() - 1);
+    }
+
+    /// A reviewed uninstaller still needs its own confirmation before it runs.
+    fn review_uninstaller(&mut self) -> Task<Message> {
+        let Some(state) = self.removal.as_ref() else {
+            return Task::none();
+        };
+        if state.discovering {
+            self.notice = "SILO is still searching the game folder.".to_string();
+            return Task::none();
+        }
+        if state.selected_offer().is_none() {
+            self.notice = state
+                .problem
+                .clone()
+                .unwrap_or_else(|| "No uninstaller is available to run.".to_string());
+            return Task::none();
+        }
+        let focus = self.nav.modal().map(ModalState::focus).unwrap_or(0);
+        self.nav.push_modal(
+            Modal::UninstallConfirmation,
+            FocusOrigin::ModalButton(focus),
+        );
+        if let Some(state) = self.removal.as_mut() {
+            state.problem = None;
+        }
+        self.notice.clear();
+        Task::none()
+    }
+
+    fn remove_from_library_now(&mut self) -> Task<Message> {
+        let Some(state) = self.removal.as_ref() else {
+            return Task::none();
+        };
+        if state.busy {
+            return Task::none();
+        }
+        let game_id = state.game_id.clone();
+        if let Some(state) = self.removal.as_mut() {
+            state.busy = true;
+            state.progress = Some("Updating the library…".to_string());
+            state.problem = None;
+        }
+        self.notice = "Removing the library entry…".to_string();
+        removal::remove_from_library(Arc::clone(&self.backend), &game_id)
+    }
+
+    fn run_uninstaller_now(&mut self) -> Task<Message> {
+        let Some(state) = self.removal.as_ref() else {
+            return Task::none();
+        };
+        if state.busy {
+            return Task::none();
+        }
+        let Some(offer) = state.selected_offer().cloned() else {
+            self.notice = "No uninstaller is available to run.".to_string();
+            return Task::none();
+        };
+        let game_id = state.game_id.clone();
+        if let Some(state) = self.removal.as_mut() {
+            state.busy = true;
+            state.progress = Some(format!("Running {}…", offer.file_name));
+            state.problem = None;
+            state.result = None;
+        }
+        self.notice = format!(
+            "Started {}. SILO is waiting for it to exit…",
+            offer.file_name
+        );
+        removal::run_uninstaller(
+            self.repository.root(),
+            &game_id,
+            &self.games,
+            &offer.candidate_id,
+        )
+    }
+
+    fn delete_now(&mut self) -> Task<Message> {
+        let Some(state) = self.removal.as_ref() else {
+            return Task::none();
+        };
+        if state.busy {
+            return Task::none();
+        }
+        if state.validating {
+            self.notice = "SILO is still validating the installation folder.".to_string();
+            return Task::none();
+        }
+        if state.plan.is_none() {
+            self.notice = state.problem.clone().unwrap_or_else(|| {
+                "The folder could not be validated, so nothing was deleted.".to_string()
+            });
+            return Task::none();
+        }
+        let game_id = state.game_id.clone();
+        let game_name = state.game_name.clone();
+        if let Some(state) = self.removal.as_mut() {
+            state.busy = true;
+            state.progress = Some("Validating the target again…".to_string());
+            state.problem = None;
+            state.result = None;
+        }
+        self.notice = "Deleting the installation folder…".to_string();
+        removal::delete_installation(
+            Arc::clone(&self.backend),
+            self.repository.root().to_path_buf(),
+            &game_id,
+            &game_name,
+            &self.games,
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    fn removal_planned(
+        &mut self,
+        game_id: &str,
+        result: Result<RemovalPlanView, String>,
+    ) -> Task<Message> {
+        let Some(state) = self.removal.as_mut() else {
+            return Task::none();
+        };
+        if state.game_id != game_id {
+            return Task::none();
+        }
+        state.validating = false;
+        match result {
+            Ok(plan) => state.plan = Some(plan),
+            Err(reason) => {
+                state.problem = Some(reason.clone());
+                self.notice = reason;
+            }
+        }
+        Task::none()
+    }
+
+    fn removal_uninstallers(
+        &mut self,
+        game_id: &str,
+        result: Result<Vec<UninstallerView>, String>,
+    ) -> Task<Message> {
+        let Some(state) = self.removal.as_mut() else {
+            return Task::none();
+        };
+        if state.game_id != game_id {
+            return Task::none();
+        }
+        state.discovering = false;
+        match result {
+            Ok(offers) if offers.is_empty() => {
+                let message =
+                    "No uninstaller was found directly inside this game's folder.".to_string();
+                state.problem = Some(message.clone());
+                self.notice = message;
+            }
+            Ok(offers) => {
+                state.selected_offer = 0;
+                state.offers = offers;
+                self.notice.clear();
+            }
+            Err(reason) => {
+                state.problem = Some(reason.clone());
+                self.notice = reason;
+            }
+        }
+        Task::none()
+    }
+
+    fn removal_finished(
+        &mut self,
+        game_id: &str,
+        result: Result<RemovalOutcome, String>,
+    ) -> Task<Message> {
+        let Some(state) = self.removal.as_ref() else {
+            return Task::none();
+        };
+        if state.game_id != game_id {
+            return Task::none();
+        }
+        let game_name = state.game_name.clone();
+        if let Some(state) = self.removal.as_mut() {
+            state.busy = false;
+            state.progress = None;
+        }
+
+        match result {
+            Err(reason) => {
+                if let Some(state) = self.removal.as_mut() {
+                    state.problem = Some(reason.clone());
+                }
+                self.notice = reason;
+                Task::none()
+            }
+            Ok(RemovalOutcome::RemovedFromLibrary(games)) => {
+                let message = format!(
+                    "{game_name} was removed from SILO. Its installed files, artwork and SaveGuard backups were left untouched."
+                );
+                self.absorb_removal(games, message)
+            }
+            Ok(RemovalOutcome::Uninstalled { report }) => {
+                while self.nav.is_modal_open() {
+                    self.close_modal();
+                }
+                self.removal = None;
+                let exit = match report.exit_code {
+                    Some(code) => format!("exit code {code}"),
+                    None => "an unknown exit status".to_string(),
+                };
+                let tail = if report.installation_present {
+                    "The installation is still present, so the library entry was kept."
+                } else {
+                    "The executable is gone; Remove from SILO now clears the library entry."
+                };
+                self.notice = format!("{} finished with {exit}. {tail}", report.file_name);
+                Task::none()
+            }
+            Ok(RemovalOutcome::Deleted {
+                report,
+                library,
+                library_error,
+            }) => self.deletion_finished(report, library, library_error),
+        }
+    }
+
+    fn deletion_finished(
+        &mut self,
+        report: DeleteReportView,
+        library: Option<Vec<Game>>,
+        library_error: Option<String>,
+    ) -> Task<Message> {
+        if report.cancelled {
+            let message = format!(
+                "Deletion stopped. {} file(s) were removed; the folder is still at {}.",
+                report.files,
+                report.target.display()
+            );
+            if let Some(state) = self.removal.as_mut() {
+                state.problem = Some(message.clone());
+            }
+            self.notice = message;
+            return Task::none();
+        }
+        if report.remaining || !report.failures.is_empty() {
+            let first = report
+                .failures
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "the folder is still present".to_string());
+            let message = format!(
+                "The folder was not fully deleted: {} file(s) removed, {} remain. {first}",
+                report.files,
+                if report.remaining {
+                    "some items"
+                } else {
+                    "nothing"
+                }
+            );
+            if let Some(state) = self.removal.as_mut() {
+                state.problem = Some(message.clone());
+                state.result = Some(message.clone());
+            }
+            self.notice = message;
+            return Task::none();
+        }
+
+        let message = format!(
+            "Deleted {} file(s) ({}) from {}.",
+            report.files,
+            format::bytes(report.bytes),
+            report.target.display()
+        );
+        if let Some(games) = library {
+            return self
+                .absorb_removal(games, format!("{} The library entry was removed.", message));
+        }
+        while self.nav.is_modal_open() {
+            self.close_modal();
+        }
+        self.removal = None;
+        self.notice = match library_error {
+            Some(error) => format!(
+                "{message} The folder is gone, but the library entry could not be removed: {error}. Use Remove from SILO to finish."
+            ),
+            None => message,
+        };
+        Task::none()
+    }
+
+    /// Apply a library that a removal changed, close the dialog stack and return
+    /// to browsing: the game the details belonged to is gone.
+    fn absorb_removal(&mut self, games: Vec<Game>, message: String) -> Task<Message> {
+        while self.nav.is_modal_open() {
+            self.close_modal();
+        }
+        self.nav.leave_details();
+        self.games = games;
+        self.focus = if self.games.is_empty() {
+            None
+        } else {
+            Some(self.focus.unwrap_or(0).min(self.games.len() - 1))
+        };
+        self.status = if self.games.is_empty() {
+            LibraryStatus::Empty
+        } else {
+            LibraryStatus::Loaded
+        };
+        self.removal = None;
+        self.notice = message;
+        self.refresh_artwork()
+    }
+
+    /// Apply one controller output. Actions go through [`Silo::apply`], exactly
+    /// like a key press, so the two input methods cannot diverge.
+    fn controller_output(&mut self, output: ControllerOutput) -> Task<Message> {
+        match output {
+            ControllerOutput::Action(action) => self.apply(action),
+            ControllerOutput::Active(name) => {
+                if name.is_none() {
+                    self.hold = None;
+                }
+                self.controller = name;
+                Task::none()
+            }
+            ControllerOutput::DeleteHoldStarted => self.apply(UiAction::BeginDeleteHold),
+            ControllerOutput::DeleteHoldProgress(progress) => {
+                if self.hold.is_some() {
+                    self.hold = Some(progress);
+                }
+                Task::none()
+            }
+            ControllerOutput::DeleteHoldCompleted => self.apply(UiAction::ConfirmDelete),
+            ControllerOutput::DeleteHoldCancelled => self.apply(UiAction::CancelDeleteHold),
+        }
+    }
+
+    /// Move the selection with wrapping, then refresh what is displayed.
+    ///
+    /// Details are derived from the focus, so a game switch cannot leave the
+    /// previous game's statistics behind; the artwork refresh is what replaces
+    /// the previous game's picture.
+    fn change_selection(&mut self, delta: isize) -> Task<Message> {
+        if self.games.is_empty() {
+            self.focus = None;
+            return Task::none();
+        }
+        let len = self.games.len() as isize;
+        let current = self.focus.unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(len) as usize;
+        if self.focus == Some(next) {
+            return Task::none();
+        }
+        self.focus = Some(next);
+        self.notice.clear();
+        self.refresh_artwork()
+    }
+
+    /// Activate the focused dock button: open its dialog, or run or explain the
+    /// action behind it.
+    fn activate_dock(&mut self) -> Task<Message> {
+        let action = self.nav.dock();
+        match Modal::from_dock(action) {
+            Some(modal) => {
+                self.nav.push_modal(modal, FocusOrigin::Dock(action));
+                self.notice.clear();
+                if modal == Modal::Edit {
+                    self.open_edit();
+                    // The name is the first thing to change; focusing it means a
+                    // keyboard user can type immediately instead of tabbing
+                    // through the controls behind the dialog.
+                    return iced::widget::operation::focus(iced::widget::Id::new("edit-name"));
+                }
+                if matches!(modal, Modal::Backup | Modal::Restore) {
+                    return self.open_saveguard();
+                }
+                if matches!(modal, Modal::ExportLibrary | Modal::ImportLibrary) {
+                    let task = self.open_transfer(modal);
+                    return Task::batch([
+                        task,
+                        iced::widget::operation::focus(iced::widget::Id::new("transfer-path")),
+                    ]);
+                }
+                Task::none()
+            }
+            None => self.request(action.intent()),
+        }
+    }
+
+    /// Resolve the visible game's artwork, queue whatever is missing, and preload
+    /// a little ahead. Returns the decode tasks.
+    pub fn refresh_artwork(&mut self) -> Task<Message> {
+        let artwork = match self.selected() {
+            Some(game) => self.repository.artwork(game),
+            None => silo_core::Artwork::default(),
+        };
+
+        if artwork.wallpaper.is_none() {
+            self.wallpaper = None;
+        }
+        if artwork.logo.is_none() {
+            self.logo = None;
+        }
+        self.wallpaper_path = artwork.wallpaper.clone();
+        self.logo_path = artwork.logo.clone();
+
+        let mut tasks = Vec::new();
+
+        if let Some(path) = artwork.wallpaper.as_deref() {
+            if let Some(handle) = self.artwork.lookup(path) {
+                if self.wallpaper.as_ref() != Some(&handle) {
+                    self.fade = 0.0;
+                }
+                self.wallpaper = Some(handle);
+            } else if !self.artwork.is_pending(path) {
+                tasks.push(self.queue_decode(ArtworkRole::Wallpaper, path));
+            }
+        }
+
+        if let Some(path) = artwork.logo.as_deref() {
+            if let Some(handle) = self.artwork.lookup(path) {
+                self.logo = Some(handle);
+            } else if !self.artwork.is_pending(path) {
+                tasks.push(self.queue_decode(ArtworkRole::Logo, path));
+            }
+        }
+
+        tasks.extend(self.preload_next_wallpaper());
+        Task::batch(tasks)
+    }
+
+    fn queue_decode(&mut self, role: ArtworkRole, path: &std::path::Path) -> Task<Message> {
+        self.artwork.mark_pending(path);
+        let path = path.to_path_buf();
+        let max_dimension = role.max_dimension();
+
+        Task::perform(
+            async move {
+                match artwork::decode(&path, max_dimension) {
+                    Ok(mut decoded) => {
+                        if role == ArtworkRole::Wallpaper {
+                            artwork::dim_wallpaper(&mut decoded);
+                        }
+                        if trace_input() {
+                            let mean = decoded
+                                .pixels
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .map(|p| u32::from(p[0]))
+                                .sum::<u32>()
+                                / (decoded.width.max(1) * decoded.height.max(1));
+                            eprintln!(
+                                "[artwork] role={role:?} {}x{} mean_red={mean}",
+                                decoded.width, decoded.height
+                            );
+                        }
+                        Message::ArtworkDecoded {
+                            role,
+                            path,
+                            decoded: Some(Arc::new(decoded)),
+                            error: None,
+                        }
+                    }
+                    Err(error) => Message::ArtworkDecoded {
+                        role,
+                        path,
+                        decoded: None,
+                        error: Some(error),
+                    },
+                }
+            },
+            std::convert::identity,
+        )
+    }
+
+    fn preload_next_wallpaper(&mut self) -> Vec<Task<Message>> {
+        let Some(focus) = self.focus else {
+            return Vec::new();
+        };
+        if self.games.len() < 2 {
+            return Vec::new();
+        }
+
+        let targets: Vec<PathBuf> = (1..=PRELOAD_AHEAD)
+            .filter_map(|offset| {
+                let index = (focus + offset) % self.games.len();
+                self.repository.artwork(&self.games[index]).wallpaper
+            })
+            .collect();
+
+        let mut tasks = Vec::new();
+        for path in targets {
+            if self.artwork.is_pending(&path) || self.artwork.lookup(&path).is_some() {
+                continue;
+            }
+            tasks.push(self.queue_decode(ArtworkRole::Wallpaper, &path));
+        }
+        tasks
+    }
+
+    /// Take a finished decode.
+    ///
+    /// The runtime calls this when a decode task completes; tests call it
+    /// directly, because a decode task only resolves inside a running executor.
+    pub fn receive_artwork(
+        &mut self,
+        role: ArtworkRole,
+        path: PathBuf,
+        decoded: Option<Arc<DecodedArtwork>>,
+        error: Option<String>,
+    ) -> Task<Message> {
+        self.artwork.clear_pending(&path);
+
+        let visible = match role {
+            ArtworkRole::Wallpaper => self.wallpaper_path.as_deref() == Some(path.as_path()),
+            ArtworkRole::Logo => self.logo_path.as_deref() == Some(path.as_path()),
+        };
+
+        match (decoded, Fingerprint::of(&path)) {
+            (Some(decoded), Some(fingerprint)) => {
+                let handle = self.artwork.insert(&path, fingerprint, &decoded);
+                if visible {
+                    match role {
+                        ArtworkRole::Wallpaper => {
+                            if self.wallpaper.as_ref() != handle.as_ref() {
+                                self.fade = 0.0;
+                            }
+                            self.wallpaper = handle;
+                        }
+                        ArtworkRole::Logo => self.logo = handle,
+                    }
+                }
+                // Artwork for a game that is not on screen stays in the cache:
+                // that is the preload, not a leak, and it is bounded.
+            }
+            _ => {
+                if visible {
+                    match role {
+                        ArtworkRole::Wallpaper => self.wallpaper = None,
+                        ArtworkRole::Logo => self.logo = None,
+                    }
+                    self.notice = error.unwrap_or_else(|| "That artwork could not be read.".into());
+                }
+            }
+        }
+
+        Task::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn game(id: &str, name: &str) -> Game {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": name,
+            "playtimeMinutes": 90,
+            "sessionCount": 3,
+        }))
+        .unwrap()
+    }
+
+    fn state_with(games: Vec<Game>) -> Silo {
+        // A real backend would write into the repository during a session test;
+        // the in-memory backend keeps every fixture isolated while exercising
+        // the same `silo_core` code paths.
+        let backend: Arc<dyn DataBackend> = Arc::new(seeded_backend(&games));
+        let mut silo = Silo::with_backend(PathBuf::from("fixture"), backend);
+        let task = silo.absorb(LoadedLibrary {
+            games,
+            warning: None,
+            problem: None,
+            missing: false,
+        });
+        std::mem::drop(task);
+        silo
+    }
+
+    fn seeded_backend(games: &[Game]) -> silo_core::MemoryBackend {
+        let backend = silo_core::MemoryBackend::new();
+        backend.put(
+            "games.json",
+            serde_json::to_vec_pretty(&silo_core::library_document(games)).unwrap(),
+        );
+        backend
+    }
+
+    fn library() -> Silo {
+        state_with(vec![
+            game("one", "First"),
+            game("two", "Second"),
+            game("three", "Third"),
+        ])
+    }
+
+    fn step(silo: &mut Silo, action: UiAction) {
+        let task = silo.apply(action);
+        std::mem::drop(task);
+    }
+
+    fn settings_silo() -> Silo {
+        let backend: Arc<dyn DataBackend> = Arc::new(seeded_backend(&[game("one", "First")]));
+        let mut silo = Silo::with_backend(PathBuf::from("fixture"), backend);
+        let task = silo.absorb(LoadedLibrary {
+            games: vec![game("one", "First")],
+            warning: None,
+            problem: None,
+            missing: false,
+        });
+        std::mem::drop(task);
+        silo
+    }
+
+    #[test]
+    fn settings_opens_from_the_library_and_escape_returns_to_it() {
+        let mut silo = settings_silo();
+        step(&mut silo, UiAction::NavigateRight);
+        assert_eq!(silo.mode(), LibraryMode::Details);
+
+        step(&mut silo, UiAction::OpenSettings);
+        assert_eq!(silo.route(), Route::Settings);
+        assert_eq!(silo.mode(), LibraryMode::Browsing);
+        assert_eq!(
+            silo.selected().map(|game| game.id.as_str()),
+            Some("one"),
+            "opening settings must not change the selected game"
+        );
+
+        step(&mut silo, UiAction::Back);
+        assert_eq!(silo.route(), Route::Library);
+        assert_eq!(silo.status(), &LibraryStatus::Loaded);
+    }
+
+    #[test]
+    fn settings_navigation_moves_rows_and_sections_without_touching_the_library() {
+        let mut silo = settings_silo();
+        step(&mut silo, UiAction::OpenSettings);
+        silo.settings.install(silo_core::Settings::default());
+
+        assert_eq!(silo.settings().section, crate::settings::Section::Library);
+        step(&mut silo, UiAction::NavigateDown);
+        assert_eq!(silo.settings().row, 0, "the library section has one row");
+
+        step(&mut silo, UiAction::NavigateRight);
+        assert_eq!(silo.settings().section, crate::settings::Section::Discovery);
+        step(&mut silo, UiAction::NavigateRight);
+        assert_eq!(silo.settings().section, crate::settings::Section::Window);
+        step(&mut silo, UiAction::Select);
+        assert_eq!(
+            silo.settings().draft.close_behaviour,
+            CloseBehaviour::MinimiseToTray
+        );
+        assert!(silo.settings().dirty());
+        assert_eq!(silo.mode(), LibraryMode::Browsing);
+    }
+
+    #[test]
+    fn discovery_refuses_to_scan_until_a_folder_is_registered() {
+        let mut silo = settings_silo();
+        step(&mut silo, UiAction::OpenSettings);
+        silo.settings.install(silo_core::Settings::default());
+        silo.settings
+            .install_discovery(silo_core::discovery::DiscoveryStore::default());
+
+        step(&mut silo, UiAction::NavigateRight);
+        assert_eq!(silo.settings().section, crate::settings::Section::Discovery);
+        // Enabled, folder field, register, scan, import.
+        assert_eq!(silo.settings().current_rows().len(), 5);
+
+        // Scan, with no folder registered, reports why instead of doing nothing.
+        silo.settings.row = 3;
+        step(&mut silo, UiAction::Select);
+        assert_eq!(
+            silo.settings().discovery.error.as_deref(),
+            Some("Register at least one folder first.")
+        );
+        assert!(!silo.settings().discovery.scanning);
+        assert_eq!(silo.route(), Route::Settings, "the screen stays open");
+    }
+
+    #[test]
+    fn leaving_settings_without_saving_discards_the_draft_and_keeps_the_policy() {
+        let mut silo = settings_silo();
+        step(&mut silo, UiAction::OpenSettings);
+        silo.settings.install(silo_core::Settings::default());
+
+        step(&mut silo, UiAction::NavigateRight);
+        step(&mut silo, UiAction::NavigateRight);
+        step(&mut silo, UiAction::Select);
+        assert_eq!(
+            silo.settings().draft.close_behaviour,
+            CloseBehaviour::MinimiseToTray
+        );
+
+        step(&mut silo, UiAction::Back);
+        assert_eq!(
+            silo.settings().stored.close_behaviour,
+            CloseBehaviour::AskEveryTime
+        );
+        assert_eq!(
+            silo.settings().draft.close_behaviour,
+            CloseBehaviour::AskEveryTime,
+            "the draft was discarded"
+        );
+    }
+
+    #[test]
+    fn a_saved_settings_result_updates_the_policy_the_close_button_uses() {
+        let mut silo = settings_silo();
+        step(&mut silo, UiAction::OpenSettings);
+        silo.settings.install(silo_core::Settings::default());
+
+        let stored = silo_core::Settings {
+            close_behaviour: CloseBehaviour::MinimiseToTray,
+            ..Default::default()
+        };
+        let task = silo.update(Message::Settings(SettingsMessage::Saved(Ok(stored))));
+        std::mem::drop(task);
+
+        assert_eq!(
+            silo.settings().stored.close_behaviour,
+            CloseBehaviour::MinimiseToTray
+        );
+        assert!(!silo.settings().saving);
+    }
+
+    #[test]
+    fn a_failed_settings_save_keeps_the_draft_and_reports_the_reason() {
+        let mut silo = settings_silo();
+        step(&mut silo, UiAction::OpenSettings);
+        silo.settings.install(silo_core::Settings::default());
+        let task = silo.update(Message::Settings(SettingsMessage::Save));
+        std::mem::drop(task);
+
+        let task = silo.update(Message::Settings(SettingsMessage::Saved(Err(
+            "the disk is full".to_string(),
+        ))));
+        std::mem::drop(task);
+
+        assert_eq!(silo.settings().error.as_deref(), Some("the disk is full"));
+        assert!(!silo.settings().saving);
+        assert_eq!(
+            silo.settings().stored.close_behaviour,
+            CloseBehaviour::AskEveryTime
+        );
+    }
+
+    #[test]
+    fn asking_on_close_opens_a_confirmation_instead_of_exiting() {
+        let mut silo = settings_silo();
+        step(&mut silo, UiAction::OpenSettings);
+        silo.settings.install(silo_core::Settings::default());
+        step(&mut silo, UiAction::Back);
+
+        let task = silo.update(Message::CloseRequested);
+        std::mem::drop(task);
+
+        assert_eq!(
+            silo.modal().map(ModalState::modal),
+            Some(Modal::CloseConfirmation)
+        );
+        assert_eq!(
+            silo.modal().map(ModalState::choice),
+            Some(ModalChoice::MinimiseToTray)
+        );
+
+        step(&mut silo, UiAction::Back);
+        assert!(silo.modal().is_none(), "Cancel returns to the library");
+        assert_eq!(silo.route(), Route::Library);
+    }
+
+    #[test]
+    fn minimising_on_close_keeps_the_application_and_says_so() {
+        let mut silo = settings_silo();
+        let stored = silo_core::Settings {
+            close_behaviour: CloseBehaviour::MinimiseToTray,
+            ..Default::default()
+        };
+        silo.settings.install(stored);
+        silo.window = Some(iced::window::Id::unique());
+
+        let task = silo.update(Message::CloseRequested);
+        std::mem::drop(task);
+
+        assert!(silo.modal().is_none());
+        assert!(silo.notice().contains("still running"));
+    }
+
+    #[test]
+    fn boots_in_loading_and_reports_when_nothing_is_there() {
+        let silo = Silo::at_root(PathBuf::from("fixture"));
+        assert_eq!(silo.status(), &LibraryStatus::Loading);
+        assert!(silo.selected().is_none());
+    }
+
+    #[test]
+    fn a_loaded_library_selects_the_first_game() {
+        let silo = library();
+        assert_eq!(silo.status(), &LibraryStatus::Loaded);
+        assert_eq!(silo.games().len(), 3);
+        assert_eq!(silo.selected().map(|game| game.id.as_str()), Some("one"));
+        assert_eq!(silo.mode(), LibraryMode::Browsing);
+    }
+
+    #[test]
+    fn an_empty_library_is_its_own_state_and_navigation_is_harmless() {
+        let mut silo = state_with(Vec::new());
+        assert_eq!(silo.status(), &LibraryStatus::Empty);
+
+        step(&mut silo, UiAction::NavigateRight);
+        step(&mut silo, UiAction::Select);
+        step(&mut silo, UiAction::NavigateDown);
+
+        assert_eq!(silo.mode(), LibraryMode::Browsing);
+        assert_eq!(silo.focus(), None);
+    }
+
+    #[test]
+    fn right_opens_details_and_left_or_escape_returns() {
+        let mut silo = library();
+        step(&mut silo, UiAction::NavigateRight);
+        assert_eq!(silo.mode(), LibraryMode::Details);
+
+        step(&mut silo, UiAction::NavigateLeft);
+        assert_eq!(silo.mode(), LibraryMode::Browsing);
+
+        step(&mut silo, UiAction::NavigateRight);
+        step(&mut silo, UiAction::Back);
+        assert_eq!(silo.mode(), LibraryMode::Browsing);
+    }
+
+    #[test]
+    fn the_dock_wraps_and_keeps_the_selected_game() {
+        let mut silo = library();
+        step(&mut silo, UiAction::NavigateRight);
+        assert_eq!(silo.dock_action(), DockAction::Launch);
+
+        step(&mut silo, UiAction::NavigateDown);
+        assert_eq!(silo.dock_action(), DockAction::Edit);
+        assert_eq!(silo.selected().map(|game| game.id.as_str()), Some("one"));
+
+        for _ in 0..DockAction::ALL.len() {
+            step(&mut silo, UiAction::NavigateDown);
+        }
+        assert_eq!(silo.dock_action(), DockAction::Edit, "the dock wraps");
+
+        step(&mut silo, UiAction::NavigateUp);
+        assert_eq!(silo.dock_action(), DockAction::Launch);
+    }
+
+    #[test]
+    fn the_game_rail_wraps_and_is_separate_from_details() {
+        let mut silo = library();
+        step(&mut silo, UiAction::NavigateUp);
+        assert_eq!(silo.selected().map(|game| game.id.as_str()), Some("three"));
+
+        step(&mut silo, UiAction::NextGame);
+        assert_eq!(silo.selected().map(|game| game.id.as_str()), Some("one"));
+
+        step(&mut silo, UiAction::PreviousGame);
+        assert_eq!(silo.selected().map(|game| game.id.as_str()), Some("three"));
+    }
+
+    #[test]
+    fn switching_games_while_in_details_keeps_the_layer_and_changes_the_game() {
+        let mut silo = library();
+        step(&mut silo, UiAction::NavigateRight);
+        step(&mut silo, UiAction::NextGame);
+
+        assert_eq!(silo.mode(), LibraryMode::Details);
+        assert_eq!(silo.selected().map(|game| game.id.as_str()), Some("two"));
+        assert_eq!(
+            silo.selected().unwrap().playtime_minutes,
+            90,
+            "the displayed game's own values are read through the selection"
+        );
+    }
+
+    #[test]
+    fn favourite_starts_a_write_and_claims_nothing_until_it_is_confirmed() {
+        let mut silo = library();
+        details(&mut silo);
+        focus_dock(&mut silo, DockAction::Favourite);
+        step(&mut silo, UiAction::Select);
+
+        assert!(silo.dock_availability(DockAction::Favourite).is_available());
+        assert!(silo.notice().contains("Saving"), "{}", silo.notice());
+        assert!(
+            !silo.selected().unwrap().favorite,
+            "the star does not move before the store answers"
+        );
+        assert_eq!(silo.modal_count(), 0, "Favourite has no dialog to open");
+    }
+
+    // --- launching ---------------------------------------------------------
+
+    fn launchable() -> Silo {
+        let mut first = game("one", "First");
+        first.exe_path = Some("C:/Games/First/game.exe".into());
+        let mut second = game("two", "Second");
+        second.exe_path = Some("C:/Games/Second/game.exe".into());
+        state_with(vec![first, second])
+    }
+
+    fn identity(pid: u32) -> ProcessIdentity {
+        ProcessIdentity {
+            pid,
+            creation_filetime: 1_000 + pid as u64,
+            executable: None,
+        }
+    }
+
+    fn open_launch(silo: &mut Silo) {
+        details(silo);
+        focus_dock(silo, DockAction::Launch);
+        step(silo, UiAction::Select);
+    }
+
+    fn spawned(silo: &mut Silo, launch: u64, game_id: &str, pid: u32) {
+        std::mem::drop(silo.update(Message::LaunchSpawned {
+            launch,
+            game_id: game_id.to_string(),
+            identity: identity(pid),
+        }));
+    }
+
+    #[test]
+    fn the_launch_button_asks_the_service_without_claiming_success() {
+        let mut silo = launchable();
+        details(&mut silo);
+        assert!(silo.dock_availability(DockAction::Launch).is_available());
+
+        step(&mut silo, UiAction::Select);
+
+        assert_eq!(
+            silo.launch_status(),
+            Some(&LaunchStatus::Starting {
+                game_name: "First".into()
+            })
+        );
+        assert!(!silo.session_is_active(), "no process exists yet");
+        assert_eq!(silo.sessions().records().len(), 0);
+        assert!(silo.notice().is_empty());
+        assert_eq!(silo.modal_count(), 0, "launching opens no dialog");
+    }
+
+    #[test]
+    fn playing_is_only_reached_from_a_real_process_identity() {
+        let mut silo = launchable();
+        open_launch(&mut silo);
+
+        spawned(&mut silo, 1, "one", 4242);
+
+        assert_eq!(
+            silo.launch_status(),
+            Some(&LaunchStatus::Playing {
+                game_name: "First".into(),
+                pid: 4242
+            })
+        );
+        assert_eq!(silo.active_game_id(), Some("one"));
+        assert_eq!(
+            silo.sessions().active().map(|active| active.pid),
+            Some(4242)
+        );
+        assert_eq!(silo.sessions().records().len(), 0, "still running");
+    }
+
+    #[test]
+    fn a_failed_launch_reports_the_reason_and_records_nothing() {
+        let mut silo = launchable();
+        open_launch(&mut silo);
+
+        std::mem::drop(silo.update(Message::LaunchFailed {
+            launch: 1,
+            game_id: "one".into(),
+            reason: "The game executable was not found: C:/Games/First/game.exe".into(),
+        }));
+
+        assert!(silo.notice().contains("First:"), "{}", silo.notice());
+        assert!(silo.notice().contains("was not found"));
+        assert_eq!(silo.launch_status(), None);
+        assert!(!silo.session_is_active());
+        assert_eq!(silo.sessions().records().len(), 0);
+        assert_eq!(
+            silo.selected().map(|game| game.id.as_str()),
+            Some("one"),
+            "a failed launch leaves the library exactly where it was"
+        );
+    }
+
+    #[test]
+    fn a_second_launch_is_refused_while_one_is_in_flight_or_running() {
+        let mut silo = launchable();
+        open_launch(&mut silo);
+
+        step(&mut silo, UiAction::Select);
+        assert!(silo.notice().contains("already"), "{}", silo.notice());
+
+        spawned(&mut silo, 1, "one", 77);
+        step(&mut silo, UiAction::Select);
+        assert!(silo.notice().contains("already"), "{}", silo.notice());
+        assert_eq!(silo.active_game_id(), Some("one"));
+    }
+
+    #[test]
+    fn switching_games_during_a_launch_never_applies_the_result_to_the_wrong_game() {
+        let mut silo = launchable();
+        open_launch(&mut silo); // pending for "one"
+
+        step(&mut silo, UiAction::NextGame);
+        assert_eq!(silo.selected().map(|game| game.id.as_str()), Some("two"));
+
+        spawned(&mut silo, 1, "one", 9);
+        assert_eq!(
+            silo.selected().map(|game| game.id.as_str()),
+            Some("two"),
+            "the selection is the user's, not the launch result's"
+        );
+        assert_eq!(silo.active_game_id(), Some("one"));
+        assert_eq!(
+            silo.launch_status(),
+            Some(&LaunchStatus::Playing {
+                game_name: "First".into(),
+                pid: 9
+            })
+        );
+
+        // A stale result for a different launch id changes nothing.
+        spawned(&mut silo, 99, "two", 10);
+        assert_eq!(silo.active_game_id(), Some("one"));
+        assert_eq!(
+            silo.launch_status(),
+            Some(&LaunchStatus::Playing {
+                game_name: "First".into(),
+                pid: 9
+            })
+        );
+    }
+
+    #[test]
+    fn a_session_ends_once_even_when_the_exit_is_observed_twice() {
+        let mut silo = launchable();
+        open_launch(&mut silo);
+        spawned(&mut silo, 1, "one", 12);
+
+        std::mem::drop(silo.observe_session(1, ProcessStatus::Running));
+        assert!(silo.session_is_active());
+        assert_eq!(silo.sessions().records().len(), 0);
+
+        std::mem::drop(silo.observe_session(1, ProcessStatus::Exited));
+        assert_eq!(silo.sessions().records().len(), 1);
+        assert!(!silo.session_is_active());
+        assert!(
+            matches!(silo.launch_status(), Some(LaunchStatus::Saving { .. })),
+            "the end is not reported as recorded before storage confirms it"
+        );
+        assert!(silo.notice().contains("Saving"), "{}", silo.notice());
+
+        // A duplicated exit observation is not a second session.
+        std::mem::drop(silo.observe_session(1, ProcessStatus::Exited));
+        assert_eq!(silo.sessions().records().len(), 1);
+
+        // The storage layer confirms: only now does the library show the total.
+        let mut updated = silo.selected().unwrap().clone();
+        updated.playtime_minutes += 1;
+        std::mem::drop(silo.update(Message::SessionPersisted {
+            launch: 1,
+            game_name: "First".into(),
+            minutes: 1,
+            game: Some(updated),
+        }));
+        assert!(matches!(
+            silo.launch_status(),
+            Some(LaunchStatus::Ended { minutes: 1, .. })
+        ));
+        assert!(silo.notice().contains("recorded"), "{}", silo.notice());
+        assert_eq!(silo.selected().unwrap().playtime_minutes, 91);
+    }
+
+    #[test]
+    fn a_failed_session_write_is_reported_without_changing_playtime() {
+        let mut silo = launchable();
+        open_launch(&mut silo);
+        spawned(&mut silo, 1, "one", 14);
+        std::mem::drop(silo.observe_session(1, ProcessStatus::Exited));
+
+        std::mem::drop(silo.update(Message::SessionPersistFailed {
+            launch: 1,
+            game_name: "First".into(),
+            minutes: 1,
+            reason: "the disk is not writable".into(),
+        }));
+
+        assert!(matches!(
+            silo.launch_status(),
+            Some(LaunchStatus::Uncertain { .. })
+        ));
+        assert!(
+            silo.notice().contains("could not be saved"),
+            "{}",
+            silo.notice()
+        );
+        assert_eq!(silo.selected().unwrap().playtime_minutes, 90);
+    }
+
+    #[test]
+    fn favourite_confirmation_updates_the_selected_game() {
+        let mut silo = library();
+        let mut updated = silo.selected().unwrap().clone();
+        updated.favorite = true;
+
+        std::mem::drop(silo.update(Message::FavoriteSaved { game: updated }));
+
+        assert!(silo.selected().unwrap().favorite);
+        assert!(silo.notice().contains("added to favourites"));
+    }
+
+    // --- editing -----------------------------------------------------------
+
+    fn open_edit(silo: &mut Silo) {
+        details(silo);
+        focus_dock(silo, DockAction::Edit);
+        step(silo, UiAction::Select);
+    }
+
+    #[test]
+    fn edit_opens_a_draft_from_the_stored_record() {
+        let mut game = game("one", "First");
+        game.exe_path = Some("C:/Games/First/game.exe".into());
+        game.tags = vec!["coop".into(), "indie".into()];
+        game.launch_target = Some("launcher".into());
+        let mut silo = state_with(vec![game]);
+
+        open_edit(&mut silo);
+
+        let draft = silo.edit_draft().expect("the dialog has a draft");
+        assert_eq!(draft.name, "First");
+        assert_eq!(draft.exe_path, "C:/Games/First/game.exe");
+        assert_eq!(draft.tags, "coop, indie");
+        assert_eq!(draft.launch_target, LaunchTargetChoice::Launcher);
+        assert!(!draft.saving);
+        assert_eq!(silo.modal_count(), 1);
+    }
+
+    #[test]
+    fn edit_rejects_an_empty_name_and_a_bad_backup_count_before_writing() {
+        let mut silo = library();
+        open_edit(&mut silo);
+
+        std::mem::drop(silo.update(Message::EditField(EditField::Name, "   ".into())));
+        std::mem::drop(silo.commit_edit());
+        assert!(silo.notice().contains("name"), "{}", silo.notice());
+
+        std::mem::drop(silo.update(Message::EditField(EditField::Name, "Renamed".into())));
+        std::mem::drop(silo.update(Message::EditField(EditField::Backups, "0".into())));
+        std::mem::drop(silo.commit_edit());
+        assert!(silo.notice().contains("1 and 50"), "{}", silo.notice());
+        assert!(
+            silo.edit_draft().is_some(),
+            "the dialog stays open on a validation error"
+        );
+    }
+
+    #[test]
+    fn a_confirmed_edit_updates_the_library_and_closes_the_dialog() {
+        let mut silo = library();
+        open_edit(&mut silo);
+
+        let mut updated = silo.selected().unwrap().clone();
+        updated.name = "Renamed".into();
+        updated.tags = vec!["coop".into()];
+        std::mem::drop(silo.update(Message::EditSaved { game: updated }));
+
+        assert_eq!(silo.selected().unwrap().name, "Renamed");
+        assert_eq!(silo.selected().unwrap().tags, vec!["coop"]);
+        assert_eq!(silo.modal_count(), 0);
+        assert!(silo.edit_draft().is_none());
+        assert!(silo.notice().contains("saved"), "{}", silo.notice());
+    }
+
+    #[test]
+    fn edit_fields_are_ignored_while_a_save_is_in_flight() {
+        let mut silo = library();
+        open_edit(&mut silo);
+        std::mem::drop(silo.commit_edit());
+        assert!(silo.edit_draft().unwrap().saving);
+
+        std::mem::drop(silo.update(Message::EditField(EditField::Name, "Typed".into())));
+        assert_eq!(silo.edit_draft().unwrap().name, "First");
+
+        std::mem::drop(silo.update(Message::EditFailed {
+            reason: "disk busy".into(),
+        }));
+        assert!(!silo.edit_draft().unwrap().saving);
+        assert_eq!(silo.notice(), "disk busy");
+    }
+
+    #[test]
+    fn switching_games_rebuilds_the_draft_for_the_new_game() {
+        let mut silo = library();
+        open_edit(&mut silo);
+        std::mem::drop(silo.update(Message::EditField(EditField::Name, "Draft".into())));
+        std::mem::drop(silo.apply(UiAction::Back));
+
+        std::mem::drop(silo.update(Message::Action(UiAction::NextGame)));
+        open_edit(&mut silo);
+
+        let draft = silo.edit_draft().unwrap();
+        assert_eq!(draft.game_id, "two");
+        assert_eq!(draft.name, "Second");
+    }
+
+    #[test]
+    fn an_unobservable_process_is_never_recorded_as_playtime() {
+        let mut silo = launchable();
+        open_launch(&mut silo);
+        spawned(&mut silo, 1, "one", 13);
+
+        std::mem::drop(silo.observe_session(
+            1,
+            ProcessStatus::Unknown(silo_platform::process::UnknownReason::AccessOrQueryFailure),
+        ));
+
+        assert!(silo.sessions().records().is_empty());
+        assert!(!silo.session_is_active());
+        assert!(matches!(
+            silo.launch_status(),
+            Some(LaunchStatus::Uncertain { .. })
+        ));
+        assert!(!silo.notice().is_empty());
+    }
+
+    #[test]
+    fn a_game_without_an_executable_is_never_sent_to_the_launcher() {
+        let mut silo = library();
+        details(&mut silo);
+        step(&mut silo, UiAction::Select);
+
+        assert!(
+            silo.notice().contains("no executable path"),
+            "{}",
+            silo.notice()
+        );
+        assert_eq!(silo.launch_status(), None);
+        assert!(!silo.session_is_active());
+    }
+
+    #[test]
+    fn controller_and_keyboard_start_the_same_launch_request() {
+        let mut by_key = launchable();
+        open_launch(&mut by_key);
+
+        let mut by_pad = launchable();
+        let mut model = connected_model(&mut by_pad);
+        pad_tap(&mut model, &mut by_pad, gilrs::Button::DPadRight, 0.1);
+        pad_tap(&mut model, &mut by_pad, gilrs::Button::South, 0.2);
+
+        assert_eq!(by_key.launch_status(), by_pad.launch_status());
+        assert_eq!(
+            by_pad.launch_status(),
+            Some(&LaunchStatus::Starting {
+                game_name: "First".into()
+            })
+        );
+        assert_eq!(by_key.selected().unwrap().id, by_pad.selected().unwrap().id);
+    }
+
+    #[test]
+    fn a_failed_artwork_decode_clears_the_slot_instead_of_showing_stale_art() {
+        let mut silo = library();
+        silo.wallpaper_path = Some(PathBuf::from("fixture/wallpapers/one.jpg"));
+        silo.wallpaper = Some(Handle::from_rgba(1, 1, vec![0u8; 4]));
+
+        let task = silo.receive_artwork(
+            ArtworkRole::Wallpaper,
+            PathBuf::from("fixture/wallpapers/one.jpg"),
+            None,
+            Some("broken".into()),
+        );
+        std::mem::drop(task);
+
+        assert!(silo.wallpaper().is_none());
+        assert_eq!(silo.notice(), "broken");
+    }
+
+    #[test]
+    fn a_game_without_artwork_clears_the_previous_picture() {
+        let mut silo = library();
+        silo.wallpaper = Some(Handle::from_rgba(1, 1, vec![0u8; 4]));
+
+        let task = silo.refresh_artwork();
+        std::mem::drop(task);
+
+        assert!(
+            silo.wallpaper().is_none(),
+            "no stored artwork must not keep the previous game's wallpaper"
+        );
+    }
+
+    // --- controller input -------------------------------------------------
+
+    use iced::keyboard::{Key, Modifiers, key};
+
+    use crate::controller::{ControllerModel, PadEvent, PadId};
+
+    fn pad() -> PadId {
+        0
+    }
+
+    /// A model with one connected controller, plus the state to feed.
+    fn connected_model(silo: &mut Silo) -> ControllerModel {
+        let mut model = ControllerModel::default();
+        controller(
+            silo,
+            model.handle(
+                PadEvent::Connected {
+                    pad: pad(),
+                    name: "Test Pad".to_string(),
+                },
+                0.0,
+            ),
+        );
+        model
+    }
+
+    fn controller(silo: &mut Silo, outputs: Vec<ControllerOutput>) {
+        for output in outputs {
+            std::mem::drop(silo.update(Message::Controller(output)));
+        }
+    }
+
+    fn pad_press(model: &mut ControllerModel, silo: &mut Silo, button: gilrs::Button, now: f64) {
+        controller(
+            silo,
+            model.handle(PadEvent::ButtonPressed { pad: pad(), button }, now),
+        );
+    }
+
+    /// Press and release, the way a real pad reports a tap. Holding a d-pad
+    /// button down is a different gesture (repeat) and is tested separately.
+    fn pad_tap(model: &mut ControllerModel, silo: &mut Silo, button: gilrs::Button, now: f64) {
+        pad_press(model, silo, button, now);
+        controller(
+            silo,
+            model.handle(PadEvent::ButtonReleased { pad: pad(), button }, now + 0.01),
+        );
+    }
+
+    fn key_action(named: key::Named) -> UiAction {
+        action_for_key(&Key::Named(named), Modifiers::default()).expect("bound key")
+    }
+
+    #[test]
+    fn keyboard_and_controller_produce_the_same_state_transitions() {
+        let mut by_key = library();
+        for named in [
+            key::Named::Enter,
+            key::Named::ArrowDown,
+            key::Named::Tab,
+            key::Named::Escape,
+        ] {
+            step(&mut by_key, key_action(named));
+        }
+
+        let mut by_pad = library();
+        let mut model = connected_model(&mut by_pad);
+        pad_press(&mut model, &mut by_pad, gilrs::Button::South, 0.1);
+        pad_press(&mut model, &mut by_pad, gilrs::Button::DPadDown, 0.2);
+        pad_press(&mut model, &mut by_pad, gilrs::Button::RightTrigger, 0.3);
+        pad_press(&mut model, &mut by_pad, gilrs::Button::East, 0.4);
+
+        assert_eq!(by_key.mode(), by_pad.mode());
+        assert_eq!(by_key.focus(), by_pad.focus());
+        assert_eq!(by_key.dock_index(), by_pad.dock_index());
+        assert_eq!(by_key.mode(), LibraryMode::Browsing);
+        assert_eq!(by_key.selected().map(|game| game.id.as_str()), Some("two"));
+    }
+
+    #[test]
+    fn the_dock_is_reachable_and_wraps_with_the_controller() {
+        let mut silo = library();
+        let mut model = connected_model(&mut silo);
+
+        pad_tap(&mut model, &mut silo, gilrs::Button::DPadRight, 0.1);
+        assert_eq!(silo.mode(), LibraryMode::Details);
+        assert_eq!(silo.dock_action(), DockAction::Launch);
+
+        pad_tap(&mut model, &mut silo, gilrs::Button::DPadDown, 0.2);
+        assert_eq!(silo.dock_action(), DockAction::Edit);
+
+        pad_tap(&mut model, &mut silo, gilrs::Button::DPadUp, 0.3);
+        pad_tap(&mut model, &mut silo, gilrs::Button::DPadUp, 0.4);
+        assert_eq!(
+            silo.dock_action(),
+            DockAction::Import,
+            "up wraps to the last button"
+        );
+
+        // Walk back to Favourite and activate it through the same action path.
+        for time in [0.45, 0.5, 0.55, 0.6, 0.65] {
+            pad_tap(&mut model, &mut silo, gilrs::Button::DPadDown, time);
+        }
+        assert_eq!(silo.dock_action(), DockAction::Favourite);
+
+        pad_tap(&mut model, &mut silo, gilrs::Button::South, 0.7);
+        assert!(
+            silo.notice().contains("Saving"),
+            "Favourite writes through the store: {}",
+            silo.notice()
+        );
+    }
+
+    #[test]
+    fn a_controller_hold_reports_progress_then_opens_the_removal_options() {
+        let mut silo = library();
+        let mut model = connected_model(&mut silo);
+        pad_press(&mut model, &mut silo, gilrs::Button::DPadRight, 0.1);
+
+        pad_press(&mut model, &mut silo, gilrs::Button::West, 0.2);
+        assert_eq!(silo.hold_progress(), Some(0.0));
+
+        controller(&mut silo, model.tick(1.0));
+        let progress = silo.hold_progress().expect("progress is displayed");
+        assert!(progress > 0.5 && progress < 1.0, "{progress}");
+
+        // Past 900 ms the hold completes and asks what to do; nothing is deleted.
+        controller(&mut silo, model.tick(1.2));
+        assert_eq!(silo.hold_progress(), None);
+        assert_eq!(modal_kind(&silo), Some(Modal::DeleteOptions));
+        assert_eq!(silo.modal_count(), 1);
+        assert!(silo.notice().is_empty());
+    }
+
+    #[test]
+    fn a_hold_in_browsing_does_not_start() {
+        let mut silo = library();
+        let mut model = connected_model(&mut silo);
+
+        pad_press(&mut model, &mut silo, gilrs::Button::West, 0.1);
+        assert_eq!(silo.hold_progress(), None, "delete belongs to details");
+        assert_eq!(silo.mode(), LibraryMode::Browsing);
+    }
+
+    #[test]
+    fn leaving_details_clears_an_unfinished_hold() {
+        let mut silo = library();
+        let mut model = connected_model(&mut silo);
+        pad_press(&mut model, &mut silo, gilrs::Button::DPadRight, 0.1);
+        pad_press(&mut model, &mut silo, gilrs::Button::West, 0.2);
+        assert_eq!(silo.hold_progress(), Some(0.0));
+
+        // Left backs out of details, which must also abandon the hold: the
+        // gesture belongs to the layer that offered it.
+        pad_tap(&mut model, &mut silo, gilrs::Button::DPadLeft, 0.3);
+        assert_eq!(silo.mode(), LibraryMode::Browsing);
+        assert_eq!(silo.hold_progress(), None);
+    }
+
+    #[test]
+    fn controller_connect_and_disconnect_change_only_the_hints() {
+        let mut silo = library();
+        let mut model = connected_model(&mut silo);
+
+        assert_eq!(silo.controller(), Some("Test Pad"));
+        assert_eq!(silo.selected().map(|game| game.id.as_str()), Some("one"));
+
+        controller(
+            &mut silo,
+            model.handle(PadEvent::Disconnected { pad: pad() }, 0.5),
+        );
+        assert_eq!(silo.controller(), None);
+        assert_eq!(
+            silo.selected().map(|game| game.id.as_str()),
+            Some("one"),
+            "a disconnect must not disturb the selection"
+        );
+
+        // Keyboard navigation still works with no controller attached.
+        step(&mut silo, UiAction::NavigateRight);
+        assert_eq!(silo.mode(), LibraryMode::Details);
+    }
+
+    #[test]
+    fn a_deleted_controller_hold_is_cancelled_not_completed() {
+        let mut silo = library();
+        let mut model = connected_model(&mut silo);
+        pad_press(&mut model, &mut silo, gilrs::Button::DPadRight, 0.1);
+        pad_press(&mut model, &mut silo, gilrs::Button::West, 0.2);
+
+        controller(
+            &mut silo,
+            model.handle(PadEvent::Disconnected { pad: pad() }, 0.3),
+        );
+        controller(&mut silo, model.tick(2.0));
+
+        assert_eq!(silo.hold_progress(), None);
+        assert!(
+            silo.notice().is_empty(),
+            "a cancelled hold must not report a completion: {}",
+            silo.notice()
+        );
+    }
+
+    // --- navigation, dialogs and focus ------------------------------------
+
+    use crate::navigation::{FocusTarget, Modal};
+
+    fn details(silo: &mut Silo) {
+        step(silo, UiAction::NavigateRight);
+    }
+
+    fn focus_dock(silo: &mut Silo, action: DockAction) {
+        for _ in 0..DockAction::ALL.len() {
+            if silo.dock_action() == action {
+                return;
+            }
+            step(silo, UiAction::NavigateDown);
+        }
+    }
+
+    fn open_from_dock(silo: &mut Silo, action: DockAction) {
+        details(silo);
+        focus_dock(silo, action);
+        step(silo, UiAction::Select);
+    }
+
+    fn modal_kind(silo: &Silo) -> Option<Modal> {
+        silo.modal().map(|state| state.modal())
+    }
+
+    fn with_save_path() -> Silo {
+        let mut first = game("one", "First");
+        first.save_path = Some("C:/Saves/First".into());
+        state_with(vec![first, game("two", "Second")])
+    }
+
+    #[test]
+    fn a_dock_action_opens_its_dialog_and_records_the_button_that_opened_it() {
+        let mut silo = library();
+        open_from_dock(&mut silo, DockAction::Backup);
+
+        assert_eq!(modal_kind(&silo), Some(Modal::Backup));
+        assert_eq!(silo.modal_count(), 1);
+        assert_eq!(
+            silo.focus_target(),
+            FocusTarget::Modal {
+                depth: 0,
+                button: 0
+            }
+        );
+        assert_eq!(silo.mode(), LibraryMode::Details, "the layer stays put");
+        assert!(silo.notice().is_empty());
+    }
+
+    #[test]
+    fn escape_closes_one_dialog_and_restores_the_dock_focus() {
+        let mut silo = with_save_path();
+        open_from_dock(&mut silo, DockAction::Backup);
+        step(&mut silo, UiAction::Back);
+
+        assert_eq!(silo.modal_count(), 0);
+        assert_eq!(silo.mode(), LibraryMode::Details);
+        assert_eq!(
+            silo.dock_action(),
+            DockAction::Backup,
+            "focus returns to the button that opened the dialog"
+        );
+        assert_eq!(silo.focus_target(), FocusTarget::Dock(DockAction::Backup));
+    }
+
+    #[test]
+    fn back_walks_out_one_level_at_a_time() {
+        let mut silo = library();
+        open_from_dock(&mut silo, DockAction::Edit);
+
+        step(&mut silo, UiAction::Back);
+        assert_eq!(modal_kind(&silo), None);
+        assert_eq!(silo.mode(), LibraryMode::Details, "still in details");
+
+        step(&mut silo, UiAction::Back);
+        assert_eq!(silo.mode(), LibraryMode::Browsing);
+
+        step(&mut silo, UiAction::Back);
+        assert_eq!(
+            silo.mode(),
+            LibraryMode::Browsing,
+            "the outermost level is stable, not a wrap"
+        );
+        assert_eq!(silo.selected().unwrap().id, "one");
+    }
+
+    #[test]
+    fn nested_dialogs_close_one_level_at_a_time() {
+        let mut silo = library();
+        details(&mut silo);
+
+        step(&mut silo, UiAction::BeginDeleteHold);
+        step(&mut silo, UiAction::ConfirmDelete);
+        assert_eq!(modal_kind(&silo), Some(Modal::DeleteOptions));
+
+        // The first option is "Remove from SILO", which opens a nested
+        // confirmation instead of acting.
+        step(&mut silo, UiAction::Select);
+        assert_eq!(silo.modal_count(), 2);
+        assert_eq!(modal_kind(&silo), Some(Modal::RemoveConfirmation));
+
+        step(&mut silo, UiAction::Back);
+        assert_eq!(silo.modal_count(), 1, "only the confirmation closed");
+        assert_eq!(modal_kind(&silo), Some(Modal::DeleteOptions));
+        assert_eq!(
+            silo.modal().unwrap().focus(),
+            0,
+            "focus returns to the option that opened it"
+        );
+
+        step(&mut silo, UiAction::Back);
+        assert_eq!(silo.modal_count(), 0);
+        assert_eq!(silo.mode(), LibraryMode::Details);
+    }
+
+    #[test]
+    fn a_quick_delete_press_does_not_open_the_removal_flow() {
+        let mut silo = library();
+        details(&mut silo);
+
+        step(&mut silo, UiAction::ConfirmDelete);
+
+        assert_eq!(silo.modal_count(), 0, "a tap is not a completed hold");
+        assert_eq!(silo.games().len(), 3);
+    }
+
+    #[test]
+    fn the_delete_key_hold_opens_the_options_only_after_the_full_delay() {
+        let mut silo = library();
+        details(&mut silo);
+
+        std::mem::drop(silo.begin_keyboard_delete_hold());
+        assert!(silo.hold_progress().is_some(), "the hold is running");
+        std::mem::drop(silo.update(Message::Tick));
+        assert_eq!(silo.modal_count(), 0, "no early dialog");
+
+        // Pretend the frame clock has moved past the threshold.
+        silo.keyboard_hold = Some(std::time::Instant::now() - crate::controller::DELETE_HOLD * 2);
+        std::mem::drop(silo.update(Message::Tick));
+
+        assert_eq!(modal_kind(&silo), Some(Modal::DeleteOptions));
+        assert_eq!(silo.hold_progress(), None);
+    }
+
+    #[test]
+    fn releasing_the_delete_key_before_the_delay_cancels_the_hold() {
+        let mut silo = library();
+        details(&mut silo);
+        std::mem::drop(silo.begin_keyboard_delete_hold());
+
+        std::mem::drop(silo.apply(UiAction::CancelDeleteHold));
+        assert_eq!(silo.hold_progress(), None);
+        silo.keyboard_hold = Some(std::time::Instant::now() - crate::controller::DELETE_HOLD * 2);
+        std::mem::drop(silo.update(Message::Tick));
+
+        assert_eq!(silo.modal_count(), 0, "a released hold never opens options");
+    }
+
+    #[test]
+    fn a_hold_cannot_start_while_a_dialog_is_open() {
+        let mut silo = library();
+        open_from_dock(&mut silo, DockAction::Edit);
+        std::mem::drop(silo.begin_keyboard_delete_hold());
+        assert_eq!(silo.hold_progress(), None);
+        assert_eq!(modal_kind(&silo), Some(Modal::Edit));
+    }
+
+    #[test]
+    fn the_removal_options_name_three_separate_operations() {
+        use crate::navigation::ModalChoice;
+
+        let labels: Vec<&str> = Modal::DeleteOptions
+            .choices()
+            .iter()
+            .map(|choice| choice.label())
+            .collect();
+        assert!(labels.contains(&"Remove from SILO"));
+        assert!(labels.contains(&"Run the uninstaller"));
+        assert!(labels.contains(&"Delete game folder"));
+        assert!(labels.contains(&"Cancel"));
+        assert!(ModalChoice::RemoveFromLibrary.is_destructive());
+        assert!(ModalChoice::DeleteInstallation.is_destructive());
+    }
+
+    /// An isolated fixture whose games live *outside* SILO's data folder, as
+    /// they do on a real machine. Returns (data root, base, install, games).
+    fn removal_fixture(label: &str) -> (PathBuf, PathBuf, PathBuf, Vec<Game>) {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "silo-iced-removal-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        let data = base.join("app-data");
+        let install = base.join("Games").join("First");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(install.join("data")).unwrap();
+        std::fs::write(install.join("game.exe"), b"MZ").unwrap();
+        std::fs::write(install.join("data").join("pak.bin"), b"pak").unwrap();
+
+        let mut first = game("one", "First");
+        first.exe_path = Some(install.join("game.exe").to_string_lossy().into_owned());
+        let games = vec![first, game("two", "Second")];
+        std::fs::write(
+            data.join("games.json"),
+            serde_json::to_vec_pretty(&silo_core::library_document(&games)).unwrap(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(data.join("backups").join("one")).unwrap();
+        std::fs::write(
+            data.join("backups").join("one").join("manual_1.zip"),
+            b"zip",
+        )
+        .unwrap();
+
+        (data, base, install, games)
+    }
+
+    fn loaded_at(root: &std::path::Path, games: Vec<Game>) -> Silo {
+        let mut silo = Silo::at_root(root.to_path_buf());
+        std::mem::drop(silo.absorb(LoadedLibrary {
+            games,
+            warning: None,
+            problem: None,
+            missing: false,
+        }));
+        silo
+    }
+
+    #[test]
+    fn removing_from_silo_keeps_the_installation_the_backups_and_the_artwork() {
+        let (data, base, install, games) = removal_fixture("remove");
+        let mut silo = loaded_at(&data, games);
+        details(&mut silo);
+        step(&mut silo, UiAction::BeginDeleteHold);
+        step(&mut silo, UiAction::ConfirmDelete);
+        step(&mut silo, UiAction::Select); // options -> RemoveConfirmation
+        assert_eq!(modal_kind(&silo), Some(Modal::RemoveConfirmation));
+        assert_eq!(silo.games().len(), 2, "confirming alone changes nothing");
+
+        // The confirmation starts the task; in a unit test the service is run
+        // synchronously and its result delivered as the task would deliver it.
+        let backend = silo_platform::storage::DirectoryBackend::new(data.clone());
+        let remaining =
+            silo_platform::removal::remove_from_library(&backend, "one").expect("removal");
+        std::mem::drop(silo.update(Message::RemovalFinished {
+            game_id: "one".into(),
+            result: Ok(RemovalOutcome::RemovedFromLibrary(
+                remaining.expect("the record existed"),
+            )),
+        }));
+
+        assert_eq!(silo.games().len(), 1);
+        assert_eq!(silo.games()[0].id, "two");
+        assert_eq!(silo.modal_count(), 0);
+        assert_eq!(silo.mode(), LibraryMode::Browsing);
+        assert!(
+            silo.notice().contains("left untouched"),
+            "{}",
+            silo.notice()
+        );
+        assert!(install.join("game.exe").exists(), "installation preserved");
+        assert!(install.join("data").join("pak.bin").exists());
+        assert!(
+            data.join("backups/one/manual_1.zip").exists(),
+            "backups preserved"
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn permanent_deletion_removes_the_record_only_after_the_files_are_gone() {
+        let (data, base, install, games) = removal_fixture("delete");
+        let mut silo = loaded_at(&data, games.clone());
+        details(&mut silo);
+        step(&mut silo, UiAction::BeginDeleteHold);
+        step(&mut silo, UiAction::ConfirmDelete);
+        step(&mut silo, UiAction::NavigateDown);
+        step(&mut silo, UiAction::NavigateDown); // Delete game folder
+        step(&mut silo, UiAction::Select);
+        assert_eq!(modal_kind(&silo), Some(Modal::DeleteConfirmation));
+
+        let policy = silo_platform::removal::safety_policy(&data);
+        let plan =
+            silo_platform::removal::plan_delete_installation(&games, "one", &policy).expect("plan");
+        let cancel = AtomicBool::new(false);
+        let report =
+            silo_platform::removal::delete_installation(&plan, &games, &policy, &cancel, |_, _| {})
+                .expect("delete");
+        assert!(report.is_complete());
+        let remaining = silo_platform::removal::remove_from_library(
+            &silo_platform::storage::DirectoryBackend::new(data.clone()),
+            "one",
+        )
+        .expect("library")
+        .expect("record existed");
+
+        std::mem::drop(silo.update(Message::RemovalFinished {
+            game_id: "one".into(),
+            result: Ok(RemovalOutcome::Deleted {
+                report: DeleteReportView {
+                    target: report.target,
+                    files: report.removed_files,
+                    bytes: report.bytes,
+                    links: report.links_removed,
+                    failures: report.failures,
+                    remaining: report.remaining,
+                    cancelled: report.cancelled,
+                },
+                library: Some(remaining),
+                library_error: None,
+            }),
+        }));
+
+        assert!(!install.exists(), "the folder is deleted");
+        assert_eq!(silo.games().len(), 1);
+        assert_eq!(silo.modal_count(), 0);
+        assert!(
+            silo.notice().contains("Deleted 2 file(s)"),
+            "{}",
+            silo.notice()
+        );
+        assert!(
+            data.join("backups/one/manual_1.zip").exists(),
+            "backups preserved"
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_partial_deletion_keeps_the_entry_and_reports_the_failure() {
+        let mut silo = library();
+        details(&mut silo);
+        step(&mut silo, UiAction::BeginDeleteHold);
+        step(&mut silo, UiAction::ConfirmDelete);
+        step(&mut silo, UiAction::NavigateDown);
+        step(&mut silo, UiAction::NavigateDown);
+        step(&mut silo, UiAction::Select);
+
+        std::mem::drop(silo.update(Message::RemovalFinished {
+            game_id: "one".into(),
+            result: Ok(RemovalOutcome::Deleted {
+                report: DeleteReportView {
+                    target: PathBuf::from("C:/Games/First"),
+                    files: 1,
+                    bytes: 3,
+                    links: 0,
+                    failures: vec![
+                        "Could not remove C:/Games/First/locked.dll: access denied".into(),
+                    ],
+                    remaining: true,
+                    cancelled: false,
+                },
+                library: None,
+                library_error: None,
+            }),
+        }));
+
+        assert_eq!(
+            silo.games().len(),
+            3,
+            "nothing is forgotten after a failure"
+        );
+        assert!(
+            silo.notice().contains("not fully deleted"),
+            "{}",
+            silo.notice()
+        );
+        assert!(silo.notice().contains("access denied"));
+        assert_eq!(silo.modal_count(), 2, "the dialog stays open for review");
+    }
+
+    #[test]
+    fn a_removal_result_for_another_game_is_ignored() {
+        let mut silo = library();
+        details(&mut silo);
+        step(&mut silo, UiAction::BeginDeleteHold);
+        step(&mut silo, UiAction::ConfirmDelete);
+        let before = silo.games().to_vec();
+
+        std::mem::drop(silo.update(Message::RemovalFinished {
+            game_id: "two".into(),
+            result: Ok(RemovalOutcome::RemovedFromLibrary(Vec::new())),
+        }));
+
+        assert_eq!(silo.games().to_vec(), before);
+        assert_eq!(modal_kind(&silo), Some(Modal::DeleteOptions));
+    }
+
+    #[test]
+    fn cancelling_the_confirmation_keeps_the_game_and_closes_only_it() {
+        let mut silo = library();
+        details(&mut silo);
+        step(&mut silo, UiAction::BeginDeleteHold);
+        step(&mut silo, UiAction::ConfirmDelete);
+        step(&mut silo, UiAction::Select);
+        step(&mut silo, UiAction::NavigateDown); // Cancel
+        step(&mut silo, UiAction::Select);
+
+        assert_eq!(silo.modal_count(), 1);
+        assert_eq!(modal_kind(&silo), Some(Modal::DeleteOptions));
+        assert_eq!(silo.games().len(), 3);
+    }
+
+    #[test]
+    fn focus_falls_back_when_the_opening_button_cannot_be_used() {
+        // No save path: Restore is "missing information" for this game.
+        let mut silo = library();
+        open_from_dock(&mut silo, DockAction::Restore);
+        assert_eq!(modal_kind(&silo), Some(Modal::Restore));
+
+        step(&mut silo, UiAction::Back);
+        assert_ne!(
+            silo.dock_action(),
+            DockAction::Restore,
+            "a button that cannot work for this game is never restored as the focus"
+        );
+        assert!(
+            silo.dock_availability(silo.dock_action()).is_focusable(),
+            "the fallback is usable"
+        );
+    }
+
+    #[test]
+    fn focus_stays_on_the_opening_button_when_it_is_still_usable() {
+        let mut silo = with_save_path();
+        open_from_dock(&mut silo, DockAction::Restore);
+        step(&mut silo, UiAction::Back);
+        assert_eq!(silo.dock_action(), DockAction::Restore);
+    }
+
+    #[test]
+    fn a_dialog_contains_navigation_and_tab() {
+        let mut silo = library();
+        open_from_dock(&mut silo, DockAction::Backup);
+
+        step(&mut silo, UiAction::NavigateDown);
+        assert_eq!(silo.modal().unwrap().focus(), 1);
+        assert_eq!(
+            silo.selected().unwrap().id,
+            "one",
+            "the game rail did not move"
+        );
+
+        step(&mut silo, UiAction::NavigateDown);
+        assert_eq!(silo.modal().unwrap().focus(), 2);
+        step(&mut silo, UiAction::NavigateDown);
+        assert_eq!(
+            silo.modal().unwrap().focus(),
+            0,
+            "the buttons wrap inside the dialog"
+        );
+        assert_eq!(silo.selected().unwrap().id, "one");
+        assert_eq!(silo.mode(), LibraryMode::Details);
+    }
+
+    #[test]
+    fn tab_switches_games_only_when_no_dialog_is_open() {
+        let mut silo = library();
+        details(&mut silo);
+
+        step(&mut silo, UiAction::NextGame);
+        assert_eq!(silo.selected().unwrap().id, "two");
+        assert_eq!(silo.mode(), LibraryMode::Details);
+    }
+
+    #[test]
+    fn a_dialog_blocks_clicks_on_the_dock_underneath() {
+        let mut silo = library();
+        open_from_dock(&mut silo, DockAction::Edit);
+
+        std::mem::drop(silo.update(Message::Dock(4)));
+        assert_eq!(modal_kind(&silo), Some(Modal::Edit));
+        assert_eq!(silo.dock_action(), DockAction::Edit);
+    }
+
+    #[test]
+    fn a_hold_is_cancelled_before_any_dialog_or_layer_closes() {
+        let mut silo = library();
+        details(&mut silo);
+        step(&mut silo, UiAction::BeginDeleteHold);
+        assert_eq!(silo.hold_progress(), Some(0.0));
+
+        step(&mut silo, UiAction::Back);
+        assert_eq!(silo.hold_progress(), None);
+        assert_eq!(silo.modal_count(), 0);
+        assert_eq!(
+            silo.mode(),
+            LibraryMode::Details,
+            "the hold swallowed only itself"
+        );
+    }
+
+    #[test]
+    fn keyboard_and_controller_agree_inside_a_dialog() {
+        // Right, Down x3 (Backup), Enter, Escape.
+        let mut by_key = with_save_path();
+        for action in [
+            UiAction::NavigateRight,
+            UiAction::NavigateDown,
+            UiAction::NavigateDown,
+            UiAction::NavigateDown,
+            UiAction::Select,
+            UiAction::Back,
+        ] {
+            step(&mut by_key, action);
+        }
+
+        let mut by_pad = with_save_path();
+        let mut model = connected_model(&mut by_pad);
+        pad_tap(&mut model, &mut by_pad, gilrs::Button::DPadRight, 0.1);
+        pad_tap(&mut model, &mut by_pad, gilrs::Button::DPadDown, 0.2);
+        pad_tap(&mut model, &mut by_pad, gilrs::Button::DPadDown, 0.3);
+        pad_tap(&mut model, &mut by_pad, gilrs::Button::DPadDown, 0.4);
+        pad_tap(&mut model, &mut by_pad, gilrs::Button::South, 0.5);
+        pad_tap(&mut model, &mut by_pad, gilrs::Button::East, 0.6);
+
+        assert_eq!(by_key.dock_action(), by_pad.dock_action());
+        assert_eq!(by_key.modal_count(), by_pad.modal_count());
+        assert_eq!(by_key.mode(), by_pad.mode());
+        assert_eq!(by_key.dock_action(), DockAction::Backup);
+    }
+
+    #[test]
+    fn an_unavailable_action_explains_itself_instead_of_acting() {
+        // No executable path: Launch reports missing information.
+        let mut silo = library();
+        details(&mut silo);
+        step(&mut silo, UiAction::Select);
+
+        assert!(!silo.dock_availability(DockAction::Launch).is_available());
+        assert!(
+            silo.notice().contains("no executable path"),
+            "{}",
+            silo.notice()
+        );
+        assert_eq!(silo.modal_count(), 0);
+        assert_eq!(silo.mode(), LibraryMode::Details);
+    }
+
+    #[test]
+    fn the_dialog_choice_reports_its_service_state() {
+        let mut silo = library();
+        open_from_dock(&mut silo, DockAction::Backup);
+        step(&mut silo, UiAction::Select); // "Create backup"
+
+        assert!(silo.notice().contains("SaveGuard"), "{}", silo.notice());
+        assert_eq!(
+            modal_kind(&silo),
+            Some(Modal::Backup),
+            "the dialog stays open to explain"
+        );
+    }
+
+    fn saveguard_fixture(label: &str) -> (PathBuf, PathBuf) {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "silo-iced-app-saveguard-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        let saves = root.join("live-saves");
+        std::fs::create_dir_all(saves.join("nested")).unwrap();
+        std::fs::write(saves.join("profile.sav"), "original").unwrap();
+        std::fs::write(saves.join("nested/options.ini"), "options").unwrap();
+        (root, saves)
+    }
+
+    fn saveguard_state(root: PathBuf, saves: &std::path::Path) -> Silo {
+        let mut silo = Silo::at_root(root);
+        let mut game = game("one", "First");
+        game.save_path = Some(saves.to_string_lossy().into_owned());
+        game.backup_count = Some(5);
+        std::mem::drop(silo.absorb(LoadedLibrary {
+            games: vec![game],
+            ..LoadedLibrary::default()
+        }));
+        silo
+    }
+
+    fn open_saveguard_dialog(silo: &mut Silo, action: DockAction, root: &std::path::Path) {
+        open_from_dock(silo, action);
+        let save_path = silo.selected().unwrap().save_path.clone().unwrap();
+        let overview =
+            crate::persistence::backup_overview(root, "one", std::path::Path::new(&save_path))
+                .unwrap();
+        std::mem::drop(silo.update(Message::BackupsLoaded {
+            game_id: "one".into(),
+            result: Ok(overview),
+        }));
+    }
+
+    #[test]
+    fn saveguard_lists_real_archives_and_wraps_its_selection() {
+        let (root, saves) = saveguard_fixture("list");
+        crate::persistence::create_backup(&root, "one", &saves, Some(5)).unwrap();
+        crate::persistence::create_backup(&root, "one", &saves, Some(5)).unwrap();
+
+        let mut silo = saveguard_state(root.clone(), &saves);
+        open_saveguard_dialog(&mut silo, DockAction::Backup, &root);
+
+        let backup = silo.backup().expect("dialog data");
+        assert_eq!(backup.snapshots.len(), 2);
+        assert_eq!(backup.selected, 0);
+        assert_eq!(backup.existing_files, 2);
+
+        step(&mut silo, UiAction::NavigateLeft);
+        assert_eq!(silo.backup().unwrap().selected, 1);
+        step(&mut silo, UiAction::NavigateRight);
+        assert_eq!(silo.backup().unwrap().selected, 0);
+        // Left/right chooses an archive, so the buttons did not move.
+        assert_eq!(silo.modal().unwrap().focus(), 0);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restoring_requires_confirmation_and_replaces_the_save_folder() {
+        let (root, saves) = saveguard_fixture("restore");
+        let created = crate::persistence::create_backup(&root, "one", &saves, Some(5)).unwrap();
+
+        let mut silo = saveguard_state(root.clone(), &saves);
+        open_saveguard_dialog(&mut silo, DockAction::Restore, &root);
+
+        // "Restore selected" is the first button in the Restore dialog.
+        std::mem::drop(silo.update(Message::ModalButton(0)));
+        assert_eq!(modal_kind(&silo), Some(Modal::RestoreConfirmation));
+        assert_eq!(silo.modal_count(), 2);
+
+        std::fs::write(saves.join("profile.sav"), "changed").unwrap();
+        // "Restore now" is the first button in the confirmation dialog.
+        std::mem::drop(silo.update(Message::ModalButton(0)));
+        assert!(silo.backup().unwrap().busy, "the restore is in flight");
+
+        // Perform the same shared restore the task would, then deliver its result.
+        let files =
+            crate::persistence::restore_backup(&root, "one", &saves, &created.name).unwrap();
+        std::mem::drop(silo.update(Message::BackupRestored {
+            backup_name: created.name.clone(),
+            result: Ok(files),
+        }));
+
+        assert_eq!(silo.modal_count(), 0, "both dialog levels closed");
+        assert!(
+            silo.notice().contains("Restored 2 files"),
+            "{}",
+            silo.notice()
+        );
+        assert_eq!(
+            std::fs::read_to_string(saves.join("profile.sav")).unwrap(),
+            "original"
+        );
+        // The pre-restore contents were kept as a safety snapshot.
+        assert_eq!(
+            crate::persistence::list_backups(&root, "one")
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_missing_save_folder_blocks_saveguard_instead_of_writing() {
+        let (root, _saves) = saveguard_fixture("missing");
+        let missing = root.join("not-here");
+        let mut silo = saveguard_state(root.clone(), &missing);
+        open_from_dock(&mut silo, DockAction::Backup);
+        let overview = crate::persistence::backup_overview(&root, "one", &missing).unwrap();
+        std::mem::drop(silo.update(Message::BackupsLoaded {
+            game_id: "one".into(),
+            result: Ok(overview),
+        }));
+
+        assert_eq!(
+            silo.backup().unwrap().problem.as_deref(),
+            Some(
+                "The save folder recorded for this game is missing. Edit the game to point at the right folder."
+            )
+        );
+        std::mem::drop(silo.update(Message::ModalButton(0)));
+        assert!(silo.notice().contains("missing"), "{}", silo.notice());
+        assert!(!silo.backup().unwrap().busy);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancel_is_the_last_choice_and_closes_the_dialog() {
+        let mut silo = library();
+        open_from_dock(&mut silo, DockAction::Backup);
+        let buttons = silo.modal().unwrap().modal().choices().len();
+        for _ in 1..buttons {
+            step(&mut silo, UiAction::NavigateDown);
+        }
+        assert_eq!(silo.modal().unwrap().choice(), ModalChoice::Cancel);
+
+        step(&mut silo, UiAction::Select);
+        assert_eq!(silo.modal_count(), 0);
+        assert_eq!(silo.mode(), LibraryMode::Details);
+    }
+}

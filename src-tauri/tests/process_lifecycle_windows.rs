@@ -11,23 +11,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::{Pid, System};
 
 fn child_exe() -> PathBuf {
-    // Build the test fixture binary if it doesn't exist yet.
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let exe_path = manifest_dir
-        .join("target")
-        .join("debug")
-        .join("process_test_fixture.exe");
-    if !exe_path.exists() {
-        let _ = std::process::Command::new("cargo")
-            .arg("build")
-            .arg("--features")
-            .arg("process-test-fixture")
-            .arg("--bin")
-            .arg("process_test_fixture")
-            .current_dir(&manifest_dir)
-            .status();
-    }
-    exe_path
+    // Cargo builds this package's binaries for integration tests and hands their
+    // absolute paths to the test. Resolving the fixture this way keeps the test
+    // independent of where the target directory lives: since the repository
+    // became a workspace, builds land in the root `target/`, not inside
+    // `src-tauri/target/`, and a hard-coded path silently pointed at a stale
+    // copy left over from before the move.
+    PathBuf::from(env!("CARGO_BIN_EXE_process_test_fixture"))
 }
 
 struct TestTemp(Option<PathBuf>);
@@ -265,7 +255,11 @@ fn startup_reconciliation_uses_full_identity_and_preserves_unfinalized_exit() {
     ];
     let process = tracked(spawn_direct_game(&executable, temp.root(), &args, true));
     let mut journal = GamingSessionJournal::new("fixture-game".into(), process.identity.pid, "started".into());
-    journal.pin_target(&process.identity);
+    journal.pin_process(
+        process.identity.pid,
+        process.identity.creation_filetime,
+        process.identity.executable.clone(),
+    );
     write_journal(temp.root(), &journal).unwrap();
 
     assert_eq!(reconcile(temp.root()).unwrap(), RecoveryAction::KeepRunning);
