@@ -499,6 +499,8 @@ pub enum Message {
     Settings(SettingsMessage),
     /// Open the statistics page (header button).
     OpenStats,
+    /// Open the library import dialog (header Import button).
+    OpenImport,
     /// One message from the statistics page or its reader.
     Stats(StatsMessage),
     /// The window manager asked to close the window.
@@ -518,7 +520,7 @@ pub enum Message {
 
 /// Opt-in diagnostics: `SILO_INPUT_TRACE=1` logs received keys, generated
 /// actions and the navigation mode around each one.
-fn trace_input() -> bool {
+pub(crate) fn trace_input() -> bool {
     std::env::var_os("SILO_INPUT_TRACE").is_some_and(|value| value != "0")
 }
 
@@ -938,6 +940,18 @@ impl Silo {
             Message::OpenSettings => self.open_settings(),
             Message::Settings(message) => self.settings_message(message),
             Message::OpenStats => self.open_stats(),
+            Message::OpenImport => {
+                // The dialog's path field is the first thing to use, so it takes
+                // focus the moment the page opens, exactly as the dock's Import
+                // entry does.
+                let open = self.open_transfer(Modal::ImportLibrary);
+                self.nav
+                    .push_modal(Modal::ImportLibrary, FocusOrigin::Dock(DockAction::Launch));
+                Task::batch([
+                    open,
+                    iced::widget::operation::focus(iced::widget::Id::new("transfer-path")),
+                ])
+            }
             Message::Stats(message) => self.stats_message(message),
             Message::CloseRequested => self.close_requested(),
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
@@ -1124,6 +1138,9 @@ impl Silo {
             Message::RemovalFinished { game_id, result } => self.removal_finished(&game_id, result),
             Message::LibraryLoaded(loaded) => self.absorb(loaded),
             Message::Resized(size) => {
+                if trace_input() {
+                    eprintln!("[view] resized to {size:?}");
+                }
                 if size.width > 0.0 && size.height > 0.0 {
                     self.viewport = size;
                 }
@@ -4422,8 +4439,8 @@ mod tests {
         pad_tap(&mut model, &mut silo, gilrs::Button::DPadUp, 0.4);
         assert_eq!(
             silo.dock_action(),
-            DockAction::Import,
-            "up wraps to the last button"
+            DockAction::Delete,
+            "up wraps to the delete tile, the last control"
         );
 
         // Walk back to Favourite and activate it through the same action path.

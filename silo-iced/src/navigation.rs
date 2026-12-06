@@ -174,8 +174,8 @@ impl Modal {
             DockAction::Edit => Some(Modal::Edit),
             DockAction::Restore => Some(Modal::Restore),
             DockAction::Backup => Some(Modal::Backup),
-            DockAction::Export => Some(Modal::ExportLibrary),
-            DockAction::Import => Some(Modal::ImportLibrary),
+            // The X opens the same removal options the hold gesture does.
+            DockAction::Delete => Some(Modal::DeleteOptions),
             DockAction::Launch | DockAction::Favourite => None,
         }
     }

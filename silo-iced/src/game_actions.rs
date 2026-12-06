@@ -39,7 +39,12 @@
 
 use silo_core::Game;
 
-/// The five buttons of the details dock, in shipping order.
+/// The dock, in shipping order.
+///
+/// `src/renderer/index.html` puts four labelled buttons inside `.action-bar`,
+/// then a divider, then the icon-only favourite tile, and the delete tile sits
+/// outside the bar. Whole-library Export and Import are Settings rows in the
+/// reference, not dock buttons, so they are not part of this vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockAction {
     Launch,
@@ -47,19 +52,25 @@ pub enum DockAction {
     Restore,
     Backup,
     Favourite,
-    Export,
-    Import,
+    Delete,
 }
 
 impl DockAction {
-    pub const ALL: [DockAction; 7] = [
+    pub const ALL: [DockAction; 6] = [
         DockAction::Launch,
         DockAction::Edit,
         DockAction::Restore,
         DockAction::Backup,
         DockAction::Favourite,
-        DockAction::Export,
-        DockAction::Import,
+        DockAction::Delete,
+    ];
+
+    /// The four buttons that carry a text label inside the bar.
+    pub const LABELLED: [DockAction; 4] = [
+        DockAction::Launch,
+        DockAction::Edit,
+        DockAction::Restore,
+        DockAction::Backup,
     ];
 
     pub fn label(self) -> &'static str {
@@ -68,9 +79,9 @@ impl DockAction {
             DockAction::Edit => "Edit",
             DockAction::Restore => "Restore",
             DockAction::Backup => "Backup",
+            // The star and the X are icon-only in the reference dock.
             DockAction::Favourite => "Favourite",
-            DockAction::Export => "Export",
-            DockAction::Import => "Import",
+            DockAction::Delete => "Remove game",
         }
     }
 
@@ -82,8 +93,7 @@ impl DockAction {
             DockAction::Restore => GameIntent::Restore,
             DockAction::Backup => GameIntent::Backup,
             DockAction::Favourite => GameIntent::ToggleFavourite,
-            DockAction::Export => GameIntent::ExportLibrary,
-            DockAction::Import => GameIntent::ImportLibrary,
+            DockAction::Delete => GameIntent::RemoveFromLibrary,
         }
     }
 }
@@ -345,21 +355,37 @@ mod tests {
 
     #[test]
     fn no_selection_is_unavailable_for_every_action() {
+        // Every remaining dock action belongs to one game. Whole-library Export
+        // and Import are Settings rows in the reference, not dock buttons.
         for action in DockAction::ALL {
-            if matches!(action, DockAction::Import | DockAction::Export) {
-                assert_eq!(
-                    dock_availability(action, None),
-                    Availability::Available,
-                    "{} works on the whole library",
-                    action.label()
-                );
-            } else {
-                assert_eq!(
-                    dock_availability(action, None),
-                    Availability::Unavailable("No game is selected.")
-                );
-            }
+            assert_eq!(
+                dock_availability(action, None),
+                Availability::Unavailable("No game is selected."),
+                "{}",
+                action.label()
+            );
         }
+    }
+
+    #[test]
+    fn the_dock_matches_the_reference_order() {
+        let labels: Vec<&str> = DockAction::ALL
+            .iter()
+            .map(|action| action.label())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Launch",
+                "Edit",
+                "Restore",
+                "Backup",
+                "Favourite",
+                "Remove game",
+            ]
+        );
+        // Only four buttons carry a text label inside `.action-bar`.
+        assert_eq!(DockAction::LABELLED.len(), 4);
     }
 
     #[test]

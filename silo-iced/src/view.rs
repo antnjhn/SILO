@@ -19,7 +19,6 @@ use std::sync::OnceLock;
 use crate::action::LibraryMode;
 use crate::app::{DockAction, EditField, LaunchTargetChoice, LibraryStatus, Message, Silo};
 use crate::format;
-use crate::game_actions::Availability;
 use crate::navigation::{Modal, ModalChoice, ModalState, Route};
 use crate::settings::{Row, Section, SettingsMessage};
 use crate::stats::{ChartKind, StatsMessage, StatsRange, StatsView};
@@ -68,6 +67,10 @@ struct Metrics {
     /// Distance from the header to the now-playing row.
     row_top: f32,
     logo_height: f32,
+    /// Width left for the details column beside the logo. Without it the column
+    /// measured against unbounded space and the fourth statistic was drawn past
+    /// the right edge of the window.
+    details_width: f32,
 }
 
 impl Metrics {
@@ -80,9 +83,13 @@ impl Metrics {
         let row_top =
             (usable_height * 0.5).min((usable_height - group_height - BOTTOM_RESERVE).max(0.0));
 
+        // `#details-inner`: the logo, a 40px gap, then the content column.
+        let details_width = (size.width - PADDING * 2.0 - LOGO_WIDTH - ROW_GAP).max(360.0);
+
         Self {
             row_top,
             logo_height: LOGO_HEIGHT.min(usable_height * 0.32),
+            details_width,
         }
     }
 }
@@ -1050,6 +1057,7 @@ fn dock_icon(action: DockAction) -> Option<image::Handle> {
     static RESTORE: OnceLock<image::Handle> = OnceLock::new();
     static BACKUP: OnceLock<image::Handle> = OnceLock::new();
     static FAVOURITE: OnceLock<image::Handle> = OnceLock::new();
+    static DELETE: OnceLock<image::Handle> = OnceLock::new();
     match action {
         DockAction::Launch => Some(icon(&LAUNCH, include_bytes!("../assets/icons/launch.png"))),
         DockAction::Edit => Some(icon(&EDIT, include_bytes!("../assets/icons/edit.png"))),
@@ -1062,8 +1070,7 @@ fn dock_icon(action: DockAction) -> Option<image::Handle> {
             &FAVOURITE,
             include_bytes!("../assets/icons/favourite.png"),
         )),
-        // Export and Import have no icon of their own in the reference dock.
-        DockAction::Export | DockAction::Import => None,
+        DockAction::Delete => Some(icon(&DELETE, include_bytes!("../assets/icons/delete.png"))),
     }
 }
 
@@ -1073,6 +1080,7 @@ fn dock_icon_ink(action: DockAction) -> Option<image::Handle> {
     static RESTORE: OnceLock<image::Handle> = OnceLock::new();
     static BACKUP: OnceLock<image::Handle> = OnceLock::new();
     static FAVOURITE: OnceLock<image::Handle> = OnceLock::new();
+    static DELETE: OnceLock<image::Handle> = OnceLock::new();
     match action {
         DockAction::Launch => Some(icon(
             &LAUNCH,
@@ -1091,7 +1099,7 @@ fn dock_icon_ink(action: DockAction) -> Option<image::Handle> {
             &FAVOURITE,
             include_bytes!("../assets/icons/favourite-ink.png"),
         )),
-        DockAction::Export | DockAction::Import => None,
+        DockAction::Delete => Some(icon(&DELETE, include_bytes!("../assets/icons/delete.png"))),
     }
 }
 
@@ -1157,7 +1165,7 @@ fn header() -> Element<'static, Message> {
             nav_divider(),
             nav_item(nav_stats_icon(), Message::OpenStats),
             nav_divider(),
-            nav_item(nav_import_icon(), dock_message(DockAction::Import)),
+            nav_item(nav_import_icon(), Message::OpenImport),
             nav_divider(),
             nav_item(nav_settings_icon(), Message::OpenSettings),
         ]
@@ -2229,11 +2237,11 @@ fn details<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a,
     ]
     .spacing(STAT_GAP)
     .align_y(Alignment::Start)
-    .width(Length::Fill);
+    .width(Length::Fixed(metrics.details_width));
 
     iced::widget::column![stats, dock(state, metrics), instructions(state)]
         .spacing(16)
-        .width(Length::Fill)
+        .width(Length::Fixed(metrics.details_width))
         .align_x(Alignment::Start)
         .into()
 }
@@ -2256,24 +2264,18 @@ fn stat(value: String, label: &'static str) -> Element<'static, Message> {
 }
 
 fn dock(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
-    let buttons = DockAction::ALL
+    let mut buttons: Vec<Element<'_, Message>> = DockAction::LABELLED
         .iter()
-        .enumerate()
-        .map(|(index, action)| {
-            dock_button(
-                *action,
-                index,
-                state.dock_index() == index,
-                state.dock_availability(*action),
-                metrics,
-            )
-        })
-        .collect::<Vec<_>>();
+        .map(|action| dock_button(*action, state, metrics))
+        .collect();
+    // `.action-divider` and the icon-only favourite tile close the bar.
+    buttons.push(action_divider());
+    buttons.push(favourite_button(state));
 
     // One bar, like `#details-actions > .action-bar`: 56px tall, 14px radius,
     // `--surface-1`, a hairline, and 44px buttons inside it. The bar hugs its
     // content instead of stretching across the window.
-    container(
+    let bar = container(
         row(buttons)
             .spacing(2)
             .align_y(Alignment::Center)
@@ -2284,24 +2286,42 @@ fn dock(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
     .padding([0, 6])
     .align_y(Alignment::Center)
     .style(|_: &Theme| container::Style {
-        background: Some(Background::Color(DOCK_SURFACE)),
+        // `.action-bar::before`: the bar is dark glass, not an opaque panel.
+        background: Some(Background::Color(Color::from_rgba(
+            0.055, 0.055, 0.063, 0.55,
+        ))),
         border: Border {
-            color: HAIRLINE,
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
             width: 1.0,
             radius: 14.0.into(),
         },
+        // `box-shadow: 0 14px 34px rgba(0,0,0,0.38)`.
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.38),
+            offset: iced::Vector::new(0.0, 14.0),
+            blur_radius: 34.0,
+        },
         ..container::Style::default()
-    })
+    });
+
+    // `#details-actions` separates the bar and the delete tile by 22px: they are
+    // two objects, so the shared focus layer never spans the gap.
+    row![
+        bar,
+        Space::new().width(Length::Fixed(22.0)),
+        delete_button(state)
+    ]
+    .align_y(Alignment::Center)
     .into()
 }
 
-fn dock_button(
-    action: DockAction,
-    index: usize,
-    focused: bool,
-    availability: Availability,
-    _metrics: Metrics,
-) -> Element<'static, Message> {
+fn dock_button(action: DockAction, state: &Silo, _metrics: Metrics) -> Element<'static, Message> {
+    let index = DockAction::ALL
+        .iter()
+        .position(|candidate| *candidate == action)
+        .unwrap_or(0);
+    let focused = state.dock_index() == index;
+    let availability = state.dock_availability(action);
     // The wrapper owns the exact dock dimensions; the button fills it. Without
     // the wrapper a button's intrinsic size leaks into the row and pushes the
     // dock past the window's right edge.
@@ -2326,15 +2346,16 @@ fn dock_button(
                 .height(Length::Fixed(18.0))
                 .content_fit(ContentFit::Contain),
             text(label)
-                .size(13)
+                .size(13.5)
                 .font(crate::ui_font(iced::font::Weight::Semibold))
                 .color(color),
         ]
-        .spacing(8)
+        // `#details-actions .action-bar .action-dock-btn` gap: 9px.
+        .spacing(9)
         .align_y(Alignment::Center)
         .into(),
         None => text(label)
-            .size(13)
+            .size(13.5)
             .font(crate::ui_font(iced::font::Weight::Semibold))
             .color(color)
             .into(),
@@ -2346,6 +2367,106 @@ fn dock_button(
         .on_press(Message::Dock(index))
         .style(move |_theme: &Theme, status| dock_style(focused, status, color))
         .into()
+}
+
+/// `.action-divider`: a 1px, 24px-tall `--hairline-strong` rule with 5px either
+/// side, between the labelled buttons and the star.
+fn action_divider() -> Element<'static, Message> {
+    let rule = container(
+        Space::new()
+            .width(Length::Fixed(1.0))
+            .height(Length::Fixed(24.0)),
+    )
+    .style(|_: &Theme| container::Style {
+        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))),
+        ..container::Style::default()
+    });
+    container(rule).padding([0, 5]).into()
+}
+
+/// The star: a 44×44 icon-only control inside the bar, 20px glyph, no label.
+fn favourite_button(state: &Silo) -> Element<'static, Message> {
+    let focused = state.dock_action() == DockAction::Favourite;
+    let collected = state.selected().is_some_and(|game| game.favorite);
+    let handle = if focused {
+        dock_icon_ink(DockAction::Favourite)
+    } else {
+        dock_icon(DockAction::Favourite)
+    }
+    .expect("the star always has an icon");
+
+    let tile = button(
+        image(handle)
+            .width(Length::Fixed(20.0))
+            .height(Length::Fixed(20.0))
+            .content_fit(ContentFit::Contain),
+    )
+    .width(Length::Fixed(44.0))
+    .height(Length::Fixed(44.0))
+    .padding(0)
+    .on_press(dock_message(DockAction::Favourite));
+
+    if collected && !focused {
+        // `--accent-soft`: a collected star keeps a faint accent wash until the
+        // shared focus fill takes over. (The glyph itself is fixed ink/white
+        // artwork, so it does not take the accent tint the SVG gets in the
+        // reference.)
+        tile.style(|_theme: &Theme, _status| button::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                0.910, 0.910, 0.933, 0.14,
+            ))),
+            text_color: TEXT,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 10.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        })
+        .into()
+    } else {
+        tile.style(move |_theme: &Theme, status| dock_style(focused, status, TEXT))
+            .into()
+    }
+}
+
+/// `#details-actions > .dock-delete`: a 56×56 tile outside the bar, on
+/// `--surface-1` with a 12px radius and a hairline.
+fn delete_button(state: &Silo) -> Element<'static, Message> {
+    let focused = state.dock_action() == DockAction::Delete;
+    let handle = dock_icon(DockAction::Delete).expect("delete always has an icon");
+    button(
+        image(handle)
+            .width(Length::Fixed(24.0))
+            .height(Length::Fixed(24.0))
+            .content_fit(ContentFit::Contain),
+    )
+    .width(Length::Fixed(56.0))
+    .height(Length::Fixed(56.0))
+    .padding(0)
+    .on_press(dock_message(DockAction::Delete))
+    .style(move |_theme: &Theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if focused {
+                ACCENT
+            } else if hovered {
+                DOCK_HOVER
+            } else {
+                DOCK_SURFACE
+            })),
+            text_color: if focused { ACCENT_INK } else { TEXT },
+            border: Border {
+                color: if focused { ACCENT } else { HAIRLINE },
+                width: 1.0,
+                radius: 12.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    })
+    .into()
 }
 
 /// Shared button treatment: focus is an accent fill with no border and no size
@@ -2382,12 +2503,11 @@ fn dock_style(focused: bool, status: button::Status, idle: Color) -> button::Sty
 /// keyboard-only user is never told to press A.
 fn instructions(state: &Silo) -> Element<'_, Message> {
     let hint = if state.notice().is_empty() {
-        let hint = if state.controller().is_some() {
-            "D-pad  Navigate      A  Select      B  Back      X  Hold to delete"
-        } else {
-            "A / Enter  Select      B / Esc  Back      Tab  Next game      Del  Hold to remove"
-        };
-        text(hint).size(12).color(FAINT)
+        // `.controller-instructions`: 10.5px, rgba(255,255,255,0.48), the same
+        // three hints whichever input is present.
+        text("A / Enter  Select      B / Esc  Back      X  Hold to delete")
+            .size(10.5)
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.48))
     } else {
         // A pressed dock button, or a completed delete hold, says why nothing
         // happened.
@@ -2442,4 +2562,30 @@ fn footer(state: &Silo) -> Element<'_, Message> {
         .spacing(24)
         .height(Length::Fixed(FOOTER_HEIGHT))
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_details_column_keeps_four_statistics_on_screen() {
+        let viewport = iced::Size::new(1536.0, 864.0);
+        let metrics = Metrics::for_viewport(viewport);
+        let used = PADDING * 2.0 + LOGO_WIDTH + ROW_GAP + metrics.details_width;
+        assert!(
+            used <= viewport.width,
+            "logo, gap and details column need {used}px of {}",
+            viewport.width
+        );
+        let column = (metrics.details_width - STAT_GAP * 3.0) / 4.0;
+        assert!(column > 100.0, "each statistic gets {column}px");
+    }
+
+    #[test]
+    fn a_narrow_window_still_gives_the_details_a_column() {
+        let metrics = Metrics::for_viewport(iced::Size::new(800.0, 600.0));
+        assert!(metrics.details_width >= 360.0);
+        assert!(metrics.row_top >= 0.0);
+    }
 }
