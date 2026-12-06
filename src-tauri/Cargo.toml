@@ -7,7 +7,10 @@ authors = ["anthn"]
 license = "MIT"
 repository = "https://github.com/antnjhn/SILO"
 edition = "2021"
-rust-version = "1.77.2"
+# Raised from 1.77.2 because Iced 0.14 requires 1.88. The edition is unchanged:
+# this package does not need 2024, and a needless edition bump would rewrite
+# unrelated code.
+rust-version = "1.88"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -26,6 +29,13 @@ tauri-build = { version = "2.6.2", features = [] }
 [dependencies]
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
+# SILO's framework-independent domain and library storage. The Tauri application
+# and the native frontend read the same records through this crate.
+silo-core = { path = "../silo-core" }
+# OS integrations shared with the native launcher: executable discovery, process
+# spawning, process identity and session state. Deliberately free of Tauri and
+# Iced so both applications can use the same code.
+silo-platform = { path = "../silo-platform" }
 log = "0.4"
 base64 = "0.22"
 tauri = { version = "2.11.2", features = ["protocol-asset", "tray-icon"] }

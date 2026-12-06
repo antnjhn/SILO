@@ -166,6 +166,37 @@
   --titlebar-h:         36px;
   --sidebar-w:          300px;
 
+  /* ── UI scale ──
+     One number for every page-screen size. js/pagescroll.js publishes the
+     viewport-derived value (1 at 1080p, smaller on a short window, larger on a
+     tall one), so the page screens scale as a whole instead of through per-rule
+     overrides. Every size below is written at its 1080p value and multiplied
+     by this one. */
+  --ui-scale:           1;
+
+  /* The bottom edge of the top navigation at 1080p. Page screens are laid out
+     below it, so the nav can never sit on their content. */
+  --nav-h:              calc(130px * var(--ui-scale));
+
+  /* ── Page screens (Statistics / Add game / Settings) ── */
+  --page-title:         calc(30px * var(--ui-scale));
+  --page-sub:           calc(14px * var(--ui-scale));
+  --page-section:       calc(17px * var(--ui-scale));
+  --page-label:         calc(14px * var(--ui-scale));
+  --page-hint:          calc(12px * var(--ui-scale));
+  --page-btn:           calc(13px * var(--ui-scale));
+  --page-stat:          calc(30px * var(--ui-scale));
+  --page-stat-label:    calc(13px * var(--ui-scale));
+  --page-control-h:     calc(36px * var(--ui-scale));
+  --page-control-h-sm:  calc(30px * var(--ui-scale));
+  --page-field-h:       calc(42px * var(--ui-scale));
+  --page-button-h:      calc(44px * var(--ui-scale));
+  --page-button-h-sm:   calc(34px * var(--ui-scale));
+  --page-pad:           calc(40px * var(--ui-scale));
+  --page-surface:       #0A0A0B;
+  --page-line:          #1E1F26;
+  --page-muted:         #8A8A99;
+
   /* ── Text shadow for values that sit directly on wallpaper ── */
   --ink-shadow:         0 1px 12px rgba(0, 0, 0, 0.60);
 }

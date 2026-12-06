@@ -102,6 +102,7 @@ export function openAddModal() {
   showPage('import');
   editingGameId = null; modalWallpaperPath = null; modalLogoPath = null;
   document.getElementById('modal-title').textContent = 'Add game';
+  document.getElementById('modal-subtitle').textContent = 'Add it by hand, or let SILO find it.';
   document.getElementById('scan-folder-container').hidden = false;
   document.getElementById('input-name').value = '';
   document.getElementById('input-font').value = '';
@@ -133,6 +134,7 @@ export function openEditModal(g) {
   modalWallpaperPath = g.wallpaper || null;
   modalLogoPath = g.logoPath || null;
   document.getElementById('modal-title').textContent = 'Edit game';
+  document.getElementById('modal-subtitle').textContent = 'Change how SILO finds and shows this game.';
   document.getElementById('scan-folder-container').hidden = true;
   document.getElementById('input-name').value = g.name;
   document.getElementById('input-font').value = g.fontFamily || '';

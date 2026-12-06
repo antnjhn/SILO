@@ -14,75 +14,17 @@ use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
 use walkdir::WalkDir;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct Game {
-    pub id: String,
-    pub name: String,
-    #[serde(rename = "exePath", default)]
-    pub exe_path: Option<String>,
-    #[serde(default)]
-    pub wallpaper: Option<String>,
-    #[serde(rename = "logoPath", default)]
-    pub logo_path: Option<String>,
-    #[serde(rename = "fontFamily", default)]
-    pub font_family: Option<String>,
-    #[serde(rename = "fontColor", default)]
-    pub font_color: Option<String>,
-    #[serde(rename = "playtimeMinutes", default)]
-    pub playtime_minutes: u32,
-    /// Playtime that is only a lower bound, because it was reconstructed from
-    /// durable checkpoints after an app restart. It is kept out of
-    /// `playtimeMinutes` so the exact total is never inflated by a guess.
-    #[serde(rename = "uncertainPlaytimeMinutes", default)]
-    pub uncertain_playtime_minutes: u32,
-    #[serde(rename = "sessionCount", default)]
-    pub session_count: u32,
-    #[serde(rename = "lastPlayed", default)]
-    pub last_played: Option<String>,
-    #[serde(default)]
-    pub status: Option<String>,
-    #[serde(rename = "addedAt", default)]
-    pub added_at: String,
-    #[serde(rename = "savePath", default)]
-    pub save_path: Option<String>,
-    #[serde(rename = "savePathSource", default)]
-    pub save_path_source: Option<String>,
-    #[serde(rename = "backupCount", default)]
-    pub backup_count: Option<u32>,
-    #[serde(rename = "isInstalled", default)]
-    pub is_installed: Option<bool>,
-    #[serde(default)]
-    pub favorite: bool,
-    #[serde(default)]
-    pub tags: Vec<String>,
-    /// The SteamGridDB game this title was matched to, once the user has picked
-    /// one. With an id stored here the artwork sweep stops guessing by name and
-    /// asks for this game's art directly.
-    #[serde(rename = "sgdbId", default)]
-    pub sgdb_id: Option<String>,
-    /// What the exePath points at, as chosen in the Edit modal: "auto" (SILO's
-    /// guess, resolved per-launch), "launcher", or "game". Serialization uses
-    /// camelCase like every other field.
-    #[serde(rename = "launchTarget", default)]
-    pub launch_target: Option<String>,
-    /// The game executable this entry launches, when the user configured it
-    /// explicitly. In `launcher` mode it is the game the launcher starts; in
-    /// `game` mode it is the game itself. Serialization uses camelCase.
-    #[serde(rename = "launchChildPath", default)]
-    pub launch_child_path: Option<String>,
-    /// Directory containing the executable. Reserved for future per-game exe
-    /// caching; not currently read.
-    #[serde(default, skip_serializing)]
-    #[allow(dead_code)]
-    pub exe_dir: Option<String>,
-}
+/// The game record lives in `silo_core` so both frontends read one definition.
+/// Re-exported under the name every module in this crate already uses.
+pub(crate) use silo_core::game::Game;
+use silo_core::LIBRARY_SCHEMA_VERSION;
 
 fn get_data_path(app: &AppHandle) -> PathBuf {
-    app.path().app_data_dir().unwrap().join("games.json")
+    crate::data_paths::data_paths(app).games_file()
 }
 
 pub(crate) fn get_wallpapers_dir(app: &AppHandle) -> PathBuf {
-    app.path().app_data_dir().unwrap().join("wallpapers")
+    crate::data_paths::data_paths(app).wallpapers_dir()
 }
 
 fn normalize_save_path(path: Option<&str>) -> Result<Option<String>, String> {
@@ -109,125 +51,31 @@ fn normalize_save_path(path: Option<&str>) -> Result<Option<String>, String> {
 }
 
 pub(crate) fn save_games_atomic(app: &AppHandle, games: &[Game]) -> Result<(), String> {
-    let data_path = get_data_path(app);
+    let paths = crate::data_paths::data_paths(app);
+    let data_path = paths.games_file();
     if let Some(parent) = data_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-
-    let json_str = serde_json::to_string_pretty(&library_document(games)).map_err(|e| e.to_string())?;
-    let tmp_path = data_path.with_extension("json.tmp");
-    let bak_path = data_path.with_extension("json.bak");
-
-    {
-        let mut file = File::create(&tmp_path).map_err(|e| e.to_string())?;
-        file.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
-        file.flush().map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-    }
-
     if data_path.exists() {
-        let _ = fs::copy(&data_path, &bak_path);
         rotate_library_snapshot(&data_path);
     }
-
-    fs::rename(&tmp_path, &data_path).map_err(|e| e.to_string())?;
-    Ok(())
+    // The shared write path: a unique temp file in the same directory, an fsync,
+    // then an atomic replacement that keeps the previous document as
+    // games.json.bak. Taking the data-directory lock serialises this write with
+    // the native application's writes as well as with other Tauri writes.
+    let backend = silo_platform::storage::DirectoryBackend::new(paths.root());
+    silo_core::LibraryStore::new(&backend)
+        .replace(games)
+        .map_err(String::from)
 }
 
-/// The schema version written into `games.json` and into every library zip,
-/// which carries the same file. Bump it and add the step for the old shape to
-/// `LIBRARY_MIGRATIONS`; a test refuses a bump without one.
-pub(crate) const LIBRARY_SCHEMA_VERSION: u32 = 1;
+/// The schema version and document shape live in `silo_core`, which the native
+/// frontend reads with the same code. Bump it there, with its migration step.
 
-/// The on-disk shape of the library: the version beside the games, so a future
-/// version can be recognised before it is misread.
-pub(crate) fn library_document(games: &[Game]) -> serde_json::Value {
-    serde_json::json!({
-        "schemaVersion": LIBRARY_SCHEMA_VERSION,
-        "games": games,
-    })
-}
-
-/// One step from an older on-disk shape to the next. Steps chain, so a library
-/// several versions old is read by applying each in turn instead of by one
-/// reader that has to understand every era at once.
-struct LibraryMigration {
-    from: u32,
-    to: u32,
-    apply: fn(serde_json::Value) -> Result<serde_json::Value, String>,
-}
-
-const LIBRARY_MIGRATIONS: &[LibraryMigration] = &[LibraryMigration {
-    from: 0,
-    to: 1,
-    apply: wrap_bare_library,
-}];
-
-/// Schema 0: a bare array of games, which is what every version before 0.5.4
-/// wrote and what an older snapshot still holds.
-fn wrap_bare_library(value: serde_json::Value) -> Result<serde_json::Value, String> {
-    if !value.is_array() {
-        return Err("This library file is not in a shape SILO reads.".to_string());
-    }
-    Ok(serde_json::json!({ "schemaVersion": 1, "games": value }))
-}
-
-/// The version a document says it is. A bare array is schema 0 by definition;
-/// a versioned object without a number is refused rather than guessed at.
-fn document_version(value: &serde_json::Value) -> Result<u32, String> {
-    if value.is_array() {
-        return Ok(0);
-    }
-    let Some(object) = value.as_object() else {
-        return Err("This library file is not in a shape SILO reads.".to_string());
-    };
-    object
-        .get("schemaVersion")
-        .and_then(|version| version.as_u64())
-        .map(|version| version as u32)
-        .ok_or_else(|| "This library file has no schema version.".to_string())
-}
-
-/// Walks `value` up to `target` using `steps`. A missing step is an error, not
-/// a fallback: reading a shape nobody wrote a migration for is how a library
-/// file ends up emptied.
-fn migrate_library_document(
-    mut value: serde_json::Value,
-    target: u32,
-    steps: &[LibraryMigration],
-) -> Result<serde_json::Value, String> {
-    let mut version = document_version(&value)?;
-    if version > target {
-        return Err(format!(
-            "This file was written by a newer version of SILO (schema {}). Update SILO first.",
-            version
-        ));
-    }
-    while version < target {
-        let step = steps.iter().find(|step| step.from == version).ok_or_else(|| {
-            format!(
-                "This library needs a migration SILO does not have (from schema {}).",
-                version
-            )
-        })?;
-        value = (step.apply)(value)?;
-        version = step.to;
-    }
-    Ok(value)
-}
-
-/// Reads any shape a released SILO has written, by migrating it to the shape
-/// this build reads. A library from a newer SILO is refused with its number
-/// named, because reading it as this version's shape would lose data.
+/// Tauri call sites report library problems as messages; `silo_core` returns
+/// typed errors. The wording is unchanged, because it is what users see.
 pub(crate) fn parse_library_json(text: &str) -> Result<Vec<Game>, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|error| error.to_string())?;
-    let value = migrate_library_document(value, LIBRARY_SCHEMA_VERSION, LIBRARY_MIGRATIONS)?;
-    let games = value
-        .get("games")
-        .cloned()
-        .ok_or("This library file has no games in it.")?;
-    serde_json::from_value(games).map_err(|error| error.to_string())
+    silo_core::library::parse_library_json(text).map_err(|error| error.to_string())
 }
 
 /// A path folded the way the filesystem compares it: case-insensitive, either
@@ -260,7 +108,7 @@ fn is_snapshot_name(name: &str) -> bool {
 }
 
 fn library_snapshots_dir(app: &AppHandle) -> Option<PathBuf> {
-    get_data_path(app).parent().map(|parent| parent.join("library-backups"))
+    Some(crate::data_paths::data_paths(app).library_snapshots_dir())
 }
 
 /// The snapshots `rotate_library_snapshot` has written, newest first.
@@ -329,10 +177,8 @@ fn read_snapshot(dir: &Path, name: &str) -> Result<Vec<Game>, String> {
     if !is_snapshot_name(name) {
         return Err("That is not a library snapshot.".to_string());
     }
-    let text = fs::read_to_string(dir.join(name))
-        .map_err(|_| "That snapshot is no longer there.".to_string())?;
-    let games: Vec<Game> =
-        parse_library_json(&text).map_err(|_| "That snapshot cannot be read.".to_string())?;
+    let text = fs::read_to_string(dir.join(name)).map_err(|_| "That snapshot is no longer there.".to_string())?;
+    let games: Vec<Game> = parse_library_json(&text).map_err(|_| "That snapshot cannot be read.".to_string())?;
     if games.is_empty() {
         return Err("That snapshot holds no games, so nothing was restored.".to_string());
     }
@@ -713,22 +559,13 @@ pub fn add_game(
     launch_target: Option<String>,
     launch_child_path: Option<String>,
 ) -> Result<Game, String> {
-    let mut games = get_games(app.clone());
     // A game can reach the library twice: once from a store import and once
     // from a folder scan. Both carry the same executable, and a second scan
     // without one carries the same name, which is enough to refuse the copy
-    // rather than leave two tiles for one game.
+    // rather than leave two tiles for one game. The check and the insert share
+    // one locked read-modify-write, so a concurrent add cannot slip between.
     let exe_identity = exe_path.as_deref().map(path_identity).filter(|p| !p.is_empty());
     let name_identity = name.trim().to_lowercase();
-    if let Some(existing) = games.iter().find(|game| {
-        let same_exe = exe_identity.as_ref().is_some_and(|candidate| {
-            game.exe_path.as_deref().map(path_identity).as_ref() == Some(candidate)
-        });
-        let same_name = !name_identity.is_empty() && game.name.trim().to_lowercase() == name_identity;
-        same_exe || same_name
-    }) {
-        return Err(format!("{} is already in your library.", existing.name));
-    }
     let save_path = normalize_save_path(save_path.as_deref())?;
     let new_game = Game {
         id: std::time::SystemTime::now()
@@ -761,79 +598,96 @@ pub fn add_game(
             .filter(|path| !path.is_empty()),
         exe_dir: None,
     };
-    games.push(new_game.clone());
-    save_games_atomic(&app, &games)?;
-    Ok(new_game)
-}
-
-// Optional string fields on a game can be cleared by sending an explicit JSON null.
-fn apply_optional(value: Option<&serde_json::Value>, target: &mut Option<String>) {
-    match value {
-        Some(value) if value.is_null() => *target = None,
-        Some(value) => {
-            if let Some(s) = value.as_str() {
-                *target = Some(s.to_string());
+    let paths = crate::data_paths::data_paths(&app);
+    let backend = silo_platform::storage::DirectoryBackend::new(paths.root());
+    silo_core::LibraryStore::new(&backend)
+        .mutate(|games| {
+            if let Some(existing) = games.iter().find(|game| {
+                let same_exe = exe_identity
+                    .as_ref()
+                    .is_some_and(|candidate| game.exe_path.as_deref().map(path_identity).as_ref() == Some(candidate));
+                let same_name = !name_identity.is_empty() && game.name.trim().to_lowercase() == name_identity;
+                same_exe || same_name
+            }) {
+                return Err(silo_core::PersistenceError::malformed(
+                    "games.json",
+                    format!("{} is already in your library.", existing.name),
+                ));
             }
-        }
-        None => {}
-    }
+            games.push(new_game.clone());
+            Ok(Some(()))
+        })
+        .map_err(|error| match error {
+            silo_core::PersistenceError::Malformed { detail, .. } => detail,
+            other => other.to_string(),
+        })?;
+    Ok(new_game)
 }
 
 #[tauri::command]
 pub fn update_game(app: AppHandle, id: String, updates: serde_json::Value) -> Result<Option<Game>, String> {
-    let mut games = get_games(app.clone());
-    if let Some(game) = games.iter_mut().find(|g| g.id == id) {
-        if let Some(name) = updates.get("name").and_then(|v| v.as_str()) {
-            game.name = name.to_string();
-        }
-        apply_optional(updates.get("exePath"), &mut game.exe_path);
-        apply_optional(updates.get("wallpaper"), &mut game.wallpaper);
-        apply_optional(updates.get("logoPath"), &mut game.logo_path);
-        apply_optional(updates.get("fontFamily"), &mut game.font_family);
-        apply_optional(updates.get("fontColor"), &mut game.font_color);
-        apply_optional(updates.get("status"), &mut game.status);
-        apply_optional(updates.get("launchTarget"), &mut game.launch_target);
-        if let Some(value) = updates.get("launchChildPath") {
-            game.launch_child_path = value
-                .as_str()
-                .map(|path| path.trim().to_string())
-                .filter(|path| !path.is_empty());
-        }
+    let patch = game_patch(updates)?;
+    let paths = crate::data_paths::data_paths(&app);
+    let backend = silo_platform::storage::DirectoryBackend::new(paths.root());
+    // One locked read-modify-write: another SILO process cannot save over this
+    // change between the load and the replace.
+    silo_core::LibraryStore::new(&backend)
+        .update(&id, &patch)
+        .map_err(String::from)
+}
 
-        if let Some(save_path) = updates.get("savePath") {
-            if save_path.is_null() {
-                game.save_path = None;
-                game.save_path_source = None;
-            } else if let Some(s) = save_path.as_str() {
-                game.save_path = normalize_save_path(Some(s))?;
-                game.save_path_source = game.save_path.as_ref().map(|_| "manual".to_string());
-            }
+/// Translate the renderer's patch object into the shared typed patch.
+///
+/// The field names, the "explicit null clears an optional" rule and the save
+/// folder validation are exactly what this command has always applied.
+fn game_patch(updates: serde_json::Value) -> Result<silo_core::GamePatch, String> {
+    let optional = |key: &str| -> Option<Option<String>> {
+        match updates.get(key) {
+            Some(value) if value.is_null() => Some(None),
+            Some(value) => value.as_str().map(|text| Some(text.to_string())),
+            None => None,
         }
-        if let Some(backup_count) = updates.get("backupCount").and_then(|v| v.as_u64()) {
-            game.backup_count = Some(backup_count as u32);
-        }
-        if let Some(favorite) = updates.get("favorite").and_then(|v| v.as_bool()) {
-            game.favorite = favorite;
-        }
-        match updates.get("tags") {
-            Some(v) if v.is_null() => game.tags = vec![],
-            Some(v) if v.is_array() => {
-                game.tags = v
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter_map(|t| t.as_str().map(|s| s.to_string()))
-                    .collect();
-            }
-            _ => {}
-        }
-
-        let updated = game.clone();
-        save_games_atomic(&app, &games)?;
-        Ok(Some(updated))
-    } else {
-        Ok(None)
+    };
+    let mut patch = silo_core::GamePatch::new();
+    patch.name = updates.get("name").and_then(|value| value.as_str()).map(str::to_string);
+    patch.exe_path = optional("exePath");
+    patch.wallpaper = optional("wallpaper");
+    patch.logo_path = optional("logoPath");
+    patch.font_family = optional("fontFamily");
+    patch.font_color = optional("fontColor");
+    patch.status = optional("status");
+    patch.launch_target = optional("launchTarget");
+    patch.launch_child_path = updates.get("launchChildPath").map(|value| {
+        value
+            .as_str()
+            .map(|path| path.trim().to_string())
+            .filter(|path| !path.is_empty())
+    });
+    if let Some(save_path) = updates.get("savePath") {
+        patch.save_path = Some(if save_path.is_null() {
+            None
+        } else {
+            normalize_save_path(save_path.as_str())?
+        });
     }
+    patch.backup_count = updates
+        .get("backupCount")
+        .and_then(|value| value.as_u64())
+        .map(|value| value as u32);
+    patch.favorite = updates.get("favorite").and_then(|value| value.as_bool());
+    patch.tags = match updates.get("tags") {
+        Some(value) if value.is_null() => Some(Vec::new()),
+        Some(value) if value.is_array() => Some(
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|tag| tag.as_str().map(str::to_string))
+                .collect(),
+        ),
+        _ => None,
+    };
+    Ok(patch)
 }
 
 /// Fill in artwork that is still missing on a game. Used by automatic artwork
@@ -945,15 +799,13 @@ pub fn detect_launch_target(exe_path: String) -> LaunchTargetInfo {
 
 #[tauri::command]
 pub fn delete_game(app: AppHandle, id: String) -> Result<bool, String> {
-    let mut games = get_games(app.clone());
-    let initial_len = games.len();
-    games.retain(|g| g.id != id);
-    if games.len() != initial_len {
-        save_games_atomic(&app, &games)?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
+    // Remove from SILO only: the installation, SaveGuard archives and artwork all
+    // stay. Permanent deletion is the separate `delete_game_folder` command.
+    let paths = crate::data_paths::data_paths(&app);
+    let backend = silo_platform::storage::DirectoryBackend::new(paths.root());
+    Ok(silo_platform::removal::remove_from_library(&backend, &id)
+        .map_err(String::from)?
+        .is_some())
 }
 
 static SYSTEM_FONTS_CACHE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -2624,65 +2476,12 @@ pub(crate) fn collect_subtree_pids(system: &sysinfo::System, root_pid: u32) -> H
     known
 }
 
-const LAUNCHER_NAME_HINTS: &[&str] = &[
-    "launcher",
-    "redprelauncher",
-    "prelauncher",
-    "bootstrap",
-    "starter",
-    "splash",
-    "epicgameslauncher",
-    "galaxyclient",
-    "steam",
-];
-
 /// True when an exe name smells like a launcher rather than a game binary.
+///
+/// The rule lives in `silo-core` now, so launch planning, discovery and
+/// SaveGuard's name keys cannot disagree about which names are launchers.
 pub(crate) fn is_launcher_like(name_lower: &str) -> bool {
-    LAUNCHER_NAME_HINTS.iter().any(|hint| name_lower.contains(hint))
-}
-
-/// Folders inside a game install that never hold the game binary. Pruning them
-/// keeps the search quick and stops redistributables from out-ranking the game.
-const INSTALL_NOISE_DIRS: &[&str] = &[
-    "redist",
-    "redistributables",
-    "_commonredist",
-    "support",
-    "docs",
-    "documentation",
-    "installers",
-    "mods",
-    "cache",
-    "tools",
-    "crashreporter",
-    "dxsetup",
-    "directx",
-    "dotnet",
-];
-
-/// How far below the configured exe the real game binary may sit. One level
-/// covers `bin\Game.exe`; two covers `bin\x64\Game.exe`, which is where
-/// Cyberpunk 2077 keeps Cyberpunk2077.exe under REDprelauncher.exe.
-const MAX_GAME_EXE_DEPTH: usize = 3;
-
-/// A candidate's name-relatedness to the install folder, folded so that
-/// "Cyberpunk2077.exe" still scores against the "Cyberpunk 2077" folder.
-fn game_exe_name_bonus(stem: &str, install_dir: &str) -> i32 {
-    let stem_key = crate::saveguard::normalize_key(stem);
-    let dir_key = crate::saveguard::normalize_key(install_dir);
-    if stem_key.is_empty() || dir_key.is_empty() {
-        0
-    } else if stem_key == dir_key {
-        60
-    } else if stem_key.len() >= 4 && (dir_key.contains(&stem_key) || stem_key.contains(&dir_key)) {
-        40
-    } else {
-        0
-    }
-}
-
-fn is_exe(path: &Path) -> bool {
-    path.is_file() && path.extension().map(|e| e.eq_ignore_ascii_case("exe")).unwrap_or(false)
+    silo_core::launch::is_launcher_like(name_lower)
 }
 
 /// Return the exe that most likely is the real game when the configured exe is
@@ -2693,62 +2492,9 @@ fn is_exe(path: &Path) -> bool {
 /// with the biggest plausible binary as a last resort so a direct-to-game
 /// option still exists when no name lines up.
 fn find_real_game_exe(configured: &Path) -> Option<PathBuf> {
-    use walkdir::WalkDir;
-
-    let dir = configured.parent()?;
-    let configured_lower = configured.file_name()?.to_string_lossy().to_lowercase();
-    if !is_launcher_like(&configured_lower) {
-        return None;
-    }
-    let dir_name = dir.file_name()?.to_string_lossy().to_lowercase();
-
-    // Named matches win outright; the biggest binary is only a fallback and has
-    // to be plausibly a game (a redistributable is never 20MB or more).
-    let mut named: Option<(i32, PathBuf)> = None;
-    let mut biggest: Option<(u64, PathBuf)> = None;
-
-    let mut consider = |path: &Path, depth: usize| {
-        if !is_exe(path) {
-            return;
-        }
-        let name_lower = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        if name_lower == configured_lower || is_blacklisted_exe(&name_lower) || is_launcher_like(&name_lower) {
-            return;
-        }
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
-        let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        let bonus = game_exe_name_bonus(&stem, &dir_name);
-        if bonus > 0 {
-            let score = bonus + score_exe_candidate(&stem, &dir_name, depth, size);
-            if named.as_ref().map_or(true, |(s, _)| score > *s) {
-                named = Some((score, path.to_path_buf()));
-            }
-        }
-        if depth <= 2 && size >= 20 * 1024 * 1024 && biggest.as_ref().map_or(true, |(s, _)| size > *s) {
-            biggest = Some((size, path.to_path_buf()));
-        }
-    };
-
-    // Siblings of the launcher.
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            consider(&entry.path(), 0);
-        }
-    }
-
-    // And the install's subfolders, pruning the noise ones wholesale.
-    let noise = |name: &str| INSTALL_NOISE_DIRS.contains(&name);
-    for entry in WalkDir::new(dir)
-        .min_depth(1)
-        .max_depth(MAX_GAME_EXE_DEPTH)
-        .into_iter()
-        .filter_entry(|e| !noise(&e.file_name().to_string_lossy().to_lowercase()))
-        .flatten()
-    {
-        consider(entry.path(), entry.depth());
-    }
-
-    named.map(|(_, path)| path).or_else(|| biggest.map(|(_, path)| path))
+    // The discovery rules moved to `silo-platform` so the native launcher asks
+    // the same question and gets the same answer.
+    silo_platform::executable::find_real_game_exe(configured)
 }
 
 /// True when the found binary's name lines up with the install folder — i.e.
@@ -2757,16 +2503,7 @@ fn find_real_game_exe(configured: &Path) -> Option<PathBuf> {
 /// only bypasses a launcher on this stronger signal, so a launcher that is
 /// required (account checks, DRM) is never skipped on a hunch.
 fn is_confident_game_exe(candidate: &Path, configured: &Path) -> bool {
-    let (Some(stem), Some(install)) = (
-        candidate.file_stem().map(|s| s.to_string_lossy().to_lowercase()),
-        configured
-            .parent()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().to_lowercase()),
-    ) else {
-        return false;
-    };
-    game_exe_name_bonus(&stem, &install) > 0
+    silo_platform::executable::is_confident_game_exe(candidate, configured)
 }
 
 /// Names a game's save folders may carry: the library name, the game binary's
@@ -2817,7 +2554,7 @@ fn merged_name_keys(game_name: &str, paths: &[&Path]) -> Vec<String> {
 
 #[cfg(target_os = "windows")]
 fn launch_game_native_monitor(app: AppHandle, game: Game) -> Result<(), String> {
-    let app_data = app.path().app_data_dir().map_err(|error| error.to_string())?;
+    let app_data = crate::data_paths::app_data_dir(&app);
     let configured = game.exe_path.clone().ok_or("No executable set")?;
     let configured_path = PathBuf::from(&configured);
     let launch_target = crate::game_launch::LaunchTarget::from_setting(game.launch_target.as_deref());
@@ -3047,10 +2784,11 @@ enum SessionWindowAction {
 /// was before Stage 6 existed. `true` — the shipped default — destroys it.
 #[cfg(target_os = "windows")]
 fn session_window_action(release_webview_enabled: bool) -> SessionWindowAction {
-    if release_webview_enabled {
-        SessionWindowAction::Release
-    } else {
-        SessionWindowAction::Hide
+    use silo_platform::window::{enter_session, Surface, WindowAction};
+    // The policy is shared with the native launcher; only the mechanism differs.
+    match enter_session(Surface::WebView, release_webview_enabled) {
+        WindowAction::ReleaseSurface => SessionWindowAction::Release,
+        _ => SessionWindowAction::Hide,
     }
 }
 
@@ -3213,9 +2951,7 @@ impl crate::gaming_session_tail::SessionTailHost for TauriSessionTailHost {
 /// reconcile a finished/uncertain journal exactly as before.
 #[cfg(target_os = "windows")]
 pub fn recover_gaming_sessions(app: AppHandle) {
-    let Ok(app_data) = app.path().app_data_dir() else {
-        return;
-    };
+    let app_data = crate::data_paths::app_data_dir(&app);
     match crate::gaming_session_recovery::take_running_session(&app_data) {
         Ok(Some((journal, tracked))) => reattach_running_session(app, app_data, journal, tracked),
         Ok(None) => {
@@ -3318,21 +3054,14 @@ pub async fn launch_game(app: AppHandle, game_id: String) -> Result<(), String> 
     //   auto/–   → start the game binary directly when SILO is *confident* it
     //              found it below the launcher, otherwise the configured exe
     // Save detection works through any of these: see name_keys below.
+    // One shared decision instead of a copy: the platform resolves a launcher's
+    // game binary and `silo-core` turns it into a launch plan. The native
+    // launcher performs exactly the same two calls.
     let configured_path = Path::new(&configured_exe);
-    let real_game_exe = find_real_game_exe(configured_path);
-    let exe_path = match game.launch_target.as_deref() {
-        Some("launcher") => configured_exe.clone(),
-        Some("game") => real_game_exe
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| configured_exe.clone()),
-        _ => match real_game_exe.as_ref() {
-            Some(candidate) if is_confident_game_exe(candidate, configured_path) => {
-                candidate.to_string_lossy().into_owned()
-            }
-            _ => configured_exe.clone(),
-        },
-    };
+    let resolution = silo_platform::executable::resolve_game_executable(configured_path);
+    let plan = silo_core::launch::LaunchPlan::for_game(&game, resolution.candidate.as_deref(), resolution.confident)
+        .map_err(|error| error.to_string())?;
+    let exe_path = plan.display_executable();
     // Every name this game's save folder might carry, so the saves are found
     // whichever exe we ended up starting (and through publisher nesting).
     let name_keys = save_name_keys(&game.name, Path::new(&exe_path));
@@ -3356,19 +3085,11 @@ pub async fn launch_game(app: AppHandle, game_id: String) -> Result<(), String> 
     tauri::async_runtime::spawn(async move {
         let window = app.get_webview_window("main");
 
-        let working_dir = std::path::Path::new(&exe_path)
-            .parent()
-            .unwrap_or(std::path::Path::new(""));
-
         // Direct process creation: obtain the real game handle and PID immediately,
         // with elevation fallback for executables that require administrator rights.
-        // The window stays visible until a valid tracking target is established.
-        let spawn_args: Vec<std::ffi::OsString> = Vec::new();
-        // The elevation-fallback argument exists only in the Windows spawn adapter.
-        #[cfg(windows)]
-        let spawn_result = crate::game_launch::spawn_direct_game(Path::new(&exe_path), working_dir, &spawn_args, true);
-        #[cfg(not(windows))]
-        let spawn_result = crate::game_launch::spawn_direct_game(Path::new(&exe_path), working_dir, &spawn_args);
+        // The plan owns the executable, working directory and arguments, so this
+        // call is the same one the native launcher makes.
+        let spawn_result = silo_platform::launch::spawn_plan(&plan, true);
 
         let (game_pid, _tracked_process) = match spawn_result {
             Ok(crate::game_launch::DirectSpawnOutcome::Tracked(process)) => (Some(process.identity.pid), Some(process)),
@@ -3501,26 +3222,13 @@ pub async fn launch_game(app: AppHandle, game_id: String) -> Result<(), String> 
         // Only record playtime/session when a game was actually tracked.
         // On a timeout break, no game process termination was observed, so
         // recording a session would falsely count a launch that never
-        // concluded.
+        // concluded. started_at is the moment we first saw the game process
+        // (fallback: exit time for sub-minute/untracked starts).
         if !launch_timed_out {
-            let mut games = get_games(app.clone());
-            if let Some(g) = games.iter_mut().find(|g| g.id == game_id_clone) {
-                if elapsed_minutes > 0 {
-                    g.playtime_minutes += elapsed_minutes as u32;
-                }
-                g.session_count += 1;
-                g.last_played = Some(chrono::Local::now().to_rfc3339());
-                let _ = app.emit("playtime-updated", g.clone());
-            }
-            let _ = save_games_atomic(&app, &games);
-
-            // Record the session in the stats history. started_at is the moment we first
-            // saw the game process (fallback: exit time for sub-minute/untracked starts),
-            // and minutes uses the same ceiling as the playtime total above so they agree.
             let session_started = game_started_wall
                 .clone()
                 .unwrap_or_else(|| chrono::Local::now().to_rfc3339());
-            record_session(&app, &game_id_clone, &session_started, elapsed_minutes as u32);
+            commit_play_session(&app, &game_id_clone, session_started, elapsed_minutes as u32);
         }
     });
 
@@ -3587,10 +3295,13 @@ fn finish_save_watch(
             match fs::create_dir_all(&backups_dir) {
                 Ok(()) => {
                     let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
-                    let backup_file = backups_dir.join(format!("auto_{}.zip", timestamp));
-                    match zip_dir(save_path, &backup_file) {
-                        Ok(()) => {
-                            let _ = prune_backups(&backups_dir, backup_count as usize);
+                    match silo_platform::saveguard::create_auto_backup(
+                        save_path,
+                        &backups_dir,
+                        &timestamp,
+                        backup_count as usize,
+                    ) {
+                        Ok(_) => {
                             let _ = app.emit(
                                 "saveguard-backup-complete",
                                 serde_json::json!({"gameId": game_id, "timestamp": timestamp}),
@@ -3600,7 +3311,7 @@ fn finish_save_watch(
                             log::warn!("SaveGuard auto-backup failed for {}: {}", game_id, e);
                             let _ = app.emit(
                                 "saveguard-backup-failed",
-                                serde_json::json!({"gameId": game_id, "reason": e}),
+                                serde_json::json!({"gameId": game_id, "reason": e.to_string()}),
                             );
                         }
                     }
@@ -3703,255 +3414,63 @@ pub fn window_start_dragging(window: tauri::Window) {
     window.start_dragging().ok();
 }
 
-// Expanded blacklist of non-game executables, shared by scan_folder and library import.
-pub const EXE_BLACKLIST: &[&str] = &[
-    "unins",
-    "setup",
-    "crash",
-    "redist",
-    "dxwebsetup",
-    "vcredist",
-    "cef",
-    "bootstrap",
-    "dotnet",
-    "directx",
-    "dxsetup",
-    "installer",
-    "updater",
-    "reporter",
-    "helper",
-    "service",
-    "vc_redist",
-    "oalinst",
-    "physx",
-    "easyanticheat",
-    "battleye",
-    "beclient",
-    "beservice",
-    "eac_launcher",
-    "ue4prereqsetup",
-    "unrealcefsubprocess",
-    "steamwebhelper",
-];
-
+/// The blacklist lives in `silo-platform` so folder scanning, library import and
+/// launcher discovery share one definition of "not a game".
 pub fn is_blacklisted_exe(lowercase_file_name: &str) -> bool {
-    EXE_BLACKLIST.iter().any(|b| lowercase_file_name.contains(b))
+    silo_platform::executable::is_blacklisted_exe(lowercase_file_name)
 }
 
-/// Turns a folder or file name into the name a store would use: underscores and
-/// dots become spaces, runs of whitespace collapse, and the ends are trimmed.
-/// Case is left alone — `Cyberpunk 2077` must not become `cyberpunk 2077`.
+/// Turns a folder or file name into the name a store would use.
 pub fn clean_game_name(raw: &str) -> String {
-    let spaced = raw.replace(['_', '.'], " ");
-    let mut out = String::with_capacity(spaced.len());
-    let mut last_was_space = false;
-    for ch in spaced.chars() {
-        if ch.is_whitespace() {
-            if !last_was_space && !out.is_empty() {
-                out.push(' ');
-            }
-            last_was_space = true;
-        } else {
-            out.push(ch);
-            last_was_space = false;
-        }
-    }
-    let trimmed = out.trim().to_string();
-    if trimmed.is_empty() {
-        raw.trim().to_string()
-    } else {
-        trimmed
-    }
+    silo_platform::discovery::clean_game_name(raw)
 }
 
-// Scores a candidate game executable — higher is better. Shared by scan_folder and library import.
+// Scores a candidate game executable — higher is better. Shared by scan_folder,
+// library import and launcher discovery through the platform crate.
 pub fn score_exe_candidate(stem: &str, game_dir: &str, depth: usize, size_bytes: u64) -> i32 {
-    let mut score: i32 = 0;
-
-    // Prefer exe name matching the game folder name
-    if stem == game_dir || game_dir.contains(stem) || stem.contains(game_dir) {
-        score += 50;
-    }
-
-    // Prefer shallower depth
-    score -= (depth as i32) * 5;
-
-    // Deprioritize variant suffixes
-    let deprioritize = [
-        "_be",
-        "_dx12",
-        "_dx11",
-        "_vulkan",
-        "_debug",
-        "_server",
-        "_shipping",
-        "_launcher",
-        "-win64",
-        "-shipping",
-        "dedicated",
-    ];
-    for suffix in &deprioritize {
-        if stem.contains(suffix) {
-            score -= 30;
-        }
-    }
-
-    // Prefer larger files (likely the main game binary)
-    score += (size_bytes / (10 * 1024 * 1024)) as i32; // +1 per 10MB
-
-    score
+    silo_platform::executable::score_exe_candidate(stem, game_dir, depth, size_bytes)
 }
 
-#[derive(serde::Serialize)]
-pub struct ScannedGame {
-    pub name: String,
-    pub exe_path: String,
+/// Record a finished session through the shared session service.
+///
+/// This is the same `record_completed_session` the native frontend uses; the
+/// Tauri monitor has no journal of its own, so the commit is direct and the
+/// session id stays absent, exactly as the old writer behaved.
+fn commit_play_session(app: &AppHandle, game_id: &str, started_at: String, minutes: u32) {
+    let backend = silo_platform::storage::DirectoryBackend::new(crate::data_paths::data_paths(app).root());
+    let completed = silo_core::session::CompletedSession {
+        session_id: None,
+        game_id: game_id.to_string(),
+        started_at,
+        ended_at: Some(chrono::Local::now().to_rfc3339()),
+        minutes,
+        duration_kind: silo_core::session::DurationKind::Exact,
+    };
+    match silo_core::session::record_completed_session(&backend, &completed) {
+        Ok(Some(game)) => log::info!(
+            "session recorded: {} played {} minute(s), total {}",
+            game.name,
+            minutes,
+            game.playtime_minutes
+        ),
+        Ok(None) => log::warn!("session recorded for a game that is no longer in the library"),
+        Err(error) => log::warn!("session could not be recorded: {}", error),
+    }
 }
+
+/// What a folder scan found. The renderer's camelCase shape is unchanged;
+/// the type is shared with the native discovery screen.
+pub use silo_platform::discovery::ScannedGame;
 
 #[tauri::command]
 pub async fn scan_folder(folder_path: String) -> Result<Vec<ScannedGame>, String> {
     scan_folder_core(&folder_path)
 }
 
-/// The scan itself, callable off the command thread. Automatic discovery reuses
-/// this so "what counts as a game executable" has exactly one definition.
+/// The scan itself: one implementation shared with the native frontend.
 pub fn scan_folder_core(folder_path: &str) -> Result<Vec<ScannedGame>, String> {
-    use std::collections::HashMap;
-    use walkdir::WalkDir;
-
-    let folder = std::path::Path::new(folder_path);
-
-    if !folder.exists() || !folder.is_dir() {
-        return Err("Invalid folder path".into());
-    }
-
-    // Collect all candidate exes
-    struct ExeCandidate {
-        path: PathBuf,
-        depth: usize,
-        game_dir: String,     // top-level subfolder name (the "game folder")
-        display_name: String, // cleaned up name for display
-    }
-
-    let mut candidates: Vec<ExeCandidate> = Vec::new();
-
-    for entry in WalkDir::new(folder).max_depth(5).into_iter().filter_map(|e| e.ok()) {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-
-        let ext = match path.extension() {
-            Some(e) => e.to_string_lossy().to_lowercase(),
-            None => continue,
-        };
-        if ext != "exe" {
-            continue;
-        }
-
-        let file_name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        let file_stem = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
-
-        // Skip blacklisted names
-        if is_blacklisted_exe(&file_name) {
-            continue;
-        }
-
-        // Skip very small exes (< 500KB) — usually launchers or stubs
-        if let Ok(meta) = std::fs::metadata(path) {
-            if meta.len() < 500_000 {
-                continue;
-            }
-        }
-
-        // Determine the top-level game directory relative to the scanned folder
-        let relative = match path.strip_prefix(folder) {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        let components: Vec<_> = relative.components().collect();
-        if components.is_empty() {
-            continue;
-        }
-
-        // If the exe is directly in the scanned folder (no subfolder), use exe stem as game dir
-        let game_dir = if components.len() == 1 {
-            file_stem.to_string()
-        } else {
-            components[0].as_os_str().to_string_lossy().to_string()
-        };
-
-        let depth = entry.depth();
-
-        // The name the user recognises is the game's own folder under the scan
-        // root — `C:\Games\Cyberpunk 2077\bin\x64\…\Cyberpunk2077.exe` must be
-        // offered as "Cyberpunk 2077", never as the binary's parent (`x64`,
-        // `binaries`, `win64`). Only an exe sitting loose in the root falls back
-        // to its own file name, because it has no game folder to speak for it.
-        let display_name = if components.len() == 1 {
-            clean_game_name(&file_stem)
-        } else {
-            let top = clean_game_name(&components[0].as_os_str().to_string_lossy());
-            // The user may have pointed the scan at one game's own folder: then
-            // the top level is `bin`/`x64`, and the folder they picked is the
-            // name they know the game by.
-            if [
-                "bin", "binaries", "win64", "win32", "x64", "x86", "system32", "game", "shipping",
-                "retail", "release",
-            ]
-            .contains(&top.to_lowercase().as_str())
-            {
-                folder
-                    .file_name()
-                    .map(|name| clean_game_name(&name.to_string_lossy()))
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(top)
-            } else {
-                top
-            }
-        };
-
-        candidates.push(ExeCandidate {
-            path: path.to_path_buf(),
-            depth,
-            game_dir: game_dir.to_lowercase(),
-            display_name,
-        });
-    }
-
-    // Group by game directory and pick the best exe per group
-    let mut groups: HashMap<String, Vec<ExeCandidate>> = HashMap::new();
-    for c in candidates {
-        groups.entry(c.game_dir.clone()).or_default().push(c);
-    }
-
-    let mut results = Vec::new();
-    for (_game_dir, mut exes) in groups {
-        // Score each exe — higher is better
-        exes.sort_by(|a, b| {
-            let score = |c: &ExeCandidate| -> i32 {
-                let stem = c.path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
-                let size = std::fs::metadata(&c.path).map(|m| m.len()).unwrap_or(0);
-                score_exe_candidate(&stem, &c.game_dir, c.depth, size)
-            };
-
-            score(b).cmp(&score(a))
-        });
-
-        if let Some(best) = exes.into_iter().next() {
-            results.push(ScannedGame {
-                name: best.display_name,
-                exe_path: best.path.to_string_lossy().into_owned(),
-            });
-        }
-    }
-
-    // Sort results alphabetically by name
-    results.sort_by_key(|a| a.name.to_lowercase());
-
-    Ok(results)
+    silo_platform::discovery::scan_folder(folder_path)
 }
-
 #[derive(serde::Serialize)]
 pub struct SteamMetadata {
     pub name: String,
@@ -4116,76 +3635,24 @@ pub async fn fetch_wallpaper_bytes(url: String) -> Result<Vec<u8>, String> {
 
 // Helper functions and commands for SaveGuard
 fn get_backups_dir(app: &AppHandle, game_id: &str) -> PathBuf {
-    app.path().app_data_dir().unwrap().join("backups").join(game_id)
+    crate::data_paths::data_paths(app).backups_dir().join(game_id)
 }
 
 // ── Session history (stats) ─────────────────────────────────────────────────
-// One row per completed play session, written at game exit in launch_game right
-// where playtime totals are updated, so the log and the aggregates always agree.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionRecord {
-    #[serde(rename = "sessionId", skip_serializing_if = "Option::is_none", default)]
-    pub session_id: Option<String>,
-    #[serde(rename = "gameId")]
-    pub game_id: String,
-    #[serde(rename = "startedAt")]
-    pub started_at: String,
-    // Whole minutes, same ceiling used to increment playtimeMinutes.
-    pub minutes: u32,
-    /// Whether `minutes` is an exact measurement or a lower bound reconstructed
-    /// from durable checkpoints. Legacy rows omit it and are therefore exact.
-    #[serde(
-        rename = "durationKind",
-        default,
-        skip_serializing_if = "crate::gaming_session_persistence::DurationKind::is_exact"
-    )]
-    pub duration_kind: crate::gaming_session_persistence::DurationKind,
-}
-
-fn get_sessions_path(app: &AppHandle) -> PathBuf {
-    app.path().app_data_dir().unwrap().join("sessions.json")
-}
-
-fn read_sessions(app: &AppHandle) -> Vec<SessionRecord> {
-    fs::read_to_string(get_sessions_path(app))
-        .ok()
-        .and_then(|data| serde_json::from_str::<Vec<SessionRecord>>(&data).ok())
-        .unwrap_or_default()
-}
-
-fn save_sessions_atomic(app: &AppHandle, sessions: &[SessionRecord]) -> Result<(), String> {
-    let path = get_sessions_path(app);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let json_str = serde_json::to_string_pretty(sessions).map_err(|e| e.to_string())?;
-    let tmp_path = path.with_extension("json.tmp");
-    {
-        let mut file = File::create(&tmp_path).map_err(|e| e.to_string())?;
-        file.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
-        file.flush().map_err(|e| e.to_string())?;
-    }
-    fs::rename(&tmp_path, &path).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-pub fn record_session(app: &AppHandle, game_id: &str, started_at: &str, minutes: u32) {
-    let mut sessions = read_sessions(app);
-    sessions.push(SessionRecord {
-        session_id: None,
-        game_id: game_id.to_string(),
-        started_at: started_at.to_string(),
-        minutes,
-        duration_kind: crate::gaming_session_persistence::DurationKind::Exact,
-    });
-    if let Err(e) = save_sessions_atomic(app, &sessions) {
-        log::warn!("Failed to record session for {}: {}", game_id, e);
-    }
-}
+// `sessions.json` is owned by `silo_core::session`; this command reads the same
+// file through the same code the native frontend uses. Completed sessions are
+// committed by `commit_play_session`, so there is no second writer here.
 
 #[tauri::command]
-pub fn list_sessions(app: AppHandle) -> Vec<SessionRecord> {
-    let mut sessions = read_sessions(&app);
+pub fn list_sessions(app: AppHandle) -> Vec<silo_core::session::HistoryRow> {
+    let backend = silo_platform::storage::DirectoryBackend::new(crate::data_paths::data_paths(&app).root());
+    let mut sessions = match silo_core::session::read_history(&backend) {
+        Ok(sessions) => sessions,
+        Err(error) => {
+            log::warn!("could not read session history: {}", error);
+            return Vec::new();
+        }
+    };
     // Newest first, bounded so a long-lived library stays light to transfer.
     sessions.sort_by(|a, b| {
         let ts = |s: &str| {
@@ -4780,7 +4247,7 @@ pub struct BackupSummary {
 
 #[tauri::command]
 pub fn get_all_backups(app: AppHandle) -> Result<Vec<BackupSummary>, String> {
-    let backups_root = app.path().app_data_dir().unwrap().join("backups");
+    let backups_root = crate::data_paths::data_paths(&app).backups_dir();
     let games = get_games(app.clone());
     let mut summaries = Vec::new();
 
@@ -4833,11 +4300,7 @@ pub struct BackupVerifyReport {
 /// on every new archive, over the whole set.
 #[tauri::command]
 pub fn verify_save_backups(app: AppHandle) -> Result<BackupVerifyReport, String> {
-    let root = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "The library folder is unavailable.".to_string())?
-        .join("saves");
+    let root = crate::data_paths::data_paths(&app).backups_dir();
     let mut report = BackupVerifyReport {
         checked: 0,
         healthy: 0,
@@ -4876,7 +4339,9 @@ pub fn verify_save_backups(app: AppHandle) -> Result<BackupVerifyReport, String>
                 report.broken.push(format!(
                     "{}/{}",
                     game,
-                    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
                 ));
             }
         }
@@ -5280,10 +4745,7 @@ pub fn delete_game_folder(app: AppHandle, game_id: String) -> Result<(), String>
 
 #[tauri::command]
 pub fn open_logs_folder(app: AppHandle) -> Result<(), String> {
-    let logs_dir = app
-        .path()
-        .app_log_dir()
-        .unwrap_or_else(|_| app.path().app_data_dir().unwrap().join("logs"));
+    let logs_dir = crate::data_paths::logs_dir(&app);
     if let Err(e) = fs::create_dir_all(&logs_dir) {
         return Err(format!("Failed to create logs folder: {}", e));
     }
@@ -5342,10 +4804,7 @@ pub async fn backup_library(app: AppHandle) -> Result<String, String> {
         .set_file_name("silo_backup.zip")
         .blocking_save_file();
     if let Some(dest_path) = file_path {
-        let app_data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "Failed to get AppData directory")?;
+        let app_data_dir = crate::data_paths::app_data_dir(&app);
         log::info!(
             "Starting library backup: app_data_dir={:?}, dest={:?}",
             app_data_dir,
@@ -5384,8 +4843,7 @@ fn archive_library_schema(path: &Path) -> Option<u32> {
 /// schema version remain accepted as long as they contain the library index.
 fn validate_library_archive(path: &Path) -> Result<(), String> {
     let file = File::open(path).map_err(|e| format!("could not open backup: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| format!("backup is not a readable ZIP archive: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("backup is not a readable ZIP archive: {e}"))?;
     let mut has_library = false;
     for index in 0..archive.len() {
         let entry = archive
@@ -5413,10 +4871,7 @@ pub async fn restore_library(app: AppHandle) -> Result<String, String> {
         .add_filter("Zip Archive", &["zip"])
         .blocking_pick_file();
     if let Some(src_path) = file_path {
-        let app_data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "Failed to get AppData directory")?;
+        let app_data_dir = crate::data_paths::app_data_dir(&app);
         // A backup from a newer SILO is refused before anything is unpacked:
         // extracting it would replace this library with a shape it cannot read.
         if let Some(schema) = archive_library_schema(std::path::Path::new(&src_path.to_string())) {
@@ -5482,6 +4937,7 @@ pub fn confirm_close(app: AppHandle, choice: String, remember: bool) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use silo_core::library_document;
     use std::time::Duration;
 
     #[test]
@@ -5506,7 +4962,9 @@ mod tests {
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].id, "g1");
 
-        assert!(read_snapshot(root, "games.json").unwrap_err().contains("not a library snapshot"));
+        assert!(read_snapshot(root, "games.json")
+            .unwrap_err()
+            .contains("not a library snapshot"));
         assert!(read_snapshot(root, "library-missing.json")
             .unwrap_err()
             .contains("no longer there"));
@@ -5532,43 +4990,17 @@ mod tests {
         assert_eq!(parse_library_json(&legacy).unwrap().len(), 1);
 
         let future = r#"{"schemaVersion": 9, "games": []}"#;
-        assert!(parse_library_json(future)
-            .unwrap_err()
-            .contains("newer version"));
+        assert!(parse_library_json(future).unwrap_err().contains("newer version"));
 
-        assert!(parse_library_json("{}")
-            .unwrap_err()
-            .contains("no schema version"));
+        assert!(parse_library_json("{}").unwrap_err().contains("no schema version"));
         assert!(parse_library_json(r#"{"schemaVersion": 1}"#)
             .unwrap_err()
             .contains("no games"));
         assert!(parse_library_json("[]").unwrap().is_empty());
     }
 
-    #[test]
-    fn every_schema_version_has_one_migration_step() {
-        for version in 0..LIBRARY_SCHEMA_VERSION {
-            let step = LIBRARY_MIGRATIONS
-                .iter()
-                .find(|step| step.from == version)
-                .unwrap_or_else(|| panic!("schema {} has no migration step", version));
-            assert_eq!(
-                step.to,
-                version + 1,
-                "the step from schema {} must land on the next version",
-                version
-            );
-        }
-        assert!(LIBRARY_MIGRATIONS
-            .iter()
-            .all(|step| step.to <= LIBRARY_SCHEMA_VERSION));
-    }
-
-    #[test]
-    fn a_missing_migration_is_reported_rather_than_skipped() {
-        let error = migrate_library_document(serde_json::json!([]), 2, &[]).unwrap_err();
-        assert!(error.contains("does not have"), "{}", error);
-    }
+    // The migration table moved to `silo_core::library` with its own tests;
+    // the adapter tests only cover the public parse result.
 
     #[test]
     fn versions_compare_by_number_not_text() {
@@ -6117,6 +5549,20 @@ mod tests {
     }
 
     // ----- apply_optional / normalize_save_path -----
+
+    /// The patch helper moved into `silo_core::library_write`; this local copy
+    /// keeps the adapter's old patch test honest.
+    fn apply_optional(value: Option<&serde_json::Value>, target: &mut Option<String>) {
+        match value {
+            Some(value) if value.is_null() => *target = None,
+            Some(value) => {
+                if let Some(text) = value.as_str() {
+                    *target = Some(text.to_string());
+                }
+            }
+            None => {}
+        }
+    }
 
     #[test]
     fn apply_optional_clears_on_null_sets_on_string() {

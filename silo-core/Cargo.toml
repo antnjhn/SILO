@@ -1,0 +1,22 @@
+[package]
+name = "silo-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "SILO's framework-independent game library domain and storage"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Deliberately small: serde for the on-disk shapes, nothing that knows about a
+# UI toolkit or a windowing system. `silo_core` must be usable from the Tauri
+# application, the Iced application and plain tests.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Session timestamps use the same local RFC 3339 strings the Tauri application
+# has always written, and a session UUID is what makes a commit idempotent.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+uuid = { version = "1", features = ["v4"] }
+# Manual backup names percent-encode a custom label, exactly as the desktop
+# application always has (`manual_<time>_My%20Save.zip`).
+urlencoding = "2.1.3"

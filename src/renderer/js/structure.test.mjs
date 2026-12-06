@@ -22,6 +22,7 @@ const app = readFileSync(join(root, 'js', 'app.js'), 'utf8');
 const gamepad = readFileSync(join(root, 'js', 'gamepad.js'), 'utf8');
 const navigation = readFileSync(join(root, 'js', 'navigation.js'), 'utf8');
 const library = readFileSync(join(root, 'js', 'library.js'), 'utf8');
+const pagescroll = readFileSync(join(root, 'js', 'pagescroll.js'), 'utf8');
 
 function idAt(id) {
   const index = html.indexOf(`id="${id}"`);
@@ -133,7 +134,7 @@ describe('library input convergence', () => {
       'the details block is not anchored to the logo head offset');
   });
 
-  test('launch uses the shared dock metrics and focus is an inner fill', () => {
+  test('launch uses the shared dock metrics and one shared fill marks focus', () => {
     // Launch is a normal dock button, so these live in the shared rule once and
     // the launch-specific block stays gone rather than drifting out of step.
     const shared = css.match(/#details-actions \.action-bar \.action-dock-btn \{([^}]*)\}/)?.[1] ?? '';
@@ -142,10 +143,70 @@ describe('library input convergence', () => {
     assert.match(shared, /background: transparent;/, 'the shared dock surface is missing');
     assert.ok(!/#details-actions \.action-bar #btn-launch \{\s*padding/.test(css),
       'launch still carries its own dock styling');
-    assert.match(css, /#details-actions \.action-bar \.action-dock-btn::after \{\s*content: '';[\s\S]*?background: color-mix/,
-      'the dock focus fill layer is missing');
+
+    // The indicator is one layer for the whole dock, never a fill per button.
+    assert.ok(!/#details-actions \.action-bar \.action-dock-btn::after/.test(css),
+      'a per-button focus fill is still declared');
+    const layerAt = html.indexOf('class="dock-focus-fill"');
+    assert.ok(layerAt > detailsStart && layerAt < bar.start,
+      'the shared focus fill is not the dock\'s first child');
+    const fill = css.match(/\.dock-focus-fill \{([^}]*)\}/)?.[1] ?? '';
+    assert.match(fill, /position: absolute;/, 'the shared fill is not an independent layer');
+    assert.match(fill, /background: var\(--accent\);/, 'the shared fill lost the accent colour');
+    assert.match(fill, /z-index: 1;/, 'the shared fill is not stacked above the button surfaces');
+    assert.match(css, /#details-actions \.action-dock-btn > \* \{[^}]*z-index: 2;/,
+      'dock content is not lifted above the shared fill');
+    assert.match(library, /import \{ showDockFill, hideDockFill \} from '\.\/dockfill\.js';/,
+      'the dock cursor is not wired to the shared fill');
+    assert.match(app, /initDockFocusFill\(\);/,
+      'the shared fill is not initialised at boot');
+
+    // Motion is a spring the module can skip for reduced-motion users.
+    const dockfill = readFileSync(join(root, 'js', 'dockfill.js'), 'utf8');
+    assert.match(dockfill, /STIFFNESS|DAMPING/, 'the fill has no spring motion');
+    assert.match(dockfill, /prefers-reduced-motion: reduce/, 'the fill ignores reduced motion');
+    assert.match(dockfill, /OVERSCALE/, 'the fill is not larger than the control');
+
     assert.ok(!/box-shadow: inset 0 0 0 2px var\(--accent\)/.test(css),
       'a ring is still used as the dock focus indicator');
+  });
+
+  test('the dock is one dark glass surface and the fill still paints above it', () => {
+    const barRule = css.match(/\n\.action-bar \{([^}]*)\}/)?.[1] ?? '';
+    // The silhouette is untouched: still one 56px rounded rectangle.
+    assert.match(barRule, /height: 56px;/, 'the dock height changed');
+    assert.match(barRule, /border-radius: 14px;/, 'the dock is no longer the same rounded rectangle');
+    assert.match(barRule, /background: transparent;/, 'the bar still paints an opaque surface');
+    // The blur may not live on the bar: backdrop-filter would make it a
+    // stacking context and paint the labels under the selection layer.
+    assert.ok(!/backdrop-filter/.test(barRule), 'the bar itself carries the backdrop filter');
+    const glass = css.match(/\.action-bar::before \{([^}]*)\}/)?.[1] ?? '';
+    assert.match(glass, /position: absolute;/, 'the glass is not its own layer');
+    assert.match(glass, /z-index: 0;/, 'the glass is not beneath the shared fill');
+    assert.match(glass, /background: rgba\(14, 14, 16, 0\.55\);/, 'the glass lost its dark translucency');
+    assert.match(glass, /backdrop-filter: blur\(20px\) saturate\(140%\);/, 'the glass has no backdrop blur');
+    assert.match(glass, /-webkit-backdrop-filter: blur\(20px\)/, 'the WebView prefix is missing');
+    assert.match(barRule, /box-shadow: 0 14px 34px/, 'the dock has no shadow to separate it from the wallpaper');
+    // Delete is the same material, in its own square control.
+    assert.match(css, /#details-actions \.dock-delete::before \{[^}]*backdrop-filter: blur\(20px\)/,
+      'the delete tile is not glass');
+  });
+
+  test('no dock control paints its own selection fill or ring', () => {
+    assert.match(css, /\.action-dock-btn:focus-visible \{\s*outline: none;/,
+      'dock buttons still draw a focus ring beside the shared fill');
+    assert.ok(!/\.action-dock-btn:focus-visible \{\s*outline: 2px/.test(css),
+      'a per-button focus outline is back');
+    assert.ok(!/#details-actions \.dock-delete:is\(:focus-visible, \.dock-focus\) \{[^}]*background: var\(--accent\)/.test(css),
+      'the delete control still fills itself, so it snaps instead of travelling');
+  });
+
+  test('favourite and delete keep their own columns and never meet', () => {
+    assert.match(css, /column-gap: 22px;/, 'the bar and the delete control are too close');
+    assert.match(css, /#details-actions \{\s*grid-template-columns: max-content max-content;/,
+      'the bar track can shrink under the delete control again');
+    assert.match(css, /#details-actions \.dock-delete::before \{[^}]*border-radius: inherit;/,
+      'the delete glass lost the tile radius');
   });
 
   test('a pointer hover lifts the dock button instead of filling it', () => {
@@ -185,6 +246,95 @@ describe('launch arrow', () => {
       /#details-actions \.action-bar \.action-icon-tile svg \{[^}]*stroke-width: 1\.7;/,
       'the shared icon weight is missing',
     );
+  });
+});
+
+describe('dock material arrives with the first frame', () => {
+  test('the dock is not inside an opacity ramp', () => {
+    // An opacity < 1 on an ancestor flattens the subtree into a group, and a
+    // backdrop filter in a group has nothing to sample: the bar paints its flat
+    // dark tint (which reads as opaque black over dark artwork) and only turns
+    // to glass when the ramp ends. That was the delay.
+    assert.ok(
+      !/#details-panel #details-stats,\s*#details-panel #save-path-status,\s*#details-panel #details-actions,/.test(css),
+      'the dock is back inside the shared opacity fade',
+    );
+    assert.ok(
+      !/#details-panel\.is-preview\.fx-buttons-in #details-actions \{[^}]*transition: opacity/.test(css),
+      'showing the dock animates opacity again, which disables its backdrop filter',
+    );
+    // The details crossfade must not sit on the dock's parent either.
+    assert.ok(
+      !/#details-panel:not\(\.is-preview\) #details-content \{ animation: detailsFade/.test(css),
+      'the dock\'s parent fades as a whole again, which disables the glass',
+    );
+    assert.match(css, /#details-panel:not\(\.is-preview\) #details-content > :not\(#details-actions\) \{\s*animation: detailsFade/,
+      'the detail content lost its fade');
+    // Hiding may still fade; only the entrance has to be instant.
+    assert.match(css, /#details-panel\.is-preview #details-actions,[\s\S]{0,400}?opacity: 0;/,
+      'browsing still needs to hide the dock');
+  });
+});
+
+describe('shoulder hints are supplied artwork', () => {
+  test('top navigation uses the LB/RB image files, not letters', () => {
+    const nav = html.slice(html.indexOf('id="topnav"'), html.indexOf('</nav>'));
+    assert.match(nav, /class="topnav-shoulder topnav-shoulder-left"[^>]*src="assets\/xbox-lb-removebg-preview\.png"/,
+      'the LB hint is not the supplied LB artwork');
+    assert.match(nav, /class="topnav-shoulder topnav-shoulder-right"[^>]*src="assets\/xbox-rb-removebg-preview\.png"/,
+      'the RB hint is not the supplied RB artwork');
+    assert.ok(!/>\s*LB\s*</.test(nav), 'the textual LB label is still in the bar');
+    assert.ok(!/>\s*RB\s*</.test(nav), 'the textual RB label is still in the bar');
+  });
+
+  test('the artwork keeps its ratio and is never cropped', () => {
+    const rule = css.match(/\.topnav-shoulder \{([^}]*)\}/)?.[1] ?? '';
+    assert.match(rule, /object-fit: contain;/, 'the shoulder art can be stretched or cropped');
+    assert.match(rule, /width: 34px;[^}]*height: 34px;/, 'the two shoulder hints are not the same size');
+    assert.ok(!/font-size|font-weight/.test(rule), 'the shoulder slot still carries text styling');
+  });
+
+  test('LB/RB keep their navigation jobs', () => {
+    assert.match(gamepad, /if \(pressed\.lb\) openCategories\(\);/,
+      'LB no longer moves to the previous tab');
+    assert.match(gamepad, /moveNavFocus\(pressed\.rb \? 1 : -1\);/,
+      'RB no longer moves to the next tab');
+  });
+});
+
+describe('the delete hold is the hover animation, not a ring', () => {
+  test('the conventional progress ring is gone', () => {
+    assert.ok(!/conic-gradient\(var\(--accent\) calc\(var\(--hold-progress/.test(css),
+      'the hold still paints a circular progress ring');
+    assert.ok(!/#btn-delete-game\.holding::after/.test(css),
+      'the hold still adds its own progress layer');
+  });
+
+  test('hold progress drives the existing hover animation', () => {
+    assert.match(css, /#details-actions #btn-delete-game\.holding \.delete-x \{[^}]*transform: scale\(calc\(1 \+ var\(--hold-progress, 0\)\)\)/,
+      'the held X does not grow with the hold');
+    assert.match(css, /#details-actions #btn-delete-game\.holding \.delete-arrow--top,[\s\S]*?transform: translateX\(-50%\) scale\(calc\(1 \+ 0\.6 \* var\(--hold-progress, 0\)\)\)/,
+      'the arrowheads do not converge with the hold');
+  });
+
+  test('the hold lasts five seconds and is configured in one place', () => {
+    assert.match(library, /export const DELETE_HOLD_MS = 5000;/,
+      'the delete hold duration is not 5 s in one constant');
+    assert.match(library, /setupHoldButton\('btn-delete-game', DELETE_HOLD_MS,/,
+      'the delete control no longer uses the shared duration');
+    assert.match(library, /performance\.now\(\) - actionHoldStart/,
+      'hold progress is not measured against a monotonic clock');
+    assert.match(library, /actionHoldFrame = requestAnimationFrame\(tick\);/, 'the hold has no frame loop');
+    assert.ok(!/actionHoldInterval/.test(library), 'the hold ticks on its own timer instead of the clock');
+  });
+
+  test('a lost control or input cancels the hold', () => {
+    assert.match(library, /const unavailable = \(\) => \(!btn\.isConnected \|\| btn\.offsetParent === null\);/,
+      'a hold survives its control going away');
+    assert.match(gamepad, /if \(actionHoldTarget\) document\.getElementById\(actionHoldTarget\)\?._resetGamepadHold\?\.\(\);/,
+      'a disconnect can strand a hold');
+    assert.match(library, /function clearDockFocus\(\) \{[\s\S]*?cancelActionHold\(\);/,
+      'closing the dock does not cancel a hold');
   });
 });
 
@@ -270,11 +420,12 @@ describe('shared modal and page navigation', () => {
     assert.match(app, /submitActiveModal\(modalScope\)/);
   });
 
-  test('holding X paints a progress ring instead of opening the delete dialog', () => {
-    assert.match(css, /#btn-delete-game\.holding::after \{[\s\S]*?conic-gradient/);
-    assert.match(library, /setupHoldButton\('btn-delete-game', 900/);
+  test('holding X develops the hover animation instead of opening the delete dialog', () => {
+    assert.match(css, /#details-actions #btn-delete-game\.holding \.delete-x \{[^}]*--hold-progress/);
+    assert.match(library, /setupHoldButton\('btn-delete-game', DELETE_HOLD_MS/);
     assert.match(library, /--hold-progress/);
-    assert.match(gamepad, /hold\('btn-delete-game', xHeld\)/);
+    assert.match(gamepad, /hold\('btn-delete-game', xHeld, pressed\.x\)/,
+      'the pad hold no longer starts on the X press edge');
   });
 
   test('a mouse click opens the removal dialog; only pad X needs a hold', () => {
@@ -283,15 +434,55 @@ describe('shared modal and page navigation', () => {
       'the dialog can be re-opened while it is already up');
   });
 
-  test('the right stick walks the stats and the settings/edit controls', () => {
+  test('a pointer-revealed bar cannot swallow the pad RIGHT', () => {
+    assert.match(gamepad, /isNavRevealed, isNavKeyboardActive, hideNavNow/,
+      'the pad does not know when the bar is actually driving navigation');
+    const gate = gamepad.indexOf('if (isNavKeyboardActive()) {');
+    const railRight = gamepad.indexOf('if (right && !prevAxes.right) openDetails();');
+    assert.ok(gate > 0, 'the d-pad branch is not gated on controller navigation mode');
+    assert.ok(gate < railRight, 'RIGHT still never reaches the details while the bar is merely on screen');
+  });
+
+  test('the right stick scrolls the page screens and walks the details stats', () => {
     assert.match(gamepad, /const ry = pad\.axes\[3\];/, 'the right stick is not read');
     assert.match(gamepad, /if \(rDown && !prevAxes\.rDown\) focusDetailsStat\(1\);/,
       'the right stick does not reach the details stats');
-    assert.match(gamepad, /if \(rDown && !prevAxes\.rDown\) moveFocusInScope\(scope, 'ArrowDown'\);/,
-      'the right stick does not scroll the settings/import page');
-    assert.match(gamepad, /if \(rDown && !prevAxes\.rDown\) moveFocusInScope\(modalScope, 'ArrowDown'\);/,
-      'the right stick does not scroll the edit dialog');
+    // The page screens scroll continuously from the same poll loop, with the
+    // frame time, instead of jumping the focus one control per stick edge.
+    assert.match(gamepad, /scrollFromStick\(dt, ry\);/, 'the right stick never scrolls a page');
+    assert.match(gamepad, /handlePad\(pad, frameDelta\(performance\.now\(\)\)\)/,
+      'the stick is not given a frame delta');
+    assert.ok(!/if \(rDown && !prevAxes\.rDown\) moveFocusInScope\(/.test(gamepad),
+      'the right stick still steps the focus instead of scrolling');
     assert.match(library, /export function focusDetailsStat/, 'the stats focus helper is missing');
+  });
+
+  test('one scroll owner: the deadzone, the curve and the speed live in pagescroll.js', () => {
+    assert.match(pagescroll, /const DEADZONE = 0\.18;/);
+    assert.match(pagescroll, /Math\.pow\(\(a - DEADZONE\) \/ \(1 - DEADZONE\), CURVE\)/);
+    assert.match(pagescroll, /const SPEED_1080 = 1400;/);
+    assert.match(pagescroll, /\* dt/, 'the scroll is not applied per second');
+    assert.match(pagescroll, /closest\('\[data-scroll\]'\)/, 'the focused region is not preferred');
+    assert.match(pagescroll, /getActiveModalScope\(\)/, 'a dialog does not hold the stick');
+    assert.ok(!/requestAnimationFrame\(\s*\(?\)?\s*=>\s*\{\s*const pads/.test(pagescroll),
+      'pagescroll.js opened a second gamepad poll loop');
+  });
+
+  test('the page shell is one header, one data-scroll body and one footer bar', () => {
+    for (const id of ['stats-overlay', 'modal-overlay', 'settings-overlay']) {
+      const start = idAt(id);
+      const end = html.indexOf('</section>', start);
+      const page = html.slice(start, end);
+      assert.equal((page.match(/data-scroll/g) || []).length, 1, `#${id} does not have exactly one scroll region`);
+      assert.match(page, /class="page-panel/, `#${id} lost its page panel`);
+      assert.match(page, /<footer class="page-foot/, `#${id} has no fixed footer bar`);
+      assert.match(page, /class="page-head/, `#${id} has no fixed header`);
+      assert.match(page, /class="page-pad-hint"/, `#${id} has no controller hint`);
+    }
+    assert.match(css, /padding: calc\(var\(--nav-h\) \+ 28px - var\(--titlebar-h\)\)/,
+      'the panel is not placed below the navigation');
+    assert.match(css, /#page-host #stats-modal \.stats-chart-section \.sp-trend \{ height: calc\(170px/,
+      'the chart height did not follow the page scale');
   });
 });
 
@@ -352,9 +543,9 @@ describe('controller navigation and the on-screen keyboard', () => {
   });
 
   test('the bar shows the shoulder keys only for a controller', () => {
-    assert.match(html, /class="topnav-shoulder topnav-shoulder-left"[^>]*>LB</, 'the LB hint is missing');
-    assert.match(html, /class="topnav-shoulder topnav-shoulder-right"[^>]*>RB</, 'the RB hint is missing');
-    assert.match(css, /body\.gamepad-active #topnav\.revealed \.topnav-shoulder \{ display: inline-flex; \}/,
+    assert.match(html, /class="topnav-shoulder topnav-shoulder-left"[^>]*src="assets\/xbox-lb-removebg-preview\.png"/, 'the LB hint is missing');
+    assert.match(html, /class="topnav-shoulder topnav-shoulder-right"[^>]*src="assets\/xbox-rb-removebg-preview\.png"/, 'the RB hint is missing');
+    assert.match(css, /body\.gamepad-active #topnav\.revealed \.topnav-shoulder \{ display: block; \}/,
       'the shoulder hints are not tied to a connected controller');
     assert.match(css, /body\.gamepad-active \.page :is\(button, input, select, a\[href\]\):focus \{/,
       'pad focus on a page has no visible mark');

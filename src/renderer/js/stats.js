@@ -124,7 +124,7 @@ let trendGradSeq = 0;
 
 /* One plot height for every chart, matching the CSS, so the week and month
    graphs are laid out identically. */
-const PLOT_H = 140;
+const PLOT_H = 230;
 
 // Right-most run of consecutive active days (minutes > 0).
 function trendRun(buckets) {
@@ -195,7 +195,7 @@ function renderTrendLine(host, sessions, gameId, days, metric = 'playtime') {
         <stop offset="100%" stop-color="var(--accent)" />
       </linearGradient>
       <linearGradient id="${areaGrad}" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.16" />
+        <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.10" />
         <stop offset="100%" stop-color="var(--accent)" stop-opacity="0" />
       </linearGradient>
       <radialGradient id="${glowGrad}">
@@ -296,15 +296,15 @@ function appendChartSection(parent, sessions, gameId, metric) {
   const head = document.createElement('div');
   head.className = 'stats-chart-head';
   const title = document.createElement('h4');
-  title.textContent = metric === 'sessions' ? 'Sessions per Day' : 'Playtime per Day';
+  title.textContent = metric === 'sessions' ? 'Sessions per day' : 'Playtime per day';
   head.appendChild(title);
 
   const range = document.createElement('div');
   range.className = 'sp-range';
   const b7 = document.createElement('button');
-  b7.type = 'button'; b7.className = 'sp-range-btn'; b7.dataset.days = '7'; b7.textContent = 'WEEK';
+  b7.type = 'button'; b7.className = 'sp-range-btn'; b7.dataset.days = '7'; b7.textContent = 'Week';
   const b30 = document.createElement('button');
-  b30.type = 'button'; b30.className = 'sp-range-btn'; b30.dataset.days = '30'; b30.textContent = 'MONTH';
+  b30.type = 'button'; b30.className = 'sp-range-btn'; b30.dataset.days = '30'; b30.textContent = 'Month';
   range.append(b7, b30);
   head.appendChild(range);
   section.appendChild(head);
@@ -329,6 +329,11 @@ function appendChartSection(parent, sessions, gameId, metric) {
 }
 
 /* ── Overall stats ── */
+function sessionLabel(count) {
+  const n = Math.max(0, Number(count) || 0);
+  return `${n} session${n === 1 ? '' : 's'}`;
+}
+
 function statCardHtml(value, label) {
   return `<div class="stat-card"><div class="sc-value">${esc(value)}</div><div class="sc-label">${esc(label)}</div></div>`;
 }
@@ -345,10 +350,10 @@ function renderStatsOverall() {
   const cards = document.createElement('div');
   cards.className = 'stats-cards';
   cards.innerHTML =
-    statCardHtml(fmtTime(totalMin), 'TOTAL PLAYTIME') +
-    statCardHtml(totalSessions, 'TOTAL SESSIONS') +
-    statCardHtml(played, 'GAMES PLAYED') +
-    statCardHtml(activeDays, 'DAYS ACTIVE');
+    statCardHtml(fmtTime(totalMin), 'Total playtime') +
+    statCardHtml(totalSessions, 'Total sessions') +
+    statCardHtml(played, 'Games played') +
+    statCardHtml(activeDays, 'Days active');
   el.appendChild(cards);
 
   appendChartSection(el, statsSessions, null, 'playtime');
@@ -361,7 +366,7 @@ function renderStatsOverall() {
 
   const sec = document.createElement('div');
   sec.className = 'stats-chart-section';
-  sec.innerHTML = '<div class="stats-chart-head"><h4>Most Played</h4></div>';
+  sec.innerHTML = '<div class="stats-chart-head"><h4>Most played</h4></div>';
   const rankWrap = document.createElement('div');
   rankWrap.className = 'stats-rank';
   if (ranked.length) {
@@ -414,7 +419,7 @@ function renderStatsGames() {
     listCol.innerHTML = list.map(g => `
       <button type="button" class="stats-game-btn${g.id === statsGameId ? ' active' : ''}" data-game="${esc(g.id)}">
         <span class="gb-name" title="${esc(g.name)}">${esc(g.name)}</span>
-        <span class="gb-sub">${fmtTrackedTime(g.playtimeMinutes, g.uncertainPlaytimeMinutes)} · ${g.sessionCount || 0} sessions</span>
+        <span class="gb-sub">${fmtTrackedTime(g.playtimeMinutes, g.uncertainPlaytimeMinutes)} · ${sessionLabel(g.sessionCount)}</span>
       </button>`).join('');
     listCol.querySelectorAll('.stats-game-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -438,29 +443,14 @@ function renderStatsGames() {
     const cards = document.createElement('div');
     cards.className = 'stats-cards';
     cards.innerHTML =
-      statCardHtml(fmtTrackedTime(game.playtimeMinutes, game.uncertainPlaytimeMinutes), 'PLAYTIME') +
-      statCardHtml(game.sessionCount || 0, 'SESSIONS') +
-      statCardHtml(fmtDate(game.lastPlayed), 'LAST PLAYED');
+      statCardHtml(fmtTrackedTime(game.playtimeMinutes, game.uncertainPlaytimeMinutes), 'Playtime') +
+      statCardHtml(game.sessionCount || 0, 'Sessions') +
+      statCardHtml(fmtDate(game.lastPlayed), 'Last played');
     detailCol.appendChild(cards);
 
     appendChartSection(detailCol, statsSessions, game.id, 'playtime');
     appendChartSection(detailCol, statsSessions, game.id, 'sessions');
 
-    const recent = statsSessions.filter(s => s.gameId === game.id).slice(0, 8);
-    if (recent.length) {
-      const sec = document.createElement('div');
-      sec.className = 'stats-chart-section';
-      sec.innerHTML = '<div class="stats-chart-head"><h4>Recent Sessions</h4></div>';
-      const listEl = document.createElement('div');
-      listEl.className = 'stats-recent';
-      listEl.innerHTML = recent.map(s => `
-        <div class="recent-row">
-          <span class="rr-time">${esc(fmtSessionWhen(s.startedAt))}</span>
-          <span class="rr-dur"${s.durationKind === 'uncertain' ? ' title="Lower bound: SILO was closed for part of this session."' : ''}>${s.durationKind === 'uncertain' ? '\u2265 ' : ''}${fmtShort(s.minutes)}</span>
-        </div>`).join('');
-      sec.appendChild(listEl);
-      detailCol.appendChild(sec);
-    }
   };
 
   paintList();
@@ -476,6 +466,8 @@ export function setStatsView(view) {
   statsView = view === 'games' ? 'games' : 'overall';
   document.getElementById('btn-stats-overall').classList.toggle('active', statsView === 'overall');
   document.getElementById('btn-stats-games').classList.toggle('active', statsView === 'games');
+  const content = document.getElementById('stats-content');
+  if (content) content.scrollTop = 0;
   renderStatsContent();
 }
 
