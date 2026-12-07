@@ -68,13 +68,15 @@ pub const CHECKPOINT_SECONDS: u64 = 15;
 pub enum ArtworkRole {
     Wallpaper,
     Logo,
+    /// A logo drawn in the library rail, which shows every game at once.
+    Rail,
 }
 
 impl ArtworkRole {
     pub fn max_dimension(self) -> u32 {
         match self {
             ArtworkRole::Wallpaper => artwork::WALLPAPER_MAX_DIMENSION,
-            ArtworkRole::Logo => artwork::LOGO_MAX_DIMENSION,
+            ArtworkRole::Logo | ArtworkRole::Rail => artwork::LOGO_MAX_DIMENSION,
         }
     }
 }
@@ -648,6 +650,9 @@ pub struct Silo {
     artwork: ArtworkCache,
     wallpaper: Option<Handle>,
     logo: Option<Handle>,
+    /// Every rail logo, keyed by the path it was decoded from. The rail shows
+    /// each game's own artwork, not just the selection's.
+    rail_logos: std::collections::HashMap<std::path::PathBuf, Handle>,
     wallpaper_path: Option<PathBuf>,
     logo_path: Option<PathBuf>,
     fade: f32,
@@ -749,6 +754,7 @@ impl Silo {
             artwork: ArtworkCache::with_default_budget(),
             wallpaper: None,
             logo: None,
+            rail_logos: std::collections::HashMap::new(),
             wallpaper_path: None,
             logo_path: None,
             fade: 1.0,
@@ -839,6 +845,17 @@ impl Silo {
 
     pub fn wallpaper(&self) -> Option<&Handle> {
         self.wallpaper.as_ref()
+    }
+
+    /// The rail's logo for a game, once it has been decoded.
+    pub fn rail_logo(&self, game: &Game) -> Option<&Handle> {
+        let path = self.repository.artwork(game).logo?;
+        self.rail_logos.get(&path)
+    }
+
+    /// The index of the focused game in the library's stored order.
+    pub fn focus_index(&self) -> Option<usize> {
+        self.focus
     }
 
     pub fn logo(&self) -> Option<&Handle> {
@@ -3681,6 +3698,24 @@ impl Silo {
             }
         }
 
+        // The rail draws every game's logo, so the whole library is resolved
+        // here, not just the selection.
+        let rail_paths: Vec<std::path::PathBuf> = self
+            .games
+            .iter()
+            .filter_map(|game| self.repository.artwork(game).logo)
+            .collect();
+        for path in rail_paths {
+            if self.rail_logos.contains_key(&path) {
+                continue;
+            }
+            if let Some(handle) = self.artwork.lookup(&path) {
+                self.rail_logos.insert(path, handle);
+            } else if !self.artwork.is_pending(&path) {
+                tasks.push(self.queue_decode(ArtworkRole::Rail, &path));
+            }
+        }
+
         tasks.extend(self.preload_next_wallpaper());
         Task::batch(tasks)
     }
@@ -3771,6 +3806,8 @@ impl Silo {
         let visible = match role {
             ArtworkRole::Wallpaper => self.wallpaper_path.as_deref() == Some(path.as_path()),
             ArtworkRole::Logo => self.logo_path.as_deref() == Some(path.as_path()),
+            // A rail logo is on screen as soon as it decodes.
+            ArtworkRole::Rail => true,
         };
 
         match (decoded, Fingerprint::of(&path)) {
@@ -3782,10 +3819,18 @@ impl Silo {
                             if self.wallpaper.as_ref() != handle.as_ref() {
                                 self.fade = 0.0;
                             }
-                            self.wallpaper = handle;
+                            self.wallpaper = handle.clone();
                         }
-                        ArtworkRole::Logo => self.logo = handle,
+                        ArtworkRole::Logo => self.logo = handle.clone(),
+                        ArtworkRole::Rail => {}
                     }
+                }
+                // Whatever slot asked for it, a logo that just decoded is the
+                // rail's copy too: the selection's own decode often lands first
+                // and the rail would otherwise stay empty until the next
+                // refresh.
+                if let Some(handle) = handle {
+                    self.rail_logos.insert(path.clone(), handle);
                 }
                 // Artwork for a game that is not on screen stays in the cache:
                 // that is the preload, not a leak, and it is bounded.
@@ -3795,6 +3840,7 @@ impl Silo {
                     match role {
                         ArtworkRole::Wallpaper => self.wallpaper = None,
                         ArtworkRole::Logo => self.logo = None,
+                        ArtworkRole::Rail => {}
                     }
                     self.notice = error.unwrap_or_else(|| "That artwork could not be read.".into());
                 }

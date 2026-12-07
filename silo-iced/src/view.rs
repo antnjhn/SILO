@@ -23,6 +23,7 @@ use crate::action::LibraryMode;
 use crate::app::{DockAction, EditField, LaunchTargetChoice, LibraryStatus, Message, Silo};
 use crate::format;
 use crate::navigation::{Modal, ModalChoice, ModalState, Route};
+use crate::rail::{self, RailGeometry, RailItem};
 use crate::settings::{Row, Section, SettingsMessage};
 use crate::stats::{ChartKind, StatsMessage, StatsRange, StatsView};
 use crate::topnav::LibrarySort;
@@ -1061,6 +1062,13 @@ fn content(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
             Route::AddGame => add_page(state, viewport, scale),
             Route::Library => unreachable!("handled above"),
         };
+    }
+
+    // The rail is measured against the window itself — its geometry centres the
+    // focused logo on the window's vertical middle — so browsing is not wrapped
+    // in the window padding the other library states and the details screen use.
+    if matches!(state.status(), LibraryStatus::Loaded) && state.mode() == LibraryMode::Browsing {
+        return library(state, metrics);
     }
 
     let body = match state.status() {
@@ -3019,7 +3027,9 @@ fn library(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
 
     let logo = logo_block(state, game, metrics);
     let now_playing: Element<'_, Message> = match state.mode() {
-        LibraryMode::Browsing => logo,
+        // Browsing is the rail: every game's logo on one line, with the
+        // instructions laid over the bottom of the window.
+        LibraryMode::Browsing => return rail_screen(state),
         LibraryMode::Details => row![logo, details(state, game, metrics)]
             .spacing(ROW_GAP)
             .align_y(Alignment::End)
@@ -3048,6 +3058,160 @@ fn library(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
     .width(Length::Fill)
     .align_x(Alignment::Start)
     .into()
+}
+
+/// The browsing screen: the rail on the left and the reference's instruction
+/// line over the bottom of the window.
+fn rail_screen(state: &Silo) -> Element<'_, Message> {
+    let viewport = state.viewport();
+    let rail = container(rail(state, viewport))
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .align_x(Alignment::Start)
+        .align_y(Alignment::Start);
+    let instructions = container(footer(state))
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .align_x(Alignment::Start)
+        .align_y(Alignment::End)
+        .padding(Padding {
+            bottom: PADDING,
+            left: PADDING,
+            ..Padding::ZERO
+        });
+
+    Stack::new()
+        .push(rail)
+        .push(instructions)
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .into()
+}
+
+/// `#game-list-panel` in its resting state: every game's logo in one column on
+/// the shared alignment line, scrolled so the focused logo sits on the vertical
+/// centre and receding in scale and brightness with distance.
+fn rail(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
+    let geometry = RailGeometry::for_viewport_width(viewport.width);
+    let order = state.sort().order(state.games());
+    let focused = state
+        .focus_index()
+        .and_then(|focus| order.iter().position(|index| *index == focus))
+        .unwrap_or(0);
+    let entered = state.mode() == LibraryMode::Details;
+
+    // Slots outside the window are dropped: there is no negative offset in the
+    // layout, and squeezing a clipped slot would move every one below it.
+    let mut slots: Vec<(f32, Element<'_, Message>)> = Vec::new();
+    for (position, index) in order.iter().enumerate() {
+        let top = rail::slot_top(viewport.height, focused, position);
+        if top < 0.0 || top >= viewport.height || top + rail::ITEM_SIZE <= 0.0 {
+            continue;
+        }
+        slots.push((
+            top,
+            rail_slot(
+                state,
+                &state.games()[*index],
+                geometry,
+                position,
+                focused,
+                entered,
+            ),
+        ));
+    }
+
+    let mut list = iced::widget::column![].width(Length::Fixed(geometry.width));
+    let mut cursor = 0.0_f32;
+    for (top, slot) in slots {
+        if top > cursor {
+            list = list.push(
+                Space::new()
+                    .width(Length::Fill)
+                    .height(Length::Fixed(top - cursor)),
+            );
+        }
+        list = list.push(slot);
+        cursor = top + rail::ITEM_SIZE;
+    }
+
+    // The alignment line every resting logo sits beside.
+    let line = container(Space::new().width(Length::Fixed(1.0)).height(Length::Fill))
+        .width(Length::Fixed(1.0))
+        .height(Length::Fill)
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10))),
+            ..container::Style::default()
+        });
+    let line_layer = container(line)
+        .width(Length::Fixed(geometry.width))
+        .height(Length::Fill)
+        .padding(Padding {
+            left: geometry.line_x(),
+            ..Padding::ZERO
+        });
+
+    Stack::new()
+        .push(line_layer)
+        .push(list.height(Length::Fill))
+        .width(Length::Fixed(geometry.width))
+        .height(Length::Fill)
+        .into()
+}
+
+/// One logo's slot. The reference scales the artwork about its left edge and
+/// slides it off the line, inside a slot that keeps the list's 154px rhythm, so
+/// a grown logo overflows its neighbours instead of pushing them around.
+fn rail_slot<'a>(
+    state: &'a Silo,
+    game: &'a Game,
+    geometry: RailGeometry,
+    position: usize,
+    focused: usize,
+    entered: bool,
+) -> Element<'a, Message> {
+    let mut item = RailItem::at(geometry, position as i32 - focused as i32);
+    if entered && position == focused {
+        item = item.entered();
+    }
+    let extent = (rail::ITEM_SIZE - 10.0) * item.scale;
+
+    // Iced 0.14 has no per-widget brightness or blur, so the falloff is carried
+    // by opacity: opacity × brightness reproduces the reference's luminance at
+    // each distance over the dark backdrop. The blur table is ported and tested
+    // but not drawn.
+    let alpha = (item.opacity * item.brightness).clamp(0.0, 1.0);
+    let art: Element<'a, Message> = match state.rail_logo(game) {
+        Some(handle) => image(handle.clone())
+            .width(Length::Fixed(extent))
+            .height(Length::Fixed(extent))
+            .content_fit(ContentFit::Contain)
+            .opacity(alpha)
+            .into(),
+        // `.fallback-letter`: no logo on disk, so the initial carries the game.
+        None => text(
+            game.name
+                .chars()
+                .next()
+                .map(|letter| letter.to_uppercase().to_string())
+                .unwrap_or_else(|| "?".to_string()),
+        )
+        .size(42.0 * item.scale)
+        .font(crate::ui_font(iced::font::Weight::Black))
+        .color(Color { a: alpha, ..TEXT })
+        .into(),
+    };
+
+    container(art)
+        .width(Length::Fixed(geometry.width))
+        .height(Length::Fixed(rail::ITEM_SIZE))
+        .padding(Padding {
+            left: geometry.resting_left() + item.x,
+            ..Padding::ZERO
+        })
+        .align_x(Alignment::Start)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 fn logo_block<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a, Message> {

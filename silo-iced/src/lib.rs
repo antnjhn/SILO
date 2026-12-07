@@ -19,6 +19,7 @@ pub mod game_actions;
 pub mod launch;
 pub mod navigation;
 pub mod persistence;
+pub mod rail;
 pub mod removal;
 pub mod settings;
 pub mod stats;
