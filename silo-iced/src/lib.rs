@@ -22,6 +22,7 @@ pub mod persistence;
 pub mod removal;
 pub mod settings;
 pub mod stats;
+pub mod topnav;
 pub mod view;
 
 pub use action::{LibraryMode, UiAction};
@@ -34,6 +35,7 @@ pub use controller::{ControllerConfig, ControllerModel, ControllerOutput};
 pub use game_actions::{Availability, GameIntent};
 pub use navigation::{FocusOrigin, FocusTarget, Modal, ModalChoice, ModalState, Navigation, Route};
 pub use stats::{StatsMessage, StatsRange, StatsState, StatsView};
+pub use topnav::{LibrarySort, TopNav};
 
 /// Window title and the dimensions the Tauri window is configured with
 /// (`tauri.conf.json`: 1280×720). The native window uses the same logical size

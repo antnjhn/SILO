@@ -49,6 +49,7 @@ use crate::persistence::{self, BackupOverview, RecoveryOutcome};
 use crate::removal;
 use crate::settings::{self as settings_screen, Row, SettingsMessage, SettingsState};
 use crate::stats::{ChartKind, StatsMessage, StatsState, StatsView};
+use crate::topnav::{LibrarySort, TopNav};
 use silo_core::saveguard::BackupSnapshot;
 use silo_core::settings::CloseBehaviour;
 
@@ -501,6 +502,10 @@ pub enum Message {
     OpenStats,
     /// Open the Add game page (header Import button).
     OpenImport,
+    /// The pointer moved; the top navigation reveals near the top edge.
+    PointerMoved(f32),
+    /// The library sort mode changed.
+    SortChanged(LibrarySort),
     /// The Add game page's launch-target choice changed.
     AddLaunchTarget(LaunchTargetChoice),
     /// Save the Add game draft as a new library record.
@@ -671,6 +676,13 @@ pub struct Silo {
     /// The Add game page's values while it is open. It is the same draft shape
     /// as Edit, with no id yet.
     add: Option<EditDraft>,
+    /// The auto-hiding top navigation: whether it is up and when it last was
+    /// asked for.
+    topnav: TopNav,
+    /// The bar's reveal progress, 0 hidden to 1 shown.
+    nav_fade: f32,
+    /// The library order chosen in the navigation's sort control.
+    sort: LibrarySort,
     /// The SaveGuard dialog's data while it is open.
     backup: Option<BackupState>,
     /// The Import/Export dialog while it is open.
@@ -752,6 +764,9 @@ impl Silo {
             launch_status: None,
             edit: None,
             add: None,
+            topnav: TopNav::new(std::time::Instant::now()),
+            nav_fade: 0.0,
+            sort: LibrarySort::Name,
             backup: None,
             transfer: None,
             removal: None,
@@ -875,6 +890,16 @@ impl Silo {
     }
 
     /// The Edit dialog's values, while it is open.
+    /// The top navigation's reveal progress, 0 hidden to 1 shown.
+    pub fn nav_fade(&self) -> f32 {
+        self.nav_fade
+    }
+
+    /// The selected library order.
+    pub fn sort(&self) -> LibrarySort {
+        self.sort
+    }
+
     pub fn add_draft(&self) -> Option<&EditDraft> {
         self.add.as_ref()
     }
@@ -936,23 +961,39 @@ impl Silo {
         let captured_escape = Self::captured_escape();
         let resizes = iced::window::resize_events().map(|(_id, size)| Message::Resized(size));
         let closes = iced::window::close_requests().map(|_| Message::CloseRequested);
+        // The bar reveals when the pointer comes near the top edge, so the
+        // pointer's height is wanted even when nothing else listens to it.
+        let pointer = iced::event::listen().filter_map(|event| match event {
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                Some(Message::PointerMoved(position.y))
+            }
+            _ => None,
+        });
 
         // One controller subscription for the life of the application: it is
         // keyed by its builder function, so UI updates never restart the polling
         // thread.
         let controllers = controller::subscription();
 
-        if self.fade < 1.0 || self.keyboard_hold.is_some() {
+        // Frames are only wanted while something is actually moving: the
+        // wallpaper fade, a hold gesture, or the top navigation's reveal.
+        let animating = self.fade < 1.0
+            || self.keyboard_hold.is_some()
+            || self.topnav.is_open()
+            || self.nav_fade > 0.0;
+
+        if animating {
             Subscription::batch([
                 keys,
                 captured_escape,
                 resizes,
                 closes,
                 controllers,
+                pointer,
                 iced::window::frames().map(|_| Message::Tick),
             ])
         } else {
-            Subscription::batch([keys, captured_escape, resizes, closes, controllers])
+            Subscription::batch([keys, captured_escape, resizes, closes, controllers, pointer])
         }
     }
 
@@ -1184,7 +1225,28 @@ impl Silo {
                 decoded,
                 error,
             } => self.receive_artwork(role, path, decoded, error),
+            Message::PointerMoved(y) => {
+                self.topnav.pointer_moved(y, std::time::Instant::now());
+                Task::none()
+            }
+            Message::SortChanged(mode) => {
+                self.sort = mode;
+                self.notice.clear();
+                Task::none()
+            }
             Message::Tick => {
+                // The top navigation fades over 350ms and hides itself when
+                // its idle window passes.
+                const NAV_STEP: f32 = 1.0 / 22.0;
+                let target = if self.topnav.is_open() { 1.0 } else { 0.0 };
+                if (self.nav_fade - target).abs() <= NAV_STEP {
+                    self.nav_fade = target;
+                } else if self.nav_fade < target {
+                    self.nav_fade += NAV_STEP;
+                } else {
+                    self.nav_fade -= NAV_STEP;
+                }
+                self.topnav.tick(std::time::Instant::now());
                 self.fade = (self.fade + 0.12).min(1.0);
                 if let Some(started) = self.keyboard_hold {
                     if self.hold.is_none() {
@@ -1216,7 +1278,11 @@ impl Silo {
     pub fn absorb(&mut self, loaded: LoadedLibrary) -> Task<Message> {
         self.games = loaded.games;
         self.warning = loaded.warning;
-        self.focus = if self.games.is_empty() { None } else { Some(0) };
+        self.focus = self.sort.order(&self.games).first().copied();
+        // The empty library is the one case where the navigation cannot hide:
+        // it is the only way into the app.
+        self.topnav
+            .set_pinned(self.games.is_empty(), std::time::Instant::now());
         self.nav.reset();
         self.notice.clear();
         self.hold = None;
@@ -1299,7 +1365,12 @@ impl Silo {
                 LibraryMode::Details => self.nav.step_dock(1),
             },
             UiAction::NavigateUp => match self.nav.mode() {
-                LibraryMode::Browsing => return self.change_selection(-1),
+                LibraryMode::Browsing => {
+                    // An upward input brings the navigation down, exactly as
+                    // `nav.js` treats a d-pad up.
+                    self.topnav.reveal(std::time::Instant::now());
+                    return self.change_selection(-1);
+                }
                 LibraryMode::Details => self.nav.step_dock(-1),
             },
             UiAction::NavigateDown => match self.nav.mode() {
@@ -1374,6 +1445,7 @@ impl Silo {
         if self.nav.is_modal_open() {
             return Task::none();
         }
+        self.topnav.reveal(std::time::Instant::now());
         self.nav.leave_details();
         self.nav.go_route(Route::Statistics);
         self.hold = None;
@@ -1465,6 +1537,7 @@ impl Silo {
         if self.nav.is_modal_open() {
             return Task::none();
         }
+        self.topnav.reveal(std::time::Instant::now());
         self.nav.leave_details();
         self.nav.go_route(Route::Settings);
         self.hold = None;
@@ -2335,6 +2408,7 @@ impl Silo {
             launch_target: LaunchTargetChoice::Auto,
             saving: false,
         });
+        self.topnav.reveal(std::time::Instant::now());
         self.nav.go_route(Route::AddGame);
         self.hold = None;
         self.keyboard_hold = None;
@@ -3482,6 +3556,8 @@ impl Silo {
         };
         self.removal = None;
         self.notice = message;
+        self.topnav
+            .set_pinned(self.games.is_empty(), std::time::Instant::now());
         self.refresh_artwork()
     }
 
@@ -3519,9 +3595,15 @@ impl Silo {
             self.focus = None;
             return Task::none();
         }
-        let len = self.games.len() as isize;
-        let current = self.focus.unwrap_or(0) as isize;
-        let next = (current + delta).rem_euclid(len) as usize;
+        // Stepping follows the order the user chose in the sort control, not
+        // the file's stored order.
+        let order = self.sort.order(&self.games);
+        let len = order.len() as isize;
+        let current = self
+            .focus
+            .and_then(|focus| order.iter().position(|index| *index == focus))
+            .unwrap_or(0) as isize;
+        let next = order[(current + delta).rem_euclid(len) as usize];
         if self.focus == Some(next) {
             return Task::none();
         }

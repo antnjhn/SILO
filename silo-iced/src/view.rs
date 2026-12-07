@@ -25,6 +25,7 @@ use crate::format;
 use crate::navigation::{Modal, ModalChoice, ModalState, Route};
 use crate::settings::{Row, Section, SettingsMessage};
 use crate::stats::{ChartKind, StatsMessage, StatsRange, StatsView};
+use crate::topnav::LibrarySort;
 
 /// `--bg` / `--surface-0`: the app base.
 const BACKDROP: Color = Color::from_rgb(0.0, 0.0, 0.0);
@@ -132,19 +133,24 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
         );
     }
 
-    let base: Element<'_, Message> = base
-        // A `Stack` lays its children out with unbounded space, so `Fill` inside
-        // it resolves against infinity and the interface drew past the window's
-        // right and bottom edges. The content is therefore given the viewport's
-        // exact size.
-        .push(
-            container(content(state, metrics))
-                .width(Length::Fixed(viewport.width))
-                .height(Length::Fixed(viewport.height)),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into();
+    // A `Stack` lays its children out with unbounded space, so `Fill` inside
+    // it resolves against infinity and the interface drew past the window's
+    // right and bottom edges. The content is therefore given the viewport's
+    // exact size.
+    base = base.push(
+        container(content(state, metrics))
+            .width(Length::Fixed(viewport.width))
+            .height(Length::Fixed(viewport.height)),
+    );
+
+    // The navigation sits above the content but below a dialog: it is an
+    // overlay, so revealing it never reflows the artwork. Fully hidden it is left
+    // out of the tree entirely, otherwise its buttons would still take clicks.
+    if state.nav_fade() > 0.0 {
+        base = base.push(topnav(state, viewport));
+    }
+
+    let base: Element<'_, Message> = base.width(Length::Fill).height(Length::Fill).into();
 
     // A dialog is drawn over the whole interface, never instead of it: the
     // library stays visible behind the scrim, and every dimension of the card is
@@ -1075,10 +1081,15 @@ fn content(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
         LibraryStatus::Loaded => library(state, metrics),
     };
 
-    iced::widget::column![header(), body]
+    iced::widget::column![body]
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding(PADDING)
+        .padding(Padding {
+            top: PADDING + 60.0,
+            right: PADDING,
+            bottom: PADDING,
+            left: PADDING,
+        })
         .into()
 }
 
@@ -1166,72 +1177,309 @@ fn dock_message(action: DockAction) -> Message {
     Message::Dock(index)
 }
 
-/// `.topnav-item`: a 60px hit area around a 30px icon, the accent underline on
-/// hover/focus, and a hairline divider between items.
-fn nav_item(handle: image::Handle, message: Message) -> Element<'static, Message> {
-    button(
-        image(handle)
-            .width(Length::Fixed(30.0))
-            .height(Length::Fixed(30.0))
-            .content_fit(ContentFit::Contain)
-            .opacity(0.9_f32),
+/// `.topnav-item`: a 60px hit area around a 30px icon. The item that matches the
+/// page on screen carries the accent underline, 26px wide and 2px tall at the
+/// bottom of the hit area.
+fn nav_item(
+    handle: image::Handle,
+    message: Message,
+    current: bool,
+    fade: f32,
+) -> Element<'static, Message> {
+    let underline = container(
+        Space::new()
+            .width(Length::Fixed(if current { 26.0 } else { 0.0 }))
+            .height(Length::Fixed(2.0)),
     )
+    .width(Length::Fill)
+    .height(Length::Fixed(2.0))
+    .align_x(Alignment::Center)
+    .style(move |_: &Theme| container::Style {
+        background: Some(Background::Color(Color { a: fade, ..ACCENT })),
+        ..container::Style::default()
+    });
+
+    iced::widget::column![
+        button(
+            image(handle)
+                .width(Length::Fixed(30.0))
+                .height(Length::Fixed(30.0))
+                .content_fit(ContentFit::Contain)
+                .opacity(0.9 * fade),
+        )
+        .width(Length::Fixed(60.0))
+        .height(Length::Fixed(58.0))
+        .padding(0)
+        .on_press(message)
+        .style(|_theme: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: None,
+                text_color: if hovered { ACCENT } else { MUTED },
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 0.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            }
+        }),
+        underline,
+    ]
     .width(Length::Fixed(60.0))
-    .height(Length::Fixed(60.0))
-    .padding(0)
-    .on_press(message)
-    .style(|_theme: &Theme, status| {
-        let active = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: None,
-            text_color: if active { ACCENT } else { MUTED },
-            border: Border {
-                color: if active { ACCENT } else { Color::TRANSPARENT },
-                width: 0.0,
-                radius: 0.0.into(),
-            },
-            shadow: Shadow::default(),
-            snap: false,
-        }
-    })
+    .align_x(Alignment::Center)
     .into()
 }
 
-fn nav_divider() -> Element<'static, Message> {
+fn nav_divider(fade: f32) -> Element<'static, Message> {
     container(Space::new())
         .width(Length::Fixed(1.0))
         .height(Length::Fixed(20.0))
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.13))),
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                1.0,
+                1.0,
+                1.0,
+                0.13 * fade,
+            ))),
             ..container::Style::default()
         })
         .into()
 }
 
-fn header() -> Element<'static, Message> {
-    // Centred four-item navigation, like `.topnav-items`: Home, Statistics,
-    // Import, Settings.
+/// `#topnav`: the auto-hiding navigation, drawn as an overlay so revealing it
+/// never moves the artwork underneath.
+///
+/// The bar starts hidden; the app fades it in when the pointer reaches the top
+/// edge or an upward input arrives, and out again after its idle window. The
+/// row is 76px tall under the title bar, the four icons are centred, and the
+/// library tools (section, count, sort) hold to the right edge.
+fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
+    let active = match state.route() {
+        Route::Library => NavItem::Home,
+        Route::Statistics => NavItem::Stats,
+        Route::AddGame => NavItem::Import,
+        Route::Settings => NavItem::Settings,
+    };
+    let edge = (viewport.width * 0.024).clamp(14.0, 34.0);
+    let with_controller = state.controller().is_some();
+    // Iced has no layer opacity, so the reveal is carried by every colour's
+    // alpha and every icon's own opacity.
+    let fade = state.nav_fade().clamp(0.0, 1.0);
+
+    let mut items: Vec<Element<'_, Message>> = Vec::new();
+    if with_controller {
+        items.push(shoulder('l', fade));
+    }
+    items.push(nav_item(
+        nav_home_icon(),
+        Message::Action(crate::action::UiAction::Back),
+        active == NavItem::Home,
+        fade,
+    ));
+    items.push(nav_divider(fade));
+    items.push(nav_item(
+        nav_stats_icon(),
+        Message::OpenStats,
+        active == NavItem::Stats,
+        fade,
+    ));
+    items.push(nav_divider(fade));
+    items.push(nav_item(
+        nav_import_icon(),
+        Message::OpenImport,
+        active == NavItem::Import,
+        fade,
+    ));
+    items.push(nav_divider(fade));
+    items.push(nav_item(
+        nav_settings_icon(),
+        Message::OpenSettings,
+        active == NavItem::Settings,
+        fade,
+    ));
+    if with_controller {
+        items.push(shoulder('r', fade));
+    }
+
+    let count = state.games().len();
+    let tools = row![
+        text("ALL GAMES")
+            .size(9.0)
+            .font(crate::mono_font())
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.50 * fade)),
+        text(format!(
+            "{count} {}",
+            if count == 1 { "GAME" } else { "GAMES" }
+        ))
+        .size(9.0)
+        .font(crate::mono_font())
+        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.42 * fade)),
+        iced::widget::pick_list(LibrarySort::ALL, Some(state.sort()), Message::SortChanged)
+            .text_size(9.0)
+            .font(crate::mono_font())
+            .padding([4, 9])
+            .style(move |theme: &Theme, status| sort_style(theme, status, fade))
+            .menu_style(sort_menu_style),
+    ]
+    .spacing(12.0)
+    .align_y(Alignment::Center);
+
+    // `.topnav-gradient`: the wash that fades from the top edge into the art.
+    // It is the first layer, so the row sits on top of it.
+    let wash = container(Space::new().width(Length::Fill).height(Length::Fill))
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height * 0.30))
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Gradient(topnav_wash(fade))),
+            ..container::Style::default()
+        });
+
+    // `Stack` measures its children against unbounded space, so every layer here
+    // is given the exact row width instead of `Fill`; otherwise the tools
+    // resolve to the far side of infinity and never appear.
+    let inner = (viewport.width - edge * 2.0).max(0.0);
+    let row = Stack::new()
+        .push(
+            container(row(items).spacing(18.0).align_y(Alignment::Center))
+                .width(Length::Fixed(inner))
+                .height(Length::Fixed(76.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .push(
+            container(tools)
+                .width(Length::Fixed(inner))
+                .height(Length::Fixed(76.0))
+                .align_x(Alignment::End)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(inner))
+        .height(Length::Fixed(76.0));
+
+    let bar = Stack::new()
+        .push(wash)
+        .push(
+            container(row)
+                .width(Length::Fixed(viewport.width))
+                .padding(Padding {
+                    right: edge,
+                    left: edge,
+                    ..Padding::ZERO
+                }),
+        )
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height));
+
+    container(bar)
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .into()
+}
+
+/// Which navigation item is the page on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavItem {
+    Home,
+    Stats,
+    Import,
+    Settings,
+}
+
+/// `.topnav-gradient`: `to bottom`, darkest at the very top, gone by 30vh.
+fn topnav_wash(fade: f32) -> Gradient {
+    let stop = |alpha: f32| Color::from_rgba(6.0 / 255.0, 7.0 / 255.0, 9.0 / 255.0, alpha * fade);
+    let linear = iced::gradient::Linear::new(Radians(std::f32::consts::PI))
+        .add_stop(0.0, stop(0.82))
+        .add_stop(0.26, stop(0.52))
+        .add_stop(0.52, stop(0.26))
+        .add_stop(0.74, stop(0.10))
+        .add_stop(0.88, stop(0.03))
+        .add_stop(1.0, stop(0.0));
+    Gradient::Linear(linear)
+}
+
+/// `.topnav-shoulder`: the supplied shoulder art, 34px, 16px clear of the icon
+/// row. It exists only while a controller is connected.
+fn shoulder(side: char, fade: f32) -> Element<'static, Message> {
+    static LEFT: OnceLock<image::Handle> = OnceLock::new();
+    static RIGHT: OnceLock<image::Handle> = OnceLock::new();
+    let (cell, bytes) = if side == 'l' {
+        (&LEFT, include_bytes!("../assets/icons/lb.png").as_slice())
+    } else {
+        (&RIGHT, include_bytes!("../assets/icons/rb.png").as_slice())
+    };
     container(
-        row![
-            nav_item(
-                nav_home_icon(),
-                Message::Action(crate::action::UiAction::Back)
-            ),
-            nav_divider(),
-            nav_item(nav_stats_icon(), Message::OpenStats),
-            nav_divider(),
-            nav_item(nav_import_icon(), Message::OpenImport),
-            nav_divider(),
-            nav_item(nav_settings_icon(), Message::OpenSettings),
-        ]
-        .spacing(26)
-        .align_y(Alignment::Center),
+        image(icon(cell, bytes))
+            .width(Length::Fixed(34.0))
+            .height(Length::Fixed(34.0))
+            .opacity(fade),
     )
-    .width(Length::Fill)
-    .height(Length::Fixed(60.0))
-    .align_x(Alignment::Center)
-    .align_y(Alignment::Center)
+    .width(Length::Fixed(34.0))
+    .height(Length::Fixed(34.0))
+    .padding(if side == 'l' {
+        Padding {
+            right: 16.0,
+            ..Padding::ZERO
+        }
+    } else {
+        Padding {
+            left: 16.0,
+            ..Padding::ZERO
+        }
+    })
     .into()
+}
+
+/// `.topnav-tool`: the quiet 26px sort control.
+fn sort_style(
+    _theme: &Theme,
+    status: iced::widget::pick_list::Status,
+    fade: f32,
+) -> iced::widget::pick_list::Style {
+    let hovered = matches!(
+        status,
+        iced::widget::pick_list::Status::Hovered | iced::widget::pick_list::Status::Opened { .. }
+    );
+    iced::widget::pick_list::Style {
+        text_color: if hovered {
+            Color::from_rgba(1.0, 1.0, 1.0, fade)
+        } else {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.66 * fade)
+        },
+        placeholder_color: Color::from_rgba(1.0, 1.0, 1.0, 0.66 * fade),
+        handle_color: Color::from_rgba(1.0, 1.0, 1.0, 0.66 * fade),
+        background: Background::Color(if hovered {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.10 * fade)
+        } else {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.05 * fade)
+        }),
+        border: Border {
+            color: if hovered {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.34 * fade)
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.16 * fade)
+            },
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+    }
+}
+
+fn sort_menu_style(_theme: &Theme) -> iced::overlay::menu::Style {
+    iced::overlay::menu::Style {
+        shadow: Shadow::default(),
+        text_color: Color::from_rgb(0.929, 0.929, 0.929),
+        background: Background::Color(Color::from_rgb(0.0627, 0.0627, 0.0706)),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        selected_text_color: Color::WHITE,
+        selected_background: Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10)),
+    }
 }
 
 // ── Page screens ──────────────────────────────────────────────────────────────
@@ -1446,10 +1694,11 @@ fn page_area<'a>(
     let side = (viewport.width * 0.02).clamp(16.0, 32.0);
 
     iced::widget::column![
-        container(header()).width(Length::Fill).padding(Padding {
-            top: PADDING,
-            ..Padding::ZERO
-        }),
+        // The navigation is an overlay, so its row plus the window padding is
+        // held here as empty space; the panel never moves under it.
+        Space::new()
+            .width(Length::Fill)
+            .height(Length::Fixed(PADDING + 60.0)),
         // The reference leaves 28px between the navigation's bottom edge and
         // the panel.
         Space::new()
