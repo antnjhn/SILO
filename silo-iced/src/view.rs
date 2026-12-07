@@ -28,8 +28,6 @@ use crate::settings::{Row, Section, SettingsMessage};
 use crate::stats::{ChartKind, StatsMessage, StatsRange, StatsView};
 use crate::topnav::LibrarySort;
 
-/// `--bg` / `--surface-0`: the app base.
-const BACKDROP: Color = Color::from_rgb(0.0, 0.0, 0.0);
 /// `--surface-1`: the raised surface the action bar sits on.
 const DOCK_SURFACE: Color = Color::from_rgb(0.039, 0.039, 0.039);
 /// `--surface-3`: hover.
@@ -117,7 +115,7 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
             .width(Length::Fixed(viewport.width))
             .height(Length::Fixed(viewport.height))
             .style(|_: &Theme| container::Style {
-                background: Some(Background::Color(BACKDROP)),
+                background: Some(Background::Gradient(backdrop_gradient())),
                 ..container::Style::default()
             }),
     );
@@ -176,16 +174,52 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
     }
 }
 
+/// `#bg-wallpaper-1` / `#bg-wallpaper-2`: both layers, back to front, each at
+/// the opacity the crossfade has reached. The outgoing image keeps its layer for
+/// the whole fade, so there is never a frame with an empty background.
+/// `body::before`: the navy glow that shows whenever no artwork is on screen —
+/// the state a record without a wallpaper falls back to.
+///
+/// The reference paints it as a radial gradient; Iced 0.14 only draws linear
+/// ones, so its colour ramp (dark, navy, indigo, dark) is laid out vertically and
+/// labelled as an approximation.
+fn backdrop_gradient() -> Gradient {
+    let linear = iced::gradient::Linear::new(Radians(std::f32::consts::PI))
+        .add_stop(0.0, Color::from_rgb(0.020, 0.024, 0.039))
+        .add_stop(0.20, Color::from_rgb(0.020, 0.024, 0.039))
+        .add_stop(0.42, Color::from_rgb(0.043, 0.118, 0.290))
+        .add_stop(0.58, Color::from_rgb(0.071, 0.129, 0.353))
+        .add_stop(0.74, Color::from_rgb(0.102, 0.086, 0.337))
+        .add_stop(0.88, Color::from_rgb(0.039, 0.063, 0.188))
+        .add_stop(1.0, Color::from_rgb(0.020, 0.024, 0.039));
+    Gradient::Linear(linear)
+}
+
 fn backdrop(state: &Silo) -> Element<'_, Message> {
-    match state.wallpaper() {
-        Some(handle) => image(handle.clone())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .content_fit(ContentFit::Cover)
-            .opacity(state.fade())
-            .into(),
-        None => Space::new().width(Length::Fill).height(Length::Fill).into(),
+    let viewport = state.viewport();
+    let mut layers = Stack::new();
+    let mut painted = false;
+    for (handle, alpha) in state.wallpaper_layers() {
+        let Some(handle) = handle else { continue };
+        if alpha <= 0.0 {
+            continue;
+        }
+        painted = true;
+        layers = layers.push(
+            image(handle.clone())
+                .width(Length::Fixed(viewport.width))
+                .height(Length::Fixed(viewport.height))
+                .content_fit(ContentFit::Cover)
+                .opacity(alpha),
+        );
     }
+    if !painted {
+        return Space::new().width(Length::Fill).height(Length::Fill).into();
+    }
+    layers
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .into()
 }
 
 /// Card metrics. Every number is derived from the window: the card never asks

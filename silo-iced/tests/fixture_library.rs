@@ -183,8 +183,19 @@ fn a_decoded_wallpaper_becomes_a_renderable_handle() {
     );
     std::mem::drop(task);
 
-    assert!(silo.wallpaper().is_some(), "the wallpaper is ready to draw");
-    assert_eq!(silo.fade(), 0.0, "a new wallpaper fades in");
+    let layers = silo.wallpaper_layers();
+    assert!(
+        layers.iter().any(|(handle, _)| handle.is_some()),
+        "the wallpaper is ready to draw"
+    );
+    assert_eq!(
+        layers
+            .iter()
+            .map(|(_, alpha)| *alpha)
+            .fold(0.0_f32, f32::max),
+        0.0,
+        "a new wallpaper fades in from nothing"
+    );
 }
 
 #[test]
@@ -199,7 +210,9 @@ fn a_broken_artwork_file_degrades_instead_of_failing() {
     let mut silo = load(fixture.root.clone());
     assert_eq!(silo.status(), &LibraryStatus::Loaded);
     assert!(
-        silo.wallpaper().is_none(),
+        silo.wallpaper_layers()
+            .iter()
+            .all(|(handle, _)| handle.is_none()),
         "the game renders without artwork"
     );
 
@@ -212,7 +225,12 @@ fn a_broken_artwork_file_degrades_instead_of_failing() {
     );
     std::mem::drop(task);
 
-    assert!(silo.wallpaper().is_none());
+    assert!(
+        silo.wallpaper_layers()
+            .iter()
+            .all(|(handle, _)| handle.is_none()),
+        "a failed decode leaves the background as it was"
+    );
     assert_eq!(silo.notice(), "the image is corrupt");
 }
 

@@ -50,6 +50,7 @@ use crate::removal;
 use crate::settings::{self as settings_screen, Row, SettingsMessage, SettingsState};
 use crate::stats::{ChartKind, StatsMessage, StatsState, StatsView};
 use crate::topnav::{LibrarySort, TopNav};
+use crate::wallpaper::Wallpaper;
 use silo_core::saveguard::BackupSnapshot;
 use silo_core::settings::CloseBehaviour;
 
@@ -648,14 +649,15 @@ pub struct Silo {
     notice: String,
     warning: Option<String>,
     artwork: ArtworkCache,
-    wallpaper: Option<Handle>,
     logo: Option<Handle>,
     /// Every rail logo, keyed by the path it was decoded from. The rail shows
     /// each game's own artwork, not just the selection's.
     rail_logos: std::collections::HashMap<std::path::PathBuf, Handle>,
+    /// The two wallpaper layers and the fade between them. Each record's own
+    /// artwork goes here, so a selection change crossfades instead of blanking.
+    wallpaper: Wallpaper,
     wallpaper_path: Option<PathBuf>,
     logo_path: Option<PathBuf>,
-    fade: f32,
     viewport: iced::Size,
     /// The active controller's name, or `None` when only the keyboard is usable.
     controller: Option<String>,
@@ -752,12 +754,11 @@ impl Silo {
             notice: String::new(),
             warning: None,
             artwork: ArtworkCache::with_default_budget(),
-            wallpaper: None,
             logo: None,
             rail_logos: std::collections::HashMap::new(),
             wallpaper_path: None,
             logo_path: None,
-            fade: 1.0,
+            wallpaper: Wallpaper::new(),
             viewport: iced::Size::new(crate::WINDOW_WIDTH, crate::WINDOW_HEIGHT),
             controller: None,
             hold: None,
@@ -843,8 +844,9 @@ impl Silo {
         self.warning.as_deref()
     }
 
-    pub fn wallpaper(&self) -> Option<&Handle> {
-        self.wallpaper.as_ref()
+    /// Both wallpaper layers and their opacity, back to front.
+    pub fn wallpaper_layers(&self) -> [(Option<&Handle>, f32); 2] {
+        self.wallpaper.layers()
     }
 
     /// The rail's logo for a game, once it has been decoded.
@@ -860,10 +862,6 @@ impl Silo {
 
     pub fn logo(&self) -> Option<&Handle> {
         self.logo.as_ref()
-    }
-
-    pub fn fade(&self) -> f32 {
-        self.fade
     }
 
     pub fn artwork_cache(&self) -> &ArtworkCache {
@@ -994,7 +992,7 @@ impl Silo {
 
         // Frames are only wanted while something is actually moving: the
         // wallpaper fade, a hold gesture, or the top navigation's reveal.
-        let animating = self.fade < 1.0
+        let animating = self.wallpaper.is_animating()
             || self.keyboard_hold.is_some()
             || self.topnav.is_open()
             || self.nav_fade > 0.0;
@@ -1264,7 +1262,9 @@ impl Silo {
                     self.nav_fade -= NAV_STEP;
                 }
                 self.topnav.tick(std::time::Instant::now());
-                self.fade = (self.fade + 0.12).min(1.0);
+                // The wallpaper crossfade runs on the same frame clock, over
+                // the reference's 600ms.
+                self.wallpaper.tick(1.0 / 60.0);
                 if let Some(started) = self.keyboard_hold {
                     if self.hold.is_none() {
                         // The gesture was cancelled elsewhere (Back, leaving
@@ -3669,7 +3669,9 @@ impl Silo {
         };
 
         if artwork.wallpaper.is_none() {
-            self.wallpaper = None;
+            // The record has no artwork: fade the background out to the backdrop,
+            // the way the reference clears both layers.
+            self.wallpaper.clear();
         }
         if artwork.logo.is_none() {
             self.logo = None;
@@ -3681,13 +3683,12 @@ impl Silo {
 
         if let Some(path) = artwork.wallpaper.as_deref() {
             if let Some(handle) = self.artwork.lookup(path) {
-                if self.wallpaper.as_ref() != Some(&handle) {
-                    self.fade = 0.0;
-                }
-                self.wallpaper = Some(handle);
+                self.wallpaper.show(handle);
             } else if !self.artwork.is_pending(path) {
                 tasks.push(self.queue_decode(ArtworkRole::Wallpaper, path));
             }
+            // Still decoding: the previous image stays on screen, so moving the
+            // selection never shows an empty background.
         }
 
         if let Some(path) = artwork.logo.as_deref() {
@@ -3816,10 +3817,9 @@ impl Silo {
                 if visible {
                     match role {
                         ArtworkRole::Wallpaper => {
-                            if self.wallpaper.as_ref() != handle.as_ref() {
-                                self.fade = 0.0;
+                            if let Some(handle) = handle.clone() {
+                                self.wallpaper.show(handle);
                             }
-                            self.wallpaper = handle.clone();
                         }
                         ArtworkRole::Logo => self.logo = handle.clone(),
                         ArtworkRole::Rail => {}
@@ -3838,7 +3838,9 @@ impl Silo {
             _ => {
                 if visible {
                     match role {
-                        ArtworkRole::Wallpaper => self.wallpaper = None,
+                        // An image that could not be read leaves the background
+                        // as it is: the reference's preload simply never fires.
+                        ArtworkRole::Wallpaper => {}
                         ArtworkRole::Logo => self.logo = None,
                         ArtworkRole::Rail => {}
                     }
@@ -4601,10 +4603,11 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_artwork_decode_clears_the_slot_instead_of_showing_stale_art() {
+    fn a_failed_artwork_decode_leaves_the_background_as_it_was() {
         let mut silo = library();
         silo.wallpaper_path = Some(PathBuf::from("fixture/wallpapers/one.jpg"));
-        silo.wallpaper = Some(Handle::from_rgba(1, 1, vec![0u8; 4]));
+        silo.wallpaper.show(Handle::from_rgba(1, 1, vec![0u8; 4]));
+        silo.wallpaper.tick(1.0);
 
         let task = silo.receive_artwork(
             ArtworkRole::Wallpaper,
@@ -4614,22 +4617,32 @@ mod tests {
         );
         std::mem::drop(task);
 
-        assert!(silo.wallpaper().is_none());
+        // The reference's preload simply never fires on a broken file: the
+        // picture on screen stays, and the notice explains what happened.
+        assert!(silo.wallpaper.current().is_some());
         assert_eq!(silo.notice(), "broken");
+        assert_eq!(
+            silo.wallpaper.layers()[0]
+                .1
+                .max(silo.wallpaper.layers()[1].1),
+            1.0
+        );
     }
 
     #[test]
-    fn a_game_without_artwork_clears_the_previous_picture() {
+    fn a_game_without_artwork_fades_the_previous_picture_out() {
         let mut silo = library();
-        silo.wallpaper = Some(Handle::from_rgba(1, 1, vec![0u8; 4]));
+        silo.wallpaper.show(Handle::from_rgba(1, 1, vec![0u8; 4]));
+        silo.wallpaper.tick(1.0);
 
         let task = silo.refresh_artwork();
         std::mem::drop(task);
 
-        assert!(
-            silo.wallpaper().is_none(),
-            "no stored artwork must not keep the previous game's wallpaper"
-        );
+        // The picture is still there as the fade starts, so a record with no art
+        // never blanks the background in one frame.
+        assert!(silo.wallpaper.current().is_some());
+        silo.wallpaper.tick(1.0);
+        assert!(silo.wallpaper.current().is_none());
     }
 
     // --- controller input -------------------------------------------------

@@ -25,6 +25,7 @@ pub mod settings;
 pub mod stats;
 pub mod topnav;
 pub mod view;
+pub mod wallpaper;
 
 pub use action::{LibraryMode, UiAction};
 pub use app::{
