@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use silo_core::library_archive::{ExistingGamePolicy, ImportOptions};
+use silo_core::library_write::{load_games, save_games};
 use silo_core::saveguard::{BackupPlan, BackupSnapshot, RestorePlan};
 use silo_core::session::{
     self, CompletedSession, DurationKind, GamingSessionJournal, RecoveryAction,
@@ -113,6 +114,87 @@ pub fn save_edit(
     LibraryStore::new(backend)
         .update(game_id, patch)
         .map_err(String::from)
+}
+
+/// A new library entry, as the Add game page collects it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewGame {
+    pub name: String,
+    pub exe_path: Option<String>,
+    pub save_path: String,
+    pub tags: Vec<String>,
+    pub backup_count: u32,
+    pub launch_target: String,
+}
+
+/// The identity two entries are compared by: the executable, lower-cased and
+/// with one separator, so `C:\\Games\\a.exe` and `c:/games/A.EXE` collide.
+fn normalise_exe(path: &str) -> String {
+    path.trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
+/// Add one game, with the rules the Tauri `add_game` command applies: a
+/// millisecond id, a `Debug`-formatted creation time, five backups by default,
+/// a manual save-path source, and a refusal when the same name or executable is
+/// already in the library. The read, the check and the write share one locked
+/// store so a concurrent add cannot slip between them.
+pub fn add_game(backend: &dyn DataBackend, new: NewGame) -> Result<Game, String> {
+    let save_path = normalize_save_folder(&new.save_path)?;
+    if new.name.trim().is_empty() {
+        return Err("A game needs a name.".to_string());
+    }
+
+    let mut games = load_games(backend).map_err(String::from)?;
+    let name_identity = new.name.trim().to_lowercase();
+    let exe_identity = new.exe_path.as_deref().map(normalise_exe);
+    let duplicate = games.iter().any(|stored| {
+        stored.name.trim().to_lowercase() == name_identity
+            || match (exe_identity.as_deref(), stored.exe_path.as_deref()) {
+                (Some(ours), Some(theirs)) => ours == normalise_exe(theirs),
+                _ => false,
+            }
+    });
+    if duplicate {
+        return Err(format!("{} is already in the library.", new.name.trim()));
+    }
+
+    let now = std::time::SystemTime::now();
+    let millis = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or_default();
+    let game = Game {
+        id: millis.to_string(),
+        name: new.name.trim().to_string(),
+        exe_path: new.exe_path,
+        wallpaper: None,
+        logo_path: None,
+        font_family: None,
+        font_color: None,
+        playtime_minutes: 0,
+        uncertain_playtime_minutes: 0,
+        session_count: 0,
+        last_played: None,
+        status: None,
+        added_at: format!("{now:?}"),
+        save_path_source: save_path.as_ref().map(|_| "manual".to_string()),
+        save_path,
+        backup_count: Some(new.backup_count),
+        is_installed: Some(true),
+        favorite: false,
+        tags: new.tags,
+        sgdb_id: None,
+        launch_target: Some(new.launch_target),
+        launch_child_path: None,
+        exe_dir: None,
+    };
+
+    games.push(game.clone());
+    save_games(backend, &games).map_err(String::from)?;
+    Ok(game)
 }
 
 /// What startup recovery found.
@@ -468,6 +550,35 @@ mod tests {
     use super::*;
     use silo_core::session::{AggregateTargets, Finalization};
     use silo_core::{MemoryBackend, library_document};
+
+    fn new_game(name: &str, exe: Option<&str>) -> NewGame {
+        NewGame {
+            name: name.to_string(),
+            exe_path: exe.map(str::to_string),
+            save_path: String::new(),
+            tags: vec!["RPG".to_string()],
+            backup_count: 5,
+            launch_target: "auto".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_new_game_is_written_once_and_a_duplicate_is_refused() {
+        let backend = MemoryBackend::new();
+        let game = add_game(&backend, new_game("Half-Life", Some("C:\\Games\\hl.exe")))
+            .expect("the first add succeeds");
+        assert_eq!(game.name, "Half-Life");
+        assert_eq!(game.backup_count, Some(5));
+        assert_eq!(game.tags, vec!["RPG".to_string()]);
+        assert_eq!(game.is_installed, Some(true));
+        assert!(!game.id.is_empty(), "a new record has an id");
+
+        // The same name in another case, and the same executable in another
+        // spelling, are both the game that is already there.
+        assert!(add_game(&backend, new_game("half-life", None)).is_err());
+        assert!(add_game(&backend, new_game("Valve Pack", Some("c:/games/HL.exe"))).is_err());
+        assert_eq!(load_games(&backend).unwrap().len(), 1);
+    }
 
     fn seeded() -> MemoryBackend {
         let backend = MemoryBackend::new();

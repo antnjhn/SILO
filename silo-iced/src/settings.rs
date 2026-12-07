@@ -229,8 +229,15 @@ impl SettingsState {
     /// candidate and per registered folder, so a scan result is navigable with
     /// exactly the same keys as a stored setting.
     pub fn current_rows(&self) -> Vec<Row> {
-        let mut rows = base_rows(self.section).to_vec();
-        if self.section == Section::Discovery {
+        self.rows_for(self.section)
+    }
+
+    /// Every row of one section, including the discovery lists for the section
+    /// that owns them. The screen shows all sections in one scroll, so it needs
+    /// each section's rows, not just the focused section's.
+    pub fn rows_for(&self, section: Section) -> Vec<Row> {
+        let mut rows = base_rows(section).to_vec();
+        if section == Section::Discovery {
             rows.extend((0..self.discovery.candidates.len()).map(Row::Candidate));
             rows.extend((0..self.discovery.store.folders.len()).map(Row::Folder));
         }
@@ -608,6 +615,9 @@ pub enum SettingsMessage {
     Focus(usize),
     /// A row was clicked: focus it and activate it in one gesture.
     ActivateRow(usize),
+    /// A row in another section was clicked: switch to that section, focus the
+    /// row, and activate it in one gesture.
+    ActivateIn(Section, usize),
     KeyChanged(String),
     Reveal(bool),
     Save,

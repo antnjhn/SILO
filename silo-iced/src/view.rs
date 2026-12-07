@@ -289,6 +289,18 @@ fn edit_input<'a>(
     value: &'a str,
     to_message: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
+    form_input(id, label, value, Message::EditCommit, to_message)
+}
+
+/// The same row with its own submit action, so the Add game page can reuse the
+/// Edit dialog's fields without reusing its commit.
+fn form_input<'a>(
+    id: &'static str,
+    label: &'static str,
+    value: &'a str,
+    submit: Message,
+    to_message: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
     iced::widget::column![
         text(label).size(10).color(FAINT),
         iced::widget::text_input("", value)
@@ -296,10 +308,36 @@ fn edit_input<'a>(
             .size(12)
             .padding(6)
             .on_input(to_message)
-            .on_submit(Message::EditCommit)
+            .on_submit(submit)
+            .style(page_input_style)
     ]
     .spacing(3)
     .into()
+}
+
+/// The page screens' text field: `--page-field-h` on `#141418` with one
+/// `#2A2B33` hairline, and the accent ring only while it holds focus.
+fn page_input_style(
+    _theme: &Theme,
+    status: iced::widget::text_input::Status,
+) -> iced::widget::text_input::Style {
+    let focused = matches!(
+        status,
+        iced::widget::text_input::Status::Focused { .. }
+            | iced::widget::text_input::Status::Hovered
+    );
+    iced::widget::text_input::Style {
+        background: Background::Color(Color::from_rgb(0.0784, 0.0784, 0.0941)),
+        border: Border {
+            color: if focused { ACCENT } else { PAGE_GHOST_LINE },
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        icon: PAGE_MUTED,
+        placeholder: PAGE_MUTED,
+        value: PAGE_GHOST,
+        selection: Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.35),
+    }
 }
 
 /// The Edit dialog: the fields the Tauri modal edits, with the same stored
@@ -1006,22 +1044,17 @@ fn modal_hints(state: &Silo) -> &'static str {
 }
 
 fn content(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
-    if state.route() == Route::Statistics {
-        return iced::widget::column![header(), stats_screen(state)]
-            .spacing(20)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(PADDING)
-            .into();
-    }
-
-    if state.route() == Route::Settings {
-        return iced::widget::column![header(), settings_screen(state)]
-            .spacing(20)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(PADDING)
-            .into();
+    // The three page screens share one shell, so they are laid out the same way
+    // and only the panel's contents differ.
+    if state.route() != Route::Library {
+        let viewport = state.viewport();
+        let scale = ui_scale(viewport);
+        return match state.route() {
+            Route::Statistics => stats_page(state, viewport, scale),
+            Route::Settings => settings_page(state, viewport, scale),
+            Route::AddGame => add_page(state, viewport, scale),
+            Route::Library => unreachable!("handled above"),
+        };
     }
 
     let body = match state.status() {
@@ -1201,120 +1234,299 @@ fn header() -> Element<'static, Message> {
     .into()
 }
 
-// ── Statistics ────────────────────────────────────────────────────────────────
-// Ported from `src/renderer/js/stats.js` and the `.stats-*` rules in
-// `src/renderer/style.css`: four summary cards, a playtime chart, a sessions
-// chart, the most-played ranking, and the per-game list/detail view with the
-// recent sessions.
+// ── Page screens ──────────────────────────────────────────────────────────────
+// Ported from `#page-host .page-screen` in `src/renderer/style.css`: one flat
+// panel per screen, with a fixed header (title, subtitle and any trailing
+// control), exactly one scrolling body, and a footer bar. The panel sits below
+// the navigation, is centred at no more than 1200px, and every size is the
+// reference's 1080p value multiplied by `--ui-scale`.
 
-const CARD_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.03);
-const CARD_BORDER: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
-const TRACK_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
-const PLOT_HEIGHT: f32 = 140.0;
+/// `--page-surface`.
+const PAGE_SURFACE: Color = Color::from_rgb(0.0392, 0.0392, 0.0431);
+/// `--page-line`.
+const PAGE_LINE: Color = Color::from_rgb(0.1176, 0.1216, 0.1490);
+/// `--page-muted`.
+const PAGE_MUTED: Color = Color::from_rgb(0.5412, 0.5412, 0.6118);
+/// The header's rule, a shade darker than the panel border.
+const PAGE_HEAD_LINE: Color = Color::from_rgb(0.0902, 0.0941, 0.1137);
+/// `.page-btn-ghost` text and border.
+const PAGE_GHOST: Color = Color::from_rgb(0.9098, 0.9098, 0.9333);
+const PAGE_GHOST_LINE: Color = Color::from_rgb(0.1647, 0.1686, 0.2);
+/// `.page-seg` well, its hairline, the selected pill and its unselected text.
+const PAGE_WELL: Color = Color::from_rgb(0.0627, 0.0627, 0.0745);
+const PAGE_SEG_LINE: Color = Color::from_rgb(0.1373, 0.1412, 0.1725);
+const PAGE_SEG_ACTIVE: Color = Color::from_rgb(0.1490, 0.1490, 0.1725);
+const PAGE_SEG_TEXT: Color = Color::from_rgb(0.6118, 0.6118, 0.6431);
+/// `.page-title` / `.page-close` colours.
+const PAGE_TITLE_INK: Color = Color::from_rgb(0.9569, 0.9569, 0.9647);
+const PAGE_CLOSE_INK: Color = Color::from_rgb(0.7882, 0.7882, 0.8118);
 
-fn stats_screen(state: &Silo) -> Element<'_, Message> {
-    let stats = state.stats();
+const PAGE_MAX_WIDTH: f32 = 1200.0;
 
-    let tabs = row![
-        stats_tab(
-            StatsView::Overall.label(),
-            stats.view == StatsView::Overall,
-            Message::Stats(StatsMessage::View(StatsView::Overall)),
-        ),
-        stats_tab(
-            StatsView::Games.label(),
-            stats.view == StatsView::Games,
-            Message::Stats(StatsMessage::View(StatsView::Games)),
-        ),
-    ]
-    .spacing(0);
-
-    let body: Element<'_, Message> = match stats.view {
-        StatsView::Overall => stats_overall(state),
-        StatsView::Games => stats_games(state),
-    };
-
-    let status: Element<'_, Message> = if stats.loading {
-        text("Reading session history…")
-            .size(11)
-            .color(MUTED)
-            .into()
-    } else if let Some(error) = &stats.error {
-        text(error.clone()).size(11).color(ACCENT).into()
-    } else {
-        text(format!(
-            "{} session(s) tracked · history is stored locally.",
-            stats.sessions.len()
-        ))
-        .size(11)
-        .color(FAINT)
-        .into()
-    };
-
-    let back = button(text("← Back").size(12).color(MUTED))
-        .padding([7, 14])
-        .on_press(Message::Action(crate::action::UiAction::Back))
-        .style(|_theme: &Theme, status| dock_style(false, status, MUTED));
-
-    let card = container(
-        iced::widget::column![
-            text("Statistics").size(20).color(TEXT),
-            text("Session history & playtime, tracked locally. History begins from this version onward.")
-                .size(13)
-                .color(MUTED),
-            tabs,
-            iced::widget::scrollable(body)
-                .width(Length::Fill)
-                .height(Length::Fill),
-            row![back, Space::new().width(Length::Fill), status]
-                .spacing(12)
-                .align_y(Alignment::Center),
-        ]
-        .spacing(16)
-        .width(Length::Fill)
-        .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .padding(32)
-    .style(|_: &Theme| container::Style {
-        background: Some(Background::Color(Color::from_rgb(0.055, 0.055, 0.065))),
-        border: Border {
-            color: HAIRLINE,
-            width: 1.0,
-            radius: 14.0.into(),
-        },
-        ..container::Style::default()
-    });
-
-    card.into()
+/// `uiScale()` in `src/renderer/js/pagescroll.js`: one number scales every page
+/// screen, clamped so a short or very tall window still reads.
+fn ui_scale(viewport: iced::Size) -> f32 {
+    (viewport.height / 1080.0)
+        .min(viewport.width / 1920.0)
+        .clamp(0.86, 1.2)
 }
 
-fn stats_tab(label: &'static str, active: bool, message: Message) -> Element<'static, Message> {
-    let color = if active {
-        ACCENT
-    } else {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.60)
+/// Everything one page screen needs: the title block, the optional trailing
+/// control, the single scroll region, and the footer's two ends.
+struct PageFrame<'a> {
+    scale: f32,
+    width: f32,
+    title: &'a str,
+    sub: &'a str,
+    trailing: Option<Element<'a, Message>>,
+    close: Option<Message>,
+    body: Element<'a, Message>,
+    footer_left: Element<'a, Message>,
+    footer_right: Element<'a, Message>,
+}
+
+impl<'a> PageFrame<'a> {
+    fn into_element(self) -> Element<'a, Message> {
+        let scale = self.scale;
+        let pad = 40.0 * scale;
+
+        let mut head_line: Vec<Element<'a, Message>> = vec![
+            iced::widget::column![
+                text(self.title)
+                    .size(30.0 * scale)
+                    .font(crate::ui_font(iced::font::Weight::Bold))
+                    .color(PAGE_TITLE_INK),
+                text(self.sub).size(14.0 * scale).color(PAGE_MUTED),
+            ]
+            .spacing(4.0 * scale)
+            .width(Length::Fill)
+            .into(),
+        ];
+        if let Some(element) = self.trailing {
+            head_line.push(element);
+        }
+        if let Some(message) = self.close {
+            head_line.push(page_close(message, scale));
+        }
+
+        let head = container(
+            row(head_line)
+                .spacing(20.0 * scale)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 22.0 * scale,
+            right: pad,
+            bottom: 14.0 * scale,
+            left: pad,
+        });
+
+        let body = container(page_scroll(self.body))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top: 18.0 * scale,
+                right: pad,
+                bottom: 22.0 * scale,
+                left: pad,
+            });
+
+        let radius = 17.0 * scale;
+        let foot = container(
+            row![
+                self.footer_left,
+                Space::new().width(Length::Fill),
+                self.footer_right
+            ]
+            .spacing(16.0 * scale)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 18.0 * scale,
+            right: pad,
+            bottom: 18.0 * scale,
+            left: pad,
+        })
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(Color::BLACK)),
+            border: Border {
+                color: PAGE_LINE,
+                width: 1.0,
+                radius: iced::border::Radius {
+                    top_left: 0.0,
+                    top_right: 0.0,
+                    bottom_right: radius,
+                    bottom_left: radius,
+                },
+            },
+            ..container::Style::default()
+        });
+
+        container(
+            iced::widget::column![head, page_rule(PAGE_HEAD_LINE), body, foot]
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .width(Length::Fixed(self.width))
+        .height(Length::Fill)
+        .clip(true)
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(PAGE_SURFACE)),
+            border: Border {
+                color: PAGE_LINE,
+                width: 1.0,
+                radius: (18.0 * scale).into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+    }
+}
+
+/// The page body's scroll region. The reference hides the native bar and draws
+/// its own 4px thumb (`js/pagescroll.js`); Iced's bar cannot be hidden, so the
+/// rail is transparent and only the 4px scroller is drawn.
+fn page_scroll<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+    let rail = iced::widget::scrollable::Rail {
+        background: None,
+        border: Border::default(),
+        scroller: iced::widget::scrollable::Scroller {
+            background: Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 2.0.into(),
+            },
+        },
     };
-    button(text(label).size(13).color(color))
-        .height(Length::Fixed(34.0))
-        .padding([0, 16])
-        .on_press(message)
+
+    iced::widget::scrollable(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(
+            move |_theme: &Theme, _status| iced::widget::scrollable::Style {
+                container: container::Style::default(),
+                vertical_rail: rail,
+                horizontal_rail: rail,
+                gap: None,
+                auto_scroll: iced::widget::scrollable::AutoScroll {
+                    background: Background::Color(Color::TRANSPARENT),
+                    border: Border::default(),
+                    shadow: Shadow::default(),
+                    icon: Color::TRANSPARENT,
+                },
+            },
+        )
+        .into()
+}
+
+/// A one-pixel horizontal rule, for the seams the reference draws with a
+/// `border-bottom` on one element only.
+fn page_rule(color: Color) -> Element<'static, Message> {
+    container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
+        .width(Length::Fill)
+        .height(Length::Fixed(1.0))
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(color)),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// The page area around a panel: the navigation on top, then the panel in the
+/// rest of the window, centred, with the gutter the reference uses
+/// (`clamp(16px, 2vw, 32px)` at the sides and 32px at the bottom).
+fn page_area<'a>(
+    panel: Element<'a, Message>,
+    viewport: iced::Size,
+    scale: f32,
+) -> Element<'a, Message> {
+    let side = (viewport.width * 0.02).clamp(16.0, 32.0);
+
+    iced::widget::column![
+        container(header()).width(Length::Fill).padding(Padding {
+            top: PADDING,
+            ..Padding::ZERO
+        }),
+        // The reference leaves 28px between the navigation's bottom edge and
+        // the panel.
+        Space::new()
+            .width(Length::Fill)
+            .height(Length::Fixed(28.0 * scale)),
+        panel,
+    ]
+    .padding(Padding {
+        right: side,
+        bottom: 32.0,
+        left: side,
+        ..Padding::ZERO
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_x(Alignment::Center)
+    .into()
+}
+
+/// `.page-btn`: 44px tall, 18px of side padding, a 10px radius and 13px semibold.
+/// `primary` is the accent fill; otherwise the ghost outline.
+fn page_button(
+    scale: f32,
+    label: &str,
+    primary: bool,
+    message: Message,
+) -> Element<'static, Message> {
+    page_button_opt(scale, label, primary, Some(message))
+}
+
+/// The width a page panel gets: the window less its gutter, capped at 1200px.
+fn page_width(viewport: iced::Size) -> f32 {
+    let side = (viewport.width * 0.02).clamp(16.0, 32.0);
+    (viewport.width - side * 2.0).min(PAGE_MAX_WIDTH)
+}
+
+/// A page button that can also be drawn inert, for an action that is not
+/// currently available.
+fn page_button_opt(
+    scale: f32,
+    label: &str,
+    primary: bool,
+    message: Option<Message>,
+) -> Element<'static, Message> {
+    let label = label.to_string();
+    let button = button(
+        text(label)
+            .size(13.0 * scale)
+            .font(crate::ui_font(iced::font::Weight::Semibold))
+            .color(if primary { ACCENT_INK } else { PAGE_GHOST }),
+    )
+    .height(Length::Fixed(44.0 * scale))
+    .padding(Padding {
+        right: 18.0 * scale,
+        left: 18.0 * scale,
+        ..Padding::ZERO
+    });
+    let button = match message {
+        Some(message) => button.on_press(message),
+        None => button,
+    };
+    button
         .style(move |_theme: &Theme, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
-                background: Some(Background::Color(if active {
-                    Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.12)
+                background: Some(Background::Color(if primary {
+                    ACCENT
                 } else if hovered {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+                    Color::from_rgb(0.0627, 0.0627, 0.0784)
                 } else {
                     Color::TRANSPARENT
                 })),
-                text_color: color,
+                text_color: if primary { ACCENT_INK } else { PAGE_GHOST },
                 border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 6.0.into(),
+                    color: if primary { ACCENT } else { PAGE_GHOST_LINE },
+                    width: 1.0,
+                    radius: (10.0 * scale).into(),
                 },
                 shadow: Shadow::default(),
                 snap: false,
@@ -1323,34 +1535,422 @@ fn stats_tab(label: &'static str, active: bool, message: Message) -> Element<'st
         .into()
 }
 
-fn stat_card(value: String, label: &'static str) -> Element<'static, Message> {
-    container(
-        iced::widget::column![
-            text(value)
-                .size(28)
-                .font(crate::ui_font(iced::font::Weight::Semibold))
-                .color(Color::WHITE),
-            text(label).size(10).font(crate::mono_font()).color(FAINT),
-        ]
-        .spacing(8),
+/// `.page-seg`: one segmented control. Each item is a label, whether it is the
+/// selected one, and the message it sends.
+fn seg_control(scale: f32, items: Vec<(&str, bool, Message)>) -> Element<'static, Message> {
+    let buttons = items
+        .into_iter()
+        .map(|(label, active, message)| {
+            let label = label.to_string();
+            button(
+                text(label)
+                    .size(13.0 * scale)
+                    .font(crate::ui_font(iced::font::Weight::Semibold))
+                    .color(if active {
+                        Color::from_rgb(0.9686, 0.9686, 0.9725)
+                    } else {
+                        PAGE_SEG_TEXT
+                    }),
+            )
+            .height(Length::Fill)
+            .padding(Padding {
+                right: 14.0 * scale,
+                left: 14.0 * scale,
+                ..Padding::ZERO
+            })
+            .on_press(message)
+            .style(move |_theme: &Theme, status| {
+                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(if active {
+                        PAGE_SEG_ACTIVE
+                    } else if hovered {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.04)
+                    } else {
+                        Color::TRANSPARENT
+                    })),
+                    text_color: if active {
+                        Color::from_rgb(0.9686, 0.9686, 0.9725)
+                    } else {
+                        PAGE_SEG_TEXT
+                    },
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: (7.0 * scale).into(),
+                    },
+                    shadow: Shadow::default(),
+                    snap: false,
+                }
+            })
+            .into()
+        })
+        .collect::<Vec<Element<'static, Message>>>();
+
+    container(row(buttons).spacing(2.0).height(Length::Fill))
+        .height(Length::Fixed(36.0 * scale))
+        .padding(3.0)
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(PAGE_WELL)),
+            border: Border {
+                color: PAGE_SEG_LINE,
+                width: 1.0,
+                radius: (9.0 * scale).into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// `.page-close`: a 32px circle in the header's right corner.
+fn page_close(message: Message, scale: f32) -> Element<'static, Message> {
+    button(text("✕").size(13.0 * scale).color(PAGE_CLOSE_INK))
+        .width(Length::Fixed(32.0 * scale))
+        .height(Length::Fixed(32.0 * scale))
+        .padding(0)
+        .on_press(message)
+        .style(move |_theme: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if hovered {
+                    Color::from_rgb(0.1176, 0.1176, 0.1333)
+                } else {
+                    Color::from_rgb(0.0784, 0.0784, 0.0902)
+                })),
+                text_color: PAGE_CLOSE_INK,
+                border: Border {
+                    color: PAGE_GHOST_LINE,
+                    width: 1.0,
+                    radius: (16.0 * scale).into(),
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            }
+        })
+        .into()
+}
+
+/// `.page-pad-hint`: a keyboard chip and its verb, shown only while a controller
+/// is connected.
+fn pad_hint(scale: f32, key: &'static str, verb: &'static str) -> Element<'static, Message> {
+    let chip = container(
+        text(key)
+            .size(9.0 * scale)
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72)),
     )
-    .width(Length::FillPortion(1))
-    .height(Length::Fixed(92.0))
-    .padding(20)
+    .height(Length::Fixed(16.0 * scale))
+    .padding(Padding {
+        right: 4.0 * scale,
+        left: 4.0 * scale,
+        ..Padding::ZERO
+    })
+    .align_x(Alignment::Center)
     .align_y(Alignment::Center)
-    .style(|_: &Theme| container::Style {
-        background: Some(Background::Color(CARD_BG)),
+    .style(move |_: &Theme| container::Style {
+        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.09))),
         border: Border {
-            color: CARD_BORDER,
-            width: 1.0,
-            radius: 8.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: (4.0 * scale).into(),
         },
         ..container::Style::default()
-    })
+    });
+
+    row![
+        chip,
+        text(verb)
+            .size(12.0 * scale)
+            .font(crate::ui_font(iced::font::Weight::Medium))
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.46))
+    ]
+    .spacing(6.0 * scale)
+    .align_y(Alignment::Center)
     .into()
 }
 
-fn stats_overall(state: &Silo) -> Element<'_, Message> {
+/// `.page-title` as a group heading inside a page body (`--page-section`).
+fn page_section_title(label: &'static str, scale: f32) -> Element<'static, Message> {
+    text(label)
+        .size(17.0 * scale)
+        .font(crate::ui_font(iced::font::Weight::Semibold))
+        .color(Color::from_rgb(0.9294, 0.9294, 0.9412))
+        .into()
+}
+
+/// A one-line status in the page's footer or body.
+fn page_status<'a>(line: String, color: Color, scale: f32) -> Element<'a, Message> {
+    text(line).size(12.0 * scale).color(color).into()
+}
+
+// ── Statistics ────────────────────────────────────────────────────────────────
+// Ported from `src/renderer/js/stats.js` and the `.stats-*` rules in
+// `src/renderer/style.css`: four summary cards, a playtime chart, a sessions
+// chart, the most-played ranking, and the per-game list/detail view with the
+// recent sessions.
+
+const CARD_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.03);
+const TRACK_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
+const PLOT_HEIGHT: f32 = 140.0;
+
+// ── Add game ──────────────────────────────────────────────────────────────────
+// The reference's `page-import` screen and `.add-game-panel`: the same shell as
+// Statistics and Settings. Its artwork pickers and file browsers are not part of
+// this build, so the page carries the fields the library stores: name,
+// executable, save folder, tags, the backup count and the launch target.
+
+fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Message> {
+    let Some(draft) = state.add_draft() else {
+        return page_area(no_panel_body(scale), viewport, scale);
+    };
+
+    let targets = LaunchTargetChoice::ALL
+        .iter()
+        .map(|choice| {
+            let selected = draft.launch_target == *choice;
+            button(text(choice.label()).size(12.0 * scale).color(if selected {
+                ACCENT_INK
+            } else {
+                TEXT
+            }))
+            .height(Length::Fixed(30.0 * scale))
+            .padding(Padding {
+                right: 14.0 * scale,
+                left: 14.0 * scale,
+                ..Padding::ZERO
+            })
+            .on_press(Message::AddLaunchTarget(*choice))
+            .style(move |_theme: &Theme, status| dock_style(selected, status, TEXT))
+            .into()
+        })
+        .collect::<Vec<Element<'_, Message>>>();
+
+    let body = iced::widget::column![
+        form_input(
+            "add-name",
+            "GAME NAME",
+            &draft.name,
+            Message::AddCommit,
+            |value| Message::EditField(EditField::Name, value)
+        ),
+        form_input(
+            "add-exe",
+            "EXECUTABLE",
+            &draft.exe_path,
+            Message::AddCommit,
+            |value| Message::EditField(EditField::Executable, value)
+        ),
+        form_input(
+            "add-save",
+            "SAVE FOLDER (OPTIONAL)",
+            &draft.save_path,
+            Message::AddCommit,
+            |value| Message::EditField(EditField::SaveFolder, value)
+        ),
+        form_input(
+            "add-tags",
+            "TAGS (COMMA SEPARATED)",
+            &draft.tags,
+            Message::AddCommit,
+            |value| Message::EditField(EditField::Tags, value)
+        ),
+        form_input(
+            "add-backups",
+            "KEEP LAST N BACKUPS (1-50)",
+            &draft.backup_count,
+            Message::AddCommit,
+            |value| Message::EditField(EditField::Backups, value)
+        ),
+        iced::widget::column![
+            text("LAUNCH TARGET").size(10.0 * scale).color(FAINT),
+            row(targets).spacing(8.0),
+        ]
+        .spacing(3),
+        text(if draft.saving {
+            "Adding…"
+        } else {
+            "Type a name, then press Enter or Save. Esc cancels."
+        })
+        .size(11.0 * scale)
+        .color(FAINT),
+    ]
+    .spacing(14.0 * scale)
+    .width(Length::Fill);
+
+    let panel = PageFrame {
+        scale,
+        width: page_width(viewport),
+        title: "Add game",
+        sub: "Add it by hand, or let SILO find it.",
+        trailing: None,
+        close: Some(Message::AddCancel),
+        body: body.into(),
+        footer_left: Space::new()
+            .width(Length::Shrink)
+            .height(Length::Shrink)
+            .into(),
+        footer_right: row![
+            page_button(scale, "Cancel", false, Message::AddCancel),
+            page_button_opt(
+                scale,
+                "Save",
+                true,
+                (!draft.saving).then_some(Message::AddCommit)
+            ),
+        ]
+        .spacing(10.0 * scale)
+        .align_y(Alignment::Center)
+        .into(),
+    };
+
+    page_area(panel.into_element(), viewport, scale)
+}
+
+/// The Add game panel when its draft is missing, so the shell still draws.
+fn no_panel_body(scale: f32) -> Element<'static, Message> {
+    let panel = PageFrame {
+        scale,
+        width: 640.0,
+        title: "Add game",
+        sub: "Add it by hand, or let SILO find it.",
+        trailing: None,
+        close: Some(Message::AddCancel),
+        body: text("No game is being added.")
+            .size(12.0 * scale)
+            .color(MUTED)
+            .into(),
+        footer_left: Space::new()
+            .width(Length::Shrink)
+            .height(Length::Shrink)
+            .into(),
+        footer_right: page_button(scale, "Cancel", false, Message::AddCancel),
+    };
+    panel.into_element()
+}
+
+fn stats_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Message> {
+    let stats = state.stats();
+
+    // `#stats-view-toggle`: the two views are one segmented control in the
+    // header, not a tab strip inside the body.
+    let segmented = seg_control(
+        scale,
+        vec![
+            (
+                StatsView::Overall.label(),
+                stats.view == StatsView::Overall,
+                Message::Stats(StatsMessage::View(StatsView::Overall)),
+            ),
+            (
+                StatsView::Games.label(),
+                stats.view == StatsView::Games,
+                Message::Stats(StatsMessage::View(StatsView::Games)),
+            ),
+        ],
+    );
+
+    let mut body_rows: Vec<Element<'_, Message>> = Vec::new();
+    if stats.loading {
+        body_rows.push(page_status(
+            "Reading session history…".to_string(),
+            MUTED,
+            scale,
+        ));
+    }
+    if let Some(error) = &stats.error {
+        body_rows.push(page_status(error.clone(), ACCENT, scale));
+    }
+    body_rows.push(match stats.view {
+        StatsView::Overall => stats_overall(state, scale),
+        StatsView::Games => stats_games(state, scale),
+    });
+
+    // `.page-pad-hint` exists only while a controller is connected.
+    let hint: Element<'_, Message> = if state.controller().is_some() {
+        pad_hint(scale, "R-stick", "Scroll")
+    } else {
+        Space::new()
+            .width(Length::Shrink)
+            .height(Length::Shrink)
+            .into()
+    };
+
+    let panel = PageFrame {
+        scale,
+        width: page_width(viewport),
+        title: "Statistics",
+        sub: "Session history and playtime, tracked locally. History begins from this \
+              version onward.",
+        trailing: Some(segmented),
+        close: None,
+        body: iced::widget::column(body_rows)
+            .spacing(14.0 * scale)
+            .width(Length::Fill)
+            .into(),
+        footer_left: hint,
+        footer_right: page_button(
+            scale,
+            "‹  Back",
+            false,
+            Message::Action(crate::action::UiAction::Back),
+        ),
+    };
+
+    page_area(panel.into_element(), viewport, scale)
+}
+
+/// `.stats-cards`: equal columns, no boxes and no fills, separated by one
+/// `--page-line` rule. `--page-stat` 30px at weight 700 over a sentence-case
+/// `--page-stat-label`.
+fn stat_cards(cards: Vec<(&'static str, String)>, scale: f32) -> Element<'static, Message> {
+    let mut items: Vec<Element<'static, Message>> = Vec::new();
+    for (index, (label, value)) in cards.into_iter().enumerate() {
+        if index > 0 {
+            items.push(page_rule_vertical(PAGE_LINE));
+        }
+        items.push(
+            container(
+                iced::widget::column![
+                    text(value)
+                        .size(30.0 * scale)
+                        .font(crate::ui_font(iced::font::Weight::Bold))
+                        .color(PAGE_TITLE_INK),
+                    text(label)
+                        .size(13.0 * scale)
+                        .font(crate::ui_font(iced::font::Weight::Medium))
+                        .color(PAGE_MUTED),
+                ]
+                .spacing(4.0 * scale),
+            )
+            .width(Length::FillPortion(1))
+            .padding(Padding {
+                right: 22.0 * scale,
+                left: if index == 0 { 0.0 } else { 22.0 * scale },
+                ..Padding::ZERO
+            })
+            .into(),
+        );
+    }
+
+    row(items)
+        .width(Length::Fill)
+        .align_y(Alignment::Start)
+        .into()
+}
+
+/// A one-pixel vertical rule, for the columns the reference separates with a
+/// `border-left`.
+fn page_rule_vertical(color: Color) -> Element<'static, Message> {
+    container(Space::new().width(Length::Fixed(1.0)).height(Length::Fill))
+        .width(Length::Fixed(1.0))
+        .height(Length::Fill)
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(color)),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn stats_overall(state: &Silo, scale: f32) -> Element<'_, Message> {
     let games = state.games();
     let stats = state.stats();
 
@@ -1358,14 +1958,15 @@ fn stats_overall(state: &Silo) -> Element<'_, Message> {
     let total_sessions = games.iter().map(|game| game.session_count).sum::<u32>();
     let played = games.iter().filter(|game| game.session_count > 0).count();
 
-    let cards = row![
-        stat_card(crate::stats::compact_time(total_minutes), "TOTAL PLAYTIME"),
-        stat_card(total_sessions.to_string(), "TOTAL SESSIONS"),
-        stat_card(played.to_string(), "GAMES PLAYED"),
-        stat_card(stats.active_days().to_string(), "DAYS ACTIVE"),
-    ]
-    .spacing(12)
-    .width(Length::Fill);
+    let cards = stat_cards(
+        vec![
+            ("Total playtime", crate::stats::compact_time(total_minutes)),
+            ("Total sessions", total_sessions.to_string()),
+            ("Games played", played.to_string()),
+            ("Days active", stats.active_days().to_string()),
+        ],
+        scale,
+    );
 
     iced::widget::column![
         cards,
@@ -1652,7 +2253,7 @@ fn stats_ranked(state: &Silo) -> Element<'_, Message> {
         .into()
 }
 
-fn stats_games(state: &Silo) -> Element<'_, Message> {
+fn stats_games(state: &Silo, scale: f32) -> Element<'_, Message> {
     let stats = state.stats();
     let ordered = stats.ordered_games(state.games());
     if ordered.is_empty() {
@@ -1732,7 +2333,7 @@ fn stats_games(state: &Silo) -> Element<'_, Message> {
     .height(Length::Fill);
 
     let detail_col: Element<'_, Message> = match detail {
-        Some(game) => stats_game_detail(state, game),
+        Some(game) => stats_game_detail(state, game, scale),
         None => Space::new().width(Length::Fill).height(Length::Fill).into(),
     };
 
@@ -1748,22 +2349,23 @@ fn stats_games(state: &Silo) -> Element<'_, Message> {
     .into()
 }
 
-fn stats_game_detail<'a>(state: &'a Silo, game: &'a Game) -> Element<'a, Message> {
+fn stats_game_detail<'a>(state: &'a Silo, game: &'a Game, scale: f32) -> Element<'a, Message> {
     let stats = state.stats();
 
-    let cards = row![
-        stat_card(
-            crate::stats::tracked_time(game.playtime_minutes, game.uncertain_playtime_minutes),
-            "PLAYTIME"
-        ),
-        stat_card(game.session_count.to_string(), "SESSIONS"),
-        stat_card(
-            crate::stats::relative_date(game.last_played.as_deref()),
-            "LAST PLAYED"
-        ),
-    ]
-    .spacing(12)
-    .width(Length::Fill);
+    let cards = stat_cards(
+        vec![
+            (
+                "Playtime",
+                crate::stats::tracked_time(game.playtime_minutes, game.uncertain_playtime_minutes),
+            ),
+            ("Sessions", game.session_count.to_string()),
+            (
+                "Last played",
+                crate::stats::relative_date(game.last_played.as_deref()),
+            ),
+        ],
+        scale,
+    );
 
     let mut recent: Vec<&silo_core::HistoryRow> = stats
         .sessions
@@ -1827,40 +2429,38 @@ fn stats_game_detail<'a>(state: &'a Silo, game: &'a Game) -> Element<'a, Message
     .into()
 }
 
-/// The whole Settings screen: section sidebar, the section's rows, and the save
-/// line. Every value comes from the draft; nothing here reads or writes a file.
-fn settings_screen(state: &Silo) -> Element<'_, Message> {
+/// The whole Settings screen: one scrolling column of groups, each a section
+/// heading over its rows, with the save line in the footer. Every value comes
+/// from the draft; nothing here reads or writes a file.
+fn settings_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Message> {
     let settings = state.settings();
 
-    let sections = Section::ALL
-        .iter()
-        .enumerate()
-        .map(|(index, section)| {
-            let selected = settings.section == *section;
-            button(
-                text(section.label())
-                    .size(12)
-                    .color(if selected { ACCENT_INK } else { MUTED }),
-            )
+    let mut groups: Vec<Element<'_, Message>> = Vec::new();
+    for section in Section::ALL {
+        let rows = settings.rows_for(section);
+        if rows.is_empty() {
+            continue;
+        }
+        let items = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let focused = settings.section == section && settings.row == index;
+                settings_row(settings, section, index, *row, focused, scale)
+            })
+            .collect::<Vec<Element<'_, Message>>>();
+        groups.push(
+            iced::widget::column![
+                page_section_title(section.label(), scale),
+                iced::widget::column(items)
+                    .spacing(10.0 * scale)
+                    .width(Length::Fill),
+            ]
+            .spacing(10.0 * scale)
             .width(Length::Fill)
-            .height(Length::Fixed(34.0))
-            .padding([0, 12])
-            .on_press(Message::Settings(SettingsMessage::Choose(index)))
-            .style(move |_theme: &Theme, status| dock_style(selected, status, MUTED))
-            .into()
-        })
-        .collect::<Vec<Element<'_, Message>>>();
-
-    let sidebar = container(iced::widget::column(sections).spacing(6))
-        .width(Length::Fixed(180.0))
-        .height(Length::Fill);
-
-    let focusable = settings.current_rows();
-    let rows = focusable
-        .iter()
-        .enumerate()
-        .map(|(index, row)| settings_row(settings, index, *row))
-        .collect::<Vec<Element<'_, Message>>>();
+            .into(),
+        );
+    }
 
     let status: Element<'_, Message> = if settings.section == Section::Discovery {
         if let Some(error) = &settings.discovery.error {
@@ -1900,81 +2500,66 @@ fn settings_screen(state: &Silo) -> Element<'_, Message> {
         text("Everything is saved.").size(11).color(FAINT).into()
     };
 
+    // The reference saves as you go, so it has no save row; this build keeps
+    // one explicit save, and it lives in the footer where the reference puts its
+    // page actions.
     let can_save = !settings.loading && !settings.saving && settings.dirty();
-    let save = button(
-        text(if settings.saving {
+    let save = page_button_opt(
+        scale,
+        if settings.saving {
             "Saving…"
         } else {
             "Save changes"
-        })
-        .size(12),
-    )
-    .padding([7, 16])
-    .style(move |_theme: &Theme, status| {
-        let focused = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        dock_style(can_save && focused, status, TEXT)
-    });
-    let save = if can_save {
-        save.on_press(Message::Settings(SettingsMessage::Save))
-    } else {
-        save
+        },
+        true,
+        can_save.then_some(Message::Settings(SettingsMessage::Save)),
+    );
+    let discard = page_button_opt(
+        scale,
+        "Discard",
+        false,
+        Some(Message::Settings(SettingsMessage::Close)),
+    );
+
+    let panel = PageFrame {
+        scale,
+        width: page_width(viewport),
+        title: "Settings",
+        sub: "Everything here stays on this machine.",
+        trailing: None,
+        close: None,
+        body: iced::widget::column(groups)
+            .spacing(26.0 * scale)
+            .width(Length::Fill)
+            .into(),
+        footer_left: status,
+        footer_right: row![discard, save]
+            .spacing(10.0 * scale)
+            .align_y(Alignment::Center)
+            .into(),
     };
-    let discard = button(text("Discard").size(12).color(MUTED))
-        .padding([7, 14])
-        .on_press(Message::Settings(SettingsMessage::Close))
-        .style(|_theme: &Theme, status| dock_style(false, status, MUTED));
 
-    let pane = iced::widget::column![
-        text(settings.section.label()).size(20).color(TEXT),
-        text(settings.section.summary()).size(11).color(MUTED),
-        hairline(),
-        iced::widget::scrollable(iced::widget::column(rows).spacing(10))
-            .height(Length::Fill)
-            .width(Length::Fill),
-        row![save, discard, Space::new().width(Length::Fill), status]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        text("↑ ↓  Row      ← →  Section      Enter  Change      Ctrl+S  Save      Esc  Back")
-            .size(10)
-            .color(FAINT),
-    ]
-    .spacing(12)
-    .width(Length::Fill)
-    .height(Length::Fill);
-
-    row![sidebar, hairline_vertical(), pane]
-        .spacing(24)
-        .height(Length::Fill)
-        .into()
-}
-
-fn hairline_vertical() -> Element<'static, Message> {
-    container(Space::new().width(Length::Fixed(1.0)).height(Length::Fill))
-        .width(Length::Fixed(1.0))
-        .height(Length::Fill)
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(HAIRLINE)),
-            ..container::Style::default()
-        })
-        .into()
+    page_area(panel.into_element(), viewport, scale)
 }
 
 fn settings_row<'a>(
     settings: &'a crate::settings::SettingsState,
+    section: Section,
     index: usize,
     row: Row,
+    focused: bool,
+    scale: f32,
 ) -> Element<'a, Message> {
-    let focused = settings.row == index;
     let value = settings_value(settings, row);
     let label = row_label(settings, row);
     let detail = row_detail(settings, row);
 
     let header = button(
         row![
-            text(label).size(13).color(TEXT),
+            text(label).size(14.0 * scale).color(TEXT),
             Space::new().width(Length::Fill),
             text(value)
-                .size(11)
+                .size(12.0 * scale)
                 .color(if focused { TEXT } else { MUTED }),
         ]
         .spacing(12)
@@ -1982,11 +2567,15 @@ fn settings_row<'a>(
     )
     .width(Length::Fill)
     .padding([8, 12])
-    .on_press(Message::Settings(SettingsMessage::ActivateRow(index)))
+    .on_press(Message::Settings(SettingsMessage::ActivateIn(
+        section, index,
+    )))
     .style(move |_theme: &Theme, status| settings_row_style(focused, status));
 
-    let mut items: Vec<Element<'a, Message>> =
-        vec![header.into(), text(detail).size(10).color(FAINT).into()];
+    let mut items: Vec<Element<'a, Message>> = vec![
+        header.into(),
+        text(detail).size(11.0 * scale).color(FAINT).into(),
+    ];
 
     if row == Row::ApiKey {
         items.push(
@@ -1997,6 +2586,7 @@ fn settings_row<'a>(
                 .padding(6)
                 .on_input(|value| Message::Settings(SettingsMessage::KeyChanged(value)))
                 .on_submit(Message::Settings(SettingsMessage::Save))
+                .style(page_input_style)
                 .into(),
         );
     }
@@ -2009,16 +2599,19 @@ fn settings_row<'a>(
                 .padding(6)
                 .on_input(|value| Message::Settings(SettingsMessage::DiscoveryFolderChanged(value)))
                 .on_submit(Message::Settings(SettingsMessage::DiscoveryAddFolder))
+                .style(page_input_style)
                 .into(),
         );
     }
 
+    // `.set-item` is a separator line, not a box: the row is marked only while
+    // it holds focus, which is the page screen's focus ring.
     container(iced::widget::column(items).spacing(6))
         .width(Length::Fill)
         .padding(6)
         .style(move |_theme: &Theme| container::Style {
             border: Border {
-                color: if focused { ACCENT } else { HAIRLINE },
+                color: if focused { ACCENT } else { Color::TRANSPARENT },
                 width: 1.0,
                 radius: 9.0.into(),
             },
@@ -2150,17 +2743,6 @@ fn yes_no(value: bool) -> String {
     } else {
         "Off".to_string()
     }
-}
-
-fn hairline() -> Element<'static, Message> {
-    container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
-        .width(Length::Fill)
-        .height(Length::Fixed(1.0))
-        .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(HAIRLINE)),
-            ..container::Style::default()
-        })
-        .into()
 }
 
 fn notice_block<'a>(state: &'a Silo, title: &str, detail: &str) -> Element<'a, Message> {
@@ -2675,6 +3257,23 @@ mod tests {
         );
         let column = (metrics.details_width - STAT_GAP * 3.0) / 4.0;
         assert!(column > 100.0, "each statistic gets {column}px");
+    }
+
+    #[test]
+    fn the_page_shell_scales_like_the_reference() {
+        // `uiScale()`: min(height/1080, width/1920), clamped to 0.86..=1.2.
+        assert!((ui_scale(iced::Size::new(1920.0, 1080.0)) - 1.0).abs() < 1e-6);
+        assert!((ui_scale(iced::Size::new(1536.0, 864.0)) - 0.86).abs() < 1e-6);
+        assert!((ui_scale(iced::Size::new(3840.0, 2160.0)) - 1.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_page_panel_keeps_the_reference_gutter_and_cap() {
+        // At a 1228px viewport the gutter is 2vw (24.5px a side); a wide window
+        // stops at the 1200px panel.
+        let narrow = page_width(iced::Size::new(1228.8, 691.2));
+        assert!((narrow - (1228.8 - 24.576 * 2.0)).abs() < 0.01);
+        assert_eq!(page_width(iced::Size::new(2560.0, 1440.0)), PAGE_MAX_WIDTH);
     }
 
     #[test]

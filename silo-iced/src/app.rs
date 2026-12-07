@@ -499,8 +499,22 @@ pub enum Message {
     Settings(SettingsMessage),
     /// Open the statistics page (header button).
     OpenStats,
-    /// Open the library import dialog (header Import button).
+    /// Open the Add game page (header Import button).
     OpenImport,
+    /// The Add game page's launch-target choice changed.
+    AddLaunchTarget(LaunchTargetChoice),
+    /// Save the Add game draft as a new library record.
+    AddCommit,
+    /// Leave the Add game page without adding anything.
+    AddCancel,
+    /// The new record was written.
+    AddSaved {
+        game: Game,
+    },
+    /// The new record could not be written.
+    AddFailed {
+        reason: String,
+    },
     /// One message from the statistics page or its reader.
     Stats(StatsMessage),
     /// The window manager asked to close the window.
@@ -654,6 +668,9 @@ pub struct Silo {
     launch_status: Option<LaunchStatus>,
     /// The Edit dialog's values while it is open.
     edit: Option<EditDraft>,
+    /// The Add game page's values while it is open. It is the same draft shape
+    /// as Edit, with no id yet.
+    add: Option<EditDraft>,
     /// The SaveGuard dialog's data while it is open.
     backup: Option<BackupState>,
     /// The Import/Export dialog while it is open.
@@ -734,6 +751,7 @@ impl Silo {
             launch_counter: 0,
             launch_status: None,
             edit: None,
+            add: None,
             backup: None,
             transfer: None,
             removal: None,
@@ -857,6 +875,10 @@ impl Silo {
     }
 
     /// The Edit dialog's values, while it is open.
+    pub fn add_draft(&self) -> Option<&EditDraft> {
+        self.add.as_ref()
+    }
+
     pub fn edit_draft(&self) -> Option<&EditDraft> {
         self.edit.as_ref()
     }
@@ -940,17 +962,27 @@ impl Silo {
             Message::OpenSettings => self.open_settings(),
             Message::Settings(message) => self.settings_message(message),
             Message::OpenStats => self.open_stats(),
-            Message::OpenImport => {
-                // The dialog's path field is the first thing to use, so it takes
-                // focus the moment the page opens, exactly as the dock's Import
-                // entry does.
-                let open = self.open_transfer(Modal::ImportLibrary);
-                self.nav
-                    .push_modal(Modal::ImportLibrary, FocusOrigin::Dock(DockAction::Launch));
-                Task::batch([
-                    open,
-                    iced::widget::operation::focus(iced::widget::Id::new("transfer-path")),
-                ])
+            // The reference's Import button opens the Add game page, not a
+            // dialog: adding one game by hand is a page screen like Statistics
+            // and Settings.
+            Message::OpenImport => self.open_add_game(),
+            Message::AddLaunchTarget(choice) => {
+                if let Some(draft) = self.add.as_mut() {
+                    draft.launch_target = choice;
+                }
+                Task::none()
+            }
+            Message::AddCommit => self.commit_add(),
+            Message::AddCancel => {
+                self.add = None;
+                self.nav.go_route(Route::Library);
+                self.notice.clear();
+                Task::none()
+            }
+            Message::AddSaved { game } => self.add_saved(game),
+            Message::AddFailed { reason } => {
+                self.notice = reason;
+                Task::none()
             }
             Message::Stats(message) => self.stats_message(message),
             Message::CloseRequested => self.close_requested(),
@@ -1500,6 +1532,13 @@ impl Silo {
                 self.settings.row = row.min(self.settings.current_rows().len() - 1);
             }
             SettingsMessage::ActivateRow(row) => {
+                self.settings.row = row.min(self.settings.current_rows().len() - 1);
+                return self.activate_settings_row(self.settings.focused_row());
+            }
+            SettingsMessage::ActivateIn(section, row) => {
+                // Every section is on screen at once, so a click can land in a
+                // section that is not the focused one.
+                self.settings.choose(section.index());
                 self.settings.row = row.min(self.settings.current_rows().len() - 1);
                 return self.activate_settings_row(self.settings.focused_row());
             }
@@ -2280,8 +2319,100 @@ impl Silo {
         });
     }
 
+    /// Open the Add game page with an empty draft. It is a page screen, so the
+    /// library is replaced rather than dimmed behind a dialog.
+    fn open_add_game(&mut self) -> Task<Message> {
+        if self.nav.is_modal_open() {
+            return Task::none();
+        }
+        self.add = Some(EditDraft {
+            game_id: String::new(),
+            name: String::new(),
+            exe_path: String::new(),
+            save_path: String::new(),
+            tags: String::new(),
+            backup_count: "5".to_string(),
+            launch_target: LaunchTargetChoice::Auto,
+            saving: false,
+        });
+        self.nav.go_route(Route::AddGame);
+        self.hold = None;
+        self.keyboard_hold = None;
+        self.notice.clear();
+        iced::widget::operation::focus(iced::widget::Id::new("add-name"))
+    }
+
+    /// Write the Add game draft as a new record through the shared library
+    /// store. Validation happens here, not in the view.
+    fn commit_add(&mut self) -> Task<Message> {
+        let Some(draft) = self.add.clone() else {
+            return Task::none();
+        };
+        if draft.saving {
+            return Task::none();
+        }
+        if draft.name.trim().is_empty() {
+            self.notice = "A game needs a name.".to_string();
+            return Task::none();
+        }
+        let backup_count = match draft.backup_count.trim().parse::<u32>() {
+            Ok(count) if (1..=50).contains(&count) => count,
+            _ => {
+                self.notice = "Backups must be a number between 1 and 50.".to_string();
+                return Task::none();
+            }
+        };
+        if let Some(draft) = self.add.as_mut() {
+            draft.saving = true;
+        }
+        self.notice = "Adding…".to_string();
+
+        let backend = Arc::clone(&self.backend);
+        Task::perform(
+            async move {
+                let tags: Vec<String> = draft
+                    .tags
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                let new = persistence::NewGame {
+                    name: draft.name.trim().to_string(),
+                    exe_path: clean_optional(&draft.exe_path),
+                    save_path: draft.save_path.clone(),
+                    tags,
+                    backup_count,
+                    launch_target: draft.launch_target.stored().to_string(),
+                };
+                match persistence::add_game(&*backend, new) {
+                    Ok(game) => Message::AddSaved { game },
+                    Err(reason) => Message::AddFailed { reason },
+                }
+            },
+            std::convert::identity,
+        )
+    }
+
+    fn add_saved(&mut self, game: Game) -> Task<Message> {
+        let name = game.name.clone();
+        self.games.push(game.clone());
+        self.focus = self.games.iter().position(|stored| stored.id == game.id);
+        self.add = None;
+        self.nav.go_route(Route::Library);
+        self.notice = format!("{name} added.");
+        self.refresh_artwork()
+    }
+
     fn edit_field(&mut self, field: EditField, value: String) {
-        let Some(draft) = self.edit.as_mut() else {
+        // The Add game page reuses these fields; whichever draft belongs to the
+        // visible screen is the one the typed value goes to.
+        let target = if self.nav.route() == Route::AddGame {
+            self.add.as_mut()
+        } else {
+            self.edit.as_mut()
+        };
+        let Some(draft) = target else {
             return;
         };
         if draft.saving {
@@ -4168,6 +4299,35 @@ mod tests {
         details(silo);
         focus_dock(silo, DockAction::Edit);
         step(silo, UiAction::Select);
+    }
+
+    #[test]
+    fn the_import_button_opens_the_add_game_page() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::OpenImport));
+        assert_eq!(silo.route(), Route::AddGame);
+        let draft = silo.add_draft().expect("an add draft");
+        assert!(draft.name.is_empty(), "the page starts empty");
+        assert_eq!(draft.backup_count, "5");
+        assert_eq!(draft.launch_target, LaunchTargetChoice::Auto);
+    }
+
+    #[test]
+    fn add_game_needs_a_name_and_leaves_the_page_open() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::OpenImport));
+        std::mem::drop(silo.update(Message::AddCommit));
+        assert_eq!(silo.route(), Route::AddGame);
+        assert_eq!(silo.notice(), "A game needs a name.");
+    }
+
+    #[test]
+    fn cancelling_the_add_page_returns_to_the_library() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::OpenImport));
+        std::mem::drop(silo.update(Message::AddCancel));
+        assert_eq!(silo.route(), Route::Library);
+        assert!(silo.add_draft().is_none());
     }
 
     #[test]

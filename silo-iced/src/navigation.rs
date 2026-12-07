@@ -27,6 +27,9 @@ pub enum Route {
     Library,
     Statistics,
     Settings,
+    /// The reference's Add game page: the same shell as Statistics and
+    /// Settings, with its own draft.
+    AddGame,
 }
 
 /// A dialog that sits above whatever is underneath it.
