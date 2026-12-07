@@ -11,7 +11,10 @@
 //! offsets from the viewport keep it in place and adapt when the window resizes.
 
 use iced::widget::{Space, Stack, button, container, image, row, text};
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Shadow, Theme};
+use iced::{
+    Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Padding, Radians,
+    Shadow, Theme,
+};
 use silo_core::Game;
 use silo_core::saveguard::BackupSnapshot;
 use std::sync::OnceLock;
@@ -53,6 +56,12 @@ const DOCK_BUTTON_HEIGHT: f32 = 44.0;
 const DOCK_BAR_HEIGHT: f32 = 56.0;
 /// `#details-stats` gap.
 const STAT_GAP: f32 = 56.0;
+/// `--ink-shadow: 0 1px 12px rgba(0, 0, 0, 0.60)`. Iced has no text shadow, so
+/// the glyphs are drawn twice: one `rgba(0,0,0,0.60)` copy `INK_SHADOW_OFFSET`
+/// down, then the real text on top. The reference's 12px blur is approximated
+/// separately by [`details_scrim`].
+const INK_SHADOW: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.60);
+const INK_SHADOW_OFFSET: f32 = 1.0;
 const ROW_GAP: f32 = 32.0;
 /// Kept free at the right edge so a long value cannot touch the window border.
 /// Upper bound for the details column: statistics, dock and hints.
@@ -101,16 +110,29 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
     // Every layer is pinned to the exact viewport. A `Fill` child of a `Stack`
     // measures against unbounded space, which made `Cover` scale the wallpaper
     // far past the window and left the overlay larger than the visible area.
-    let base: Element<'_, Message> = Stack::new()
-        .push(
-            container(backdrop(state))
+    let mut base = Stack::new().push(
+        container(backdrop(state))
+            .width(Length::Fixed(viewport.width))
+            .height(Length::Fixed(viewport.height))
+            .style(|_: &Theme| container::Style {
+                background: Some(Background::Color(BACKDROP)),
+                ..container::Style::default()
+            }),
+    );
+
+    // The details layer's text takes `--ink-shadow`, whose 12px blur also
+    // darkens the artwork immediately behind the column. The browsing layer has
+    // no statistics, so the wash exists only here.
+    if state.mode() == LibraryMode::Details {
+        let width = (metrics.details_width + 80.0).min(viewport.width);
+        base = base.push(
+            container(details_scrim(width))
                 .width(Length::Fixed(viewport.width))
-                .height(Length::Fixed(viewport.height))
-                .style(|_: &Theme| container::Style {
-                    background: Some(Background::Color(BACKDROP)),
-                    ..container::Style::default()
-                }),
-        )
+                .height(Length::Fixed(viewport.height)),
+        );
+    }
+
+    let base: Element<'_, Message> = base
         // A `Stack` lays its children out with unbounded space, so `Fill` inside
         // it resolves against infinity and the interface drew past the window's
         // right and bottom edges. The content is therefore given the viewport's
@@ -2213,13 +2235,19 @@ fn logo_block<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<
         .align_x(Alignment::Start)
         .align_y(Alignment::End)
         .into(),
-        // No logo on disk: the title carries the identity instead of an empty gap.
-        None => container(text(game.name.clone()).size(38).color(TEXT))
-            .width(Length::Fixed(LOGO_WIDTH))
-            .height(Length::Fixed(metrics.logo_height))
-            .align_x(Alignment::Start)
-            .align_y(Alignment::End)
-            .into(),
+        // No logo on disk: the title carries the identity instead of an empty
+        // gap, with `#details-game-name-fallback`'s shadow behind it.
+        None => container(shadowed_text(
+            game.name.clone(),
+            38.0,
+            crate::ui_font(iced::font::Weight::Bold),
+            TEXT,
+        ))
+        .width(Length::Fixed(LOGO_WIDTH))
+        .height(Length::Fixed(metrics.logo_height))
+        .align_x(Alignment::Start)
+        .align_y(Alignment::End)
+        .into(),
     }
 }
 
@@ -2247,20 +2275,87 @@ fn details<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a,
 }
 
 /// `--fs-stat` 27px at weight 500, with the mono uppercase label 8px beneath.
+/// Both carry `--ink-shadow` in the reference; see [`shadowed_text`].
 fn stat(value: String, label: &'static str) -> Element<'static, Message> {
     iced::widget::column![
-        text(value)
-            .size(27)
-            .font(crate::ui_font(iced::font::Weight::Medium))
-            .color(Color::WHITE),
-        text(label)
-            .size(10)
-            .font(crate::mono_font())
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.50))
+        shadowed_text(
+            value,
+            27.0,
+            crate::ui_font(iced::font::Weight::Medium),
+            Color::WHITE,
+        ),
+        shadowed_text(
+            label.to_string(),
+            10.0,
+            crate::mono_font(),
+            Color::from_rgba(1.0, 1.0, 1.0, 0.50)
+        ),
     ]
     .spacing(8)
     .width(Length::FillPortion(1))
     .into()
+}
+
+/// One line of text with `text-shadow: var(--ink-shadow)` written out as a
+/// second, darker copy of the glyphs one pixel lower.
+///
+/// The shadow copy sits underneath (pushed first) and is offset only vertically:
+/// the reference's `0 1px` has no horizontal component. A blur is impossible in
+/// Iced, so the crisp offset pass stands in for it and [`details_scrim`] supplies
+/// the soft darkening the blurred shadow would have cast.
+fn shadowed_text(
+    value: String,
+    size: f32,
+    font: iced::Font,
+    color: Color,
+) -> Element<'static, Message> {
+    let shadow = container(text(value.clone()).size(size).font(font).color(INK_SHADOW))
+        .width(Length::Shrink)
+        .height(Length::Shrink)
+        .padding(Padding {
+            top: INK_SHADOW_OFFSET,
+            ..Padding::ZERO
+        });
+
+    Stack::new()
+        .push(shadow)
+        .push(text(value).size(size).font(font).color(color))
+        .into()
+}
+
+/// The soft darkening `--ink-shadow`'s 12px blur would leave behind the details
+/// column: transparent at the wash's left edge, `rgba(0,0,0,0.30)` at the
+/// window's right edge. Iced cannot blur a shadow, so this gradient — not a
+/// blurred copy of the glyphs — is the approved approximation.
+fn details_scrim(width: f32) -> Element<'static, Message> {
+    let gradient = details_scrim_gradient();
+
+    row![
+        Space::new().width(Length::Fill),
+        container(Space::new().width(Length::Fill).height(Length::Fill))
+            .width(Length::Fixed(width))
+            .height(Length::Fill)
+            .style(move |_: &Theme| container::Style {
+                background: Some(Background::Gradient(gradient)),
+                ..container::Style::default()
+            }),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// The wash itself, kept separate from its widget so its two ends can be
+/// checked: fully transparent where it meets the logo, `rgba(0,0,0,0.30)` — the
+/// halo `--ink-shadow` would spread — at the window's right edge.
+fn details_scrim_gradient() -> Gradient {
+    // Iced measures a gradient angle from straight up, so a left-to-right wash
+    // is a quarter turn (`to right` in CSS terms).
+    let gradient = iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
+        .add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.0))
+        .add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.30));
+
+    Gradient::Linear(gradient)
 }
 
 fn dock(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
@@ -2580,6 +2675,37 @@ mod tests {
         );
         let column = (metrics.details_width - STAT_GAP * 3.0) / 4.0;
         assert!(column > 100.0, "each statistic gets {column}px");
+    }
+
+    #[test]
+    fn the_ink_shadow_matches_the_token() {
+        // `--ink-shadow: 0 1px 12px rgba(0, 0, 0, 0.60)`; the offset pass is one
+        // pixel down and has no horizontal component.
+        assert_eq!(INK_SHADOW.r, 0.0);
+        assert_eq!(INK_SHADOW.g, 0.0);
+        assert_eq!(INK_SHADOW.b, 0.0);
+        assert!((INK_SHADOW.a - 0.60).abs() < f32::EPSILON);
+        assert!((INK_SHADOW_OFFSET - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn the_details_scrim_fades_in_from_the_logo_side() {
+        let Gradient::Linear(linear) = details_scrim_gradient();
+        let stops: Vec<_> = linear.stops.iter().flatten().collect();
+        assert_eq!(stops.len(), 2);
+        assert_eq!(stops[0].offset, 0.0);
+        assert_eq!(stops[0].color.a, 0.0, "the wash must not touch the logo");
+        assert_eq!(stops[1].offset, 1.0);
+        assert!((stops[1].color.a - 0.30).abs() < f32::EPSILON);
+
+        // The wash must run left to right. Iced measures the angle from up, so
+        // the gradient's own vector is the check that matters.
+        let bounds =
+            iced::Rectangle::new(iced::Point::new(0.0, 0.0), iced::Size::new(400.0, 100.0));
+        let (start, end) = linear.angle.to_distance(&bounds);
+        assert!((start.x - 0.0).abs() < 0.01, "starts at {start:?}");
+        assert!((end.x - 400.0).abs() < 0.01, "ends at {end:?}");
+        assert!((start.y - 50.0).abs() < 0.01, "is horizontal at {start:?}");
     }
 
     #[test]
