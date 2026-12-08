@@ -303,6 +303,15 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
         base = base.push(prompt_overlay(state, viewport));
     }
 
+    // `#stat-popover`: the preview floats over the details page, above the
+    // statistics it belongs to, and never over a dialog.
+    if state.mode() == LibraryMode::Details
+        && state.modal().is_none()
+        && let Some(card) = stat_popover(state, metrics)
+    {
+        base = base.push(card);
+    }
+
     // `#titlebar` is the topmost layer of the shell: a 36px drag surface with the
     // wordmark and the three window controls over it.
     base = base.push(titlebar(viewport));
@@ -579,6 +588,174 @@ fn onboarding_button(label: &'static str, message: Message) -> Element<'static, 
         })
         .into()
 }
+
+/// `#stat-popover`: a small card above the statistics with the metric's trend,
+/// its total and a way into the full statistics page.
+fn stat_popover<'a>(state: &'a Silo, metrics: Metrics) -> Option<Element<'a, Message>> {
+    use crate::stats::{StatsRange, compact_time};
+
+    let popover = state.popover()?;
+    let game = state.selected()?;
+    let range = if popover.days == 30 {
+        StatsRange::Month
+    } else {
+        StatsRange::Week
+    };
+    let buckets = state.stats().buckets(Some(&game.id), range);
+    let peak = buckets
+        .iter()
+        .map(|bucket| bucket.minutes)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let bar_width = ((POPOVER_WIDTH - 48.0) / buckets.len().max(1) as f32 - 2.0).max(1.0);
+
+    let bars = buckets
+        .iter()
+        .map(|bucket| {
+            let height = (bucket.minutes as f32 / peak as f32 * 46.0).max(1.0);
+            container(
+                Space::new()
+                    .width(Length::Fixed(bar_width))
+                    .height(Length::Fixed(height)),
+            )
+            .style(|_: &Theme| container::Style {
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.55))),
+                border: Border {
+                    radius: 1.0.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            })
+            .into()
+        })
+        .collect::<Vec<Element<'a, Message>>>();
+    let chart = container(iced::widget::row(bars).spacing(2.0).align_y(Alignment::End))
+        .height(Length::Fixed(48.0))
+        .align_y(Alignment::End);
+
+    let total = match popover.metric {
+        crate::app::StatMetric::Playtime => format::playtime(game.playtime_minutes),
+        crate::app::StatMetric::Sessions => game.session_count.to_string(),
+    };
+    let minutes: u32 = buckets.iter().map(|bucket| bucket.minutes).sum();
+    let count: u32 = buckets.iter().map(|bucket| bucket.count).sum();
+    let summary = match popover.metric {
+        crate::app::StatMetric::Playtime => format!(
+            "Last {}d · {} · {count} session{}",
+            popover.days,
+            compact_time(minutes),
+            if count == 1 { "" } else { "s" }
+        ),
+        crate::app::StatMetric::Sessions => format!(
+            "Last {}d · {count} session{} · {}",
+            popover.days,
+            if count == 1 { "" } else { "s" },
+            compact_time(minutes)
+        ),
+    };
+
+    let range_button = |label: &'static str, days: u32| -> Element<'a, Message> {
+        let active = popover.days == days;
+        button(
+            text(label)
+                .size(9)
+                .color(if active { ACCENT_INK } else { MUTED }),
+        )
+        .padding([3, 7])
+        .on_press(Message::StatRange(days))
+        .style(move |_theme: &Theme, _status| button::Style {
+            background: Some(Background::Color(if active {
+                Color::WHITE
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+            })),
+            border: Border {
+                radius: 4.0.into(),
+                ..Border::default()
+            },
+            ..button::Style::default()
+        })
+        .into()
+    };
+
+    let card = container(
+        iced::widget::column![
+            iced::widget::row![
+                text(format!("{} · {}", popover.metric.label(), game.name))
+                    .size(10)
+                    .font(crate::mono_font())
+                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.55))
+                    .width(Length::Fill),
+                text(total).size(12).color(TEXT),
+            ]
+            .align_y(Alignment::Center),
+            iced::widget::row![range_button("WEEK", 7), range_button("MONTH", 30)].spacing(6),
+            chart,
+            iced::widget::row![
+                text(summary).size(10).color(FAINT).width(Length::Fill),
+                button(text("FULL STATS →").size(9).color(MUTED))
+                    .padding([3, 4])
+                    .on_press(Message::OpenFullStats)
+                    .style(|_theme: &Theme, _status| button::Style {
+                        background: None,
+                        ..button::Style::default()
+                    }),
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10),
+    )
+    .width(Length::Fixed(POPOVER_WIDTH))
+    .padding(14)
+    .style(|_: &Theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(0.055, 0.055, 0.065))),
+        border: Border {
+            color: HAIRLINE,
+            width: 1.0,
+            radius: 12.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
+            offset: iced::Vector::new(0.0, 12.0),
+            blur_radius: 32.0,
+        },
+        ..container::Style::default()
+    });
+
+    // The block sits under the logo, at the top of the details column on the
+    // right; the card is pinned above it and never leaves the window.
+    // `positionStatPopover`: centred on the block, always above it, and never
+    // off the window. The block starts at the left edge of the details column,
+    // which the layout puts at 36% of the width.
+    let viewport = state.viewport();
+    let width = viewport.width;
+    let block_center = viewport.width * 0.36;
+    let left = (block_center - POPOVER_WIDTH / 2.0)
+        .clamp(12.0, (viewport.width - POPOVER_WIDTH - 12.0).max(12.0));
+    let top = (viewport.height * 0.50 - 200.0).clamp(12.0, viewport.height - 220.0);
+    let _ = metrics;
+    Some(
+        container(
+            container(card)
+                .width(Length::Fixed(viewport.width))
+                .height(Length::Fixed(viewport.height))
+                .padding(Padding {
+                    top,
+                    left,
+                    ..Padding::ZERO
+                })
+                .align_x(Alignment::Start)
+                .align_y(Alignment::Start),
+        )
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(viewport.height))
+        .into(),
+    )
+}
+
+/// `#statement-popover`'s own width in the reference (`offsetWidth || 302`).
+const POPOVER_WIDTH: f32 = 302.0;
 
 /// `#discovery-overlay`: one scan candidate, with Add, Don't Add and Not Now.
 fn prompt_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Message> {
@@ -4529,8 +4706,16 @@ fn details<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a,
     // Every block divides the width it is given, so the column adapts to a
     // resized window instead of relying on pixel values computed elsewhere.
     let stats = row![
-        stat(format::playtime(game.playtime_minutes), "PLAYTIME"),
-        stat(game.session_count.to_string(), "SESSIONS"),
+        hover_stat(
+            crate::app::StatMetric::Playtime,
+            format::playtime(game.playtime_minutes),
+            "PLAYTIME"
+        ),
+        hover_stat(
+            crate::app::StatMetric::Sessions,
+            game.session_count.to_string(),
+            "SESSIONS"
+        ),
         stat(
             format::last_played(game.last_played.as_deref()),
             "LAST PLAYED"
@@ -4545,6 +4730,19 @@ fn details<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a,
         .spacing(16)
         .width(Length::Fixed(metrics.details_width))
         .align_x(Alignment::Start)
+        .into()
+}
+
+/// A statistic that opens the preview while the pointer is over it. The other
+/// two statistics have no preview, as in the reference.
+fn hover_stat(
+    metric: crate::app::StatMetric,
+    value: String,
+    label: &'static str,
+) -> Element<'static, Message> {
+    iced::widget::mouse_area(stat(value, label))
+        .on_enter(Message::StatHover(Some(metric)))
+        .on_exit(Message::StatHover(None))
         .into()
 }
 

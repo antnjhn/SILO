@@ -50,6 +50,7 @@ use crate::persistence::{self, BackupOverview, RecoveryOutcome};
 use crate::removal;
 use crate::settings::{self as settings_screen, Row, SettingsMessage, SettingsState};
 use crate::stats::{ChartKind, StatsMessage, StatsState, StatsView};
+
 use crate::topnav::{LibrarySort, TopNav};
 use crate::wallpaper::Wallpaper;
 use silo_core::saveguard::BackupSnapshot;
@@ -516,6 +517,12 @@ pub enum Message {
     Onboarding(OnboardingMessage),
     /// The scan that runs shortly after the library appears.
     StartupScan,
+    /// The pointer entered or left a statistic.
+    StatHover(Option<StatMetric>),
+    /// The preview's WEEK/MONTH choice.
+    StatRange(u32),
+    /// The preview's "FULL STATS" button.
+    OpenFullStats,
     /// The prompt was answered.
     PromptAdd,
     PromptIgnore,
@@ -710,6 +717,29 @@ struct ActiveLaunch {
     checkpointed_seconds: u64,
 }
 
+/// Which statistic the preview is showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatMetric {
+    Playtime,
+    Sessions,
+}
+
+impl StatMetric {
+    pub fn label(self) -> &'static str {
+        match self {
+            StatMetric::Playtime => "PLAYTIME",
+            StatMetric::Sessions => "SESSIONS",
+        }
+    }
+}
+
+/// The preview that opens over a statistic: which metric, and how far back.
+#[derive(Debug, Clone, Copy)]
+pub struct StatPopover {
+    pub metric: StatMetric,
+    pub days: u32,
+}
+
 /// The SteamGridDB page where a free personal key is created.
 const SGDB_KEY_URL: &str = "https://www.steamgriddb.com/profile/preferences/api";
 
@@ -848,6 +878,8 @@ pub struct Silo {
     onboarding: Option<crate::onboarding::OnboardingState>,
     /// The "new game found" prompt, while it is asking.
     prompt: Option<crate::prompt::PromptState>,
+    /// The statistic preview, while the pointer is over a statistic.
+    popover: Option<StatPopover>,
     /// The filter the library is showing.
     category: crate::categories::Category,
     /// The category rail, while it is on screen.
@@ -908,7 +940,13 @@ impl Silo {
         // Discovery is read at boot too: the reference scans shortly after the
         // library appears, and a scan needs the registered folders.
         let discovery = settings_screen::load_discovery(Arc::clone(&state.backend));
-        (state, Task::batch([library, window, settings, discovery]))
+        // The statistic preview needs the session history before the statistics
+        // page is ever opened, so it is read at boot as well.
+        let history = crate::stats::load(Arc::clone(&state.backend));
+        (
+            state,
+            Task::batch([library, window, settings, discovery, history]),
+        )
     }
 
     /// A state that has not loaded anything yet, rooted at `root`.
@@ -952,6 +990,7 @@ impl Silo {
             manager: None,
             onboarding: None,
             prompt: None,
+            popover: None,
             category: crate::categories::Category::AllGames,
             wheel: None,
             add: None,
@@ -1138,6 +1177,11 @@ impl Silo {
         self.onboarding.as_ref()
     }
 
+    /// The statistic preview, while the pointer is over a statistic.
+    pub fn popover(&self) -> Option<StatPopover> {
+        self.popover
+    }
+
     /// The "new game found" prompt, while it is asking about a scan result.
     pub fn prompt(&self) -> Option<&crate::prompt::PromptState> {
         self.prompt.as_ref()
@@ -1187,6 +1231,13 @@ impl Silo {
     /// there is exactly one source of truth for "which game is on screen".
     pub fn selected(&self) -> Option<&Game> {
         self.focus.and_then(|index| self.games.get(index))
+    }
+
+    /// The selected game's id, or an empty string when nothing is selected.
+    fn selected_id(&self) -> String {
+        self.selected()
+            .map(|game| game.id.clone())
+            .unwrap_or_default()
     }
 
     /// Escape is the documented way out of every dialog, but a focused
@@ -1315,6 +1366,36 @@ impl Silo {
             }
             Message::Onboarding(message) => self.onboarding_message(message),
             Message::StartupScan => self.startup_scan(),
+            Message::StatHover(metric) => {
+                self.popover = metric.map(|metric| {
+                    // The reference opens on the week unless the week is empty.
+                    let days = if self
+                        .stats
+                        .has_activity(Some(&self.selected_id()), crate::stats::StatsRange::Week)
+                    {
+                        7
+                    } else {
+                        30
+                    };
+                    StatPopover { metric, days }
+                });
+                Task::none()
+            }
+            Message::StatRange(days) => {
+                if let Some(popover) = self.popover.as_mut() {
+                    popover.days = if days == 30 { 30 } else { 7 };
+                }
+                Task::none()
+            }
+            Message::OpenFullStats => {
+                self.popover = None;
+                if let Some(id) = self.selected().map(|game| game.id.clone()) {
+                    self.stats.selected_game = Some(id);
+                }
+                self.stats.view = crate::stats::StatsView::Games;
+                self.nav.go_route(Route::Statistics);
+                crate::stats::load(Arc::clone(&self.backend))
+            }
             Message::PromptAdd => self.prompt_add(),
             Message::PromptIgnore => self.prompt_ignore(),
             Message::PromptLater => {
@@ -6730,6 +6811,49 @@ mod tests {
             install_dir: format!("C:\\Games\\{name}"),
             folder: "C:\\Games".to_string(),
         }
+    }
+
+    #[test]
+    fn hovering_a_statistic_opens_its_preview() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::StatHover(Some(StatMetric::Playtime))));
+        assert_eq!(
+            silo.popover().map(|popover| popover.metric),
+            Some(StatMetric::Playtime)
+        );
+        assert!(
+            matches!(silo.popover().map(|popover| popover.days), Some(7 | 30)),
+            "the range is a week, or a month when the week is empty"
+        );
+
+        std::mem::drop(silo.update(Message::StatHover(None)));
+        assert!(silo.popover().is_none(), "leaving the block closes it");
+    }
+
+    #[test]
+    fn the_preview_switches_between_a_week_and_a_month() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::StatHover(Some(StatMetric::Sessions))));
+        std::mem::drop(silo.update(Message::StatRange(30)));
+        assert_eq!(silo.popover().map(|popover| popover.days), Some(30));
+        std::mem::drop(silo.update(Message::StatRange(7)));
+        assert_eq!(silo.popover().map(|popover| popover.days), Some(7));
+        // A nonsense value falls back to the week rather than to 0 days.
+        std::mem::drop(silo.update(Message::StatRange(99)));
+        assert_eq!(silo.popover().map(|popover| popover.days), Some(7));
+    }
+
+    #[test]
+    fn full_stats_opens_the_page_at_the_selected_game() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::StatHover(Some(StatMetric::Playtime))));
+        std::mem::drop(silo.update(Message::OpenFullStats));
+        assert!(silo.popover().is_none());
+        assert_eq!(silo.route(), Route::Statistics);
+        assert_eq!(
+            silo.stats.selected_game.as_deref(),
+            silo.selected().map(|game| game.id.as_str())
+        );
     }
 
     #[test]
