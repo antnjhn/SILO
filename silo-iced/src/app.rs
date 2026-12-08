@@ -369,6 +369,8 @@ pub enum Message {
     Key(keyboard::Event),
     /// Controller input, already reduced to the shared action vocabulary.
     Controller(ControllerOutput),
+    /// `#input-backup-name` changed.
+    BackupNameChanged(String),
     /// A dock button was clicked, which also focuses it.
     Dock(usize),
     /// A dialog button was clicked. The dialog still owns the state change.
@@ -880,6 +882,8 @@ pub struct Silo {
     prompt: Option<crate::prompt::PromptState>,
     /// The statistic preview, while the pointer is over a statistic.
     popover: Option<StatPopover>,
+    /// `#input-backup-name`: the optional name for the backup about to be made.
+    backup_name: String,
     /// `body::before`'s opacity: 1 when no artwork covers the window, 0 when a
     /// wallpaper does. The change crosses over 400ms rather than cutting.
     halo: f32,
@@ -994,6 +998,7 @@ impl Silo {
             onboarding: None,
             prompt: None,
             popover: None,
+            backup_name: String::new(),
             halo: 1.0,
             category: crate::categories::Category::AllGames,
             wheel: None,
@@ -1184,6 +1189,11 @@ impl Silo {
     /// The statistic preview, while the pointer is over a statistic.
     pub fn popover(&self) -> Option<StatPopover> {
         self.popover
+    }
+
+    /// The optional backup name typed in `#backup-name-overlay`.
+    pub fn backup_name(&self) -> &str {
+        &self.backup_name
     }
 
     /// How strong the navy halo that stands in for artwork is right now.
@@ -1678,7 +1688,7 @@ impl Silo {
                 self.select_backup_index(index);
                 Task::none()
             }
-            Message::BackupCreate => self.create_backup(),
+            Message::BackupCreate => self.open_backup_name(),
             Message::BackupCreated { result } => self.backup_created(result),
             Message::BackupRestoreRequest => {
                 self.prepare_restore();
@@ -1767,6 +1777,12 @@ impl Silo {
             Message::SortChanged(mode) => {
                 self.sort = mode;
                 self.notice.clear();
+                Task::none()
+            }
+            // `#input-backup-name`: only the draft changes; nothing is written
+            // until the Backup button is chosen.
+            Message::BackupNameChanged(name) => {
+                self.backup_name = name;
                 Task::none()
             }
             Message::Tick => {
@@ -3023,7 +3039,8 @@ impl Silo {
                 Task::none()
             }
             ModalChoice::SaveChanges => self.commit_edit(),
-            ModalChoice::CreateBackup => self.create_backup(),
+            ModalChoice::CreateBackup => self.open_backup_name(),
+            ModalChoice::ConfirmBackup => self.commit_backup_name(),
             ModalChoice::WriteArchive => self.commit_transfer(),
             ModalChoice::InspectImport => self.inspect_transfer(),
             ModalChoice::ImportLibrary => self.commit_transfer(),
@@ -3932,7 +3949,10 @@ impl Silo {
         }
     }
 
-    fn create_backup(&mut self) -> Task<Message> {
+    /// `#backup-name-overlay`: ask for the optional name before anything is
+    /// written. The Backup dialog stays underneath, so the new archive appears
+    /// in its list when the write finishes.
+    fn open_backup_name(&mut self) -> Task<Message> {
         let Some(state) = self.backup.as_ref() else {
             return Task::none();
         };
@@ -3947,16 +3967,43 @@ impl Silo {
             self.notice = "This game has no save path.".to_string();
             return Task::none();
         }
+        self.backup_name.clear();
+        let focus = self.nav.modal().map(ModalState::focus).unwrap_or(0);
+        self.nav
+            .push_modal(Modal::BackupName, FocusOrigin::ModalButton(focus));
+        iced::widget::operation::focus(iced::widget::Id::new("backup-name"))
+    }
+
+    /// Write the backup with the typed name, or with the timestamp when the
+    /// field is blank.
+    fn commit_backup_name(&mut self) -> Task<Message> {
+        let Some(state) = self.backup.as_ref() else {
+            return Task::none();
+        };
+        if state.busy {
+            return Task::none();
+        }
+        if let Some(problem) = state.problem.clone() {
+            self.notice = problem;
+            return Task::none();
+        }
         let limit = self.selected().and_then(|game| game.backup_count);
         let root = self.repository.root().to_path_buf();
         let game_id = state.game_id.clone();
         let save_path = state.save_path.clone();
+        let typed = self.backup_name.trim();
+        let custom = if typed.is_empty() {
+            None
+        } else {
+            Some(typed.to_string())
+        };
+        self.nav.close_modal();
         if let Some(state) = self.backup.as_mut() {
             state.busy = true;
         }
         self.notice = "Creating a backup…".to_string();
         Task::perform(
-            async move { persistence::create_backup(&root, &game_id, &save_path, limit) },
+            async move { persistence::create_backup(&root, &game_id, &save_path, limit, custom) },
             |result| Message::BackupCreated { result },
         )
     }
@@ -6650,10 +6697,31 @@ mod tests {
     }
 
     #[test]
+    fn creating_a_backup_asks_for_an_optional_name_first() {
+        let (root, saves) = saveguard_fixture("ask-name");
+        let mut silo = saveguard_state(root.clone(), &saves);
+        open_saveguard_dialog(&mut silo, DockAction::Backup, &root);
+        // The first choice of the Backup dialog is Create backup.
+        std::mem::drop(silo.update(Message::ModalButton(0)));
+        assert_eq!(
+            silo.nav.modal().map(|state| state.modal()),
+            Some(crate::navigation::Modal::BackupName),
+            "the name is asked for before anything is written"
+        );
+        assert_eq!(silo.backup_name(), "");
+        std::mem::drop(silo.update(Message::BackupNameChanged("Before Boss Fight".to_string())));
+        assert_eq!(silo.backup_name(), "Before Boss Fight");
+        assert!(
+            silo.backup().is_some_and(|backup| !backup.busy),
+            "typing a name writes nothing"
+        );
+    }
+
+    #[test]
     fn saveguard_lists_real_archives_and_wraps_its_selection() {
         let (root, saves) = saveguard_fixture("list");
-        crate::persistence::create_backup(&root, "one", &saves, Some(5)).unwrap();
-        crate::persistence::create_backup(&root, "one", &saves, Some(5)).unwrap();
+        crate::persistence::create_backup(&root, "one", &saves, Some(5), None).unwrap();
+        crate::persistence::create_backup(&root, "one", &saves, Some(5), None).unwrap();
 
         let mut silo = saveguard_state(root.clone(), &saves);
         open_saveguard_dialog(&mut silo, DockAction::Backup, &root);
@@ -6676,7 +6744,8 @@ mod tests {
     #[test]
     fn restoring_requires_confirmation_and_replaces_the_save_folder() {
         let (root, saves) = saveguard_fixture("restore");
-        let created = crate::persistence::create_backup(&root, "one", &saves, Some(5)).unwrap();
+        let created =
+            crate::persistence::create_backup(&root, "one", &saves, Some(5), None).unwrap();
 
         let mut silo = saveguard_state(root.clone(), &saves);
         open_saveguard_dialog(&mut silo, DockAction::Restore, &root);

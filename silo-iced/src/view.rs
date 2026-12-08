@@ -1188,7 +1188,13 @@ const MODAL_CHROME: f32 = 210.0;
 
 fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Message> {
     let size = state.viewport();
-    let card_width = (size.width - 96.0).clamp(MODAL_MIN_WIDTH, MODAL_MAX_WIDTH);
+    // `#backup-name-modal` is its own narrow panel: 350px, never wider than the
+    // window allows.
+    let card_width = if modal.modal() == Modal::BackupName {
+        (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 350.0)
+    } else {
+        (size.width - 96.0).clamp(MODAL_MIN_WIDTH, MODAL_MAX_WIDTH)
+    };
     let max_height = (size.height - 96.0).clamp(MODAL_MIN_HEIGHT, MODAL_MAX_HEIGHT);
 
     let choices = modal.modal().choices();
@@ -1198,6 +1204,11 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
     // fixed-size dialogs, so an empty library does not leave a tall empty card.
     if modal.modal() == Modal::BackupManager {
         body = manager_list_height(state).min(body);
+    }
+    // The name dialog holds one field and one hint, so it is as short as that:
+    // the reference's panel is 350px wide and ends under the input.
+    if modal.modal() == Modal::BackupName {
+        body = 68.0;
     }
     let card_height = MODAL_CHROME + buttons + body;
 
@@ -1739,6 +1750,27 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
                 .into(),
         };
     }
+    if modal.modal() == Modal::BackupName {
+        // `#backup-name-modal`: one optional field. The timestamp is used when
+        // it is left blank, so nothing here can fail.
+        return iced::widget::column![
+            iced::widget::text_input("e.g. Before Boss Fight", state.backup_name())
+                .id(iced::widget::Id::new("backup-name"))
+                .size(12)
+                .padding(8)
+                .width(Length::Fill)
+                .on_input(Message::BackupNameChanged)
+                // Enter is the dialog's highlighted button, as it is in the
+                // reference's form.
+                .on_submit(Message::ModalButton(0))
+                .style(page_input_style),
+            text("The name is added to the archive's file name.")
+                .size(11)
+                .color(FAINT),
+        ]
+        .spacing(8)
+        .into();
+    }
     if modal.modal() == Modal::CloseConfirmation {
         return iced::widget::column![
             field("CLOSE BEHAVIOUR", Some("Ask every time".to_string())),
@@ -1793,7 +1825,8 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
         Modal::CloseConfirmation
         | Modal::SnapshotRestore
         | Modal::UpdateAvailable
-        | Modal::BackupManager => {}
+        | Modal::BackupManager
+        | Modal::BackupName => {}
     }
 
     iced::widget::column(rows).spacing(10).into()

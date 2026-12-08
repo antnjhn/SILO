@@ -304,19 +304,21 @@ pub fn count_save_files(save_path: &Path) -> usize {
 
 /// Create one manual backup through the shared SaveGuard service. The archive
 /// name is chosen by `silo_core`; a collision gains a suffix instead of replacing
-/// an older backup.
+/// an older backup. `custom_name` is the optional name typed in the backup-name
+/// dialog, and empty means "use the timestamp".
 pub fn create_backup(
     root: &Path,
     game_id: &str,
     save_path: &Path,
     backup_limit: Option<u32>,
+    custom_name: Option<String>,
 ) -> Result<BackupSnapshot, String> {
     let plan = BackupPlan::new(
         game_id,
         save_path.to_path_buf(),
         DataPaths::from_root(root.to_path_buf()).backups_for(game_id),
         backup_limit,
-        None,
+        custom_name.filter(|name| !name.trim().is_empty()),
     )
     .map_err(String::from)?;
     silo_platform::saveguard::create_manual_backup(&plan).map_err(String::from)
@@ -794,7 +796,7 @@ mod tests {
         std::fs::write(saves.join("nested/options.ini"), "options").unwrap();
 
         assert!(list_backups(&root, "g1").unwrap().is_empty());
-        let created = create_backup(&root, "g1", &saves, Some(5)).unwrap();
+        let created = create_backup(&root, "g1", &saves, Some(5), None).unwrap();
         assert!(!created.is_auto);
         let listed = list_backups(&root, "g1").unwrap();
         assert_eq!(listed.len(), 1);
