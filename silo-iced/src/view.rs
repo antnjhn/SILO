@@ -2443,50 +2443,59 @@ fn nav_item(
     current: bool,
     fade: f32,
 ) -> Element<'static, Message> {
-    let underline = container(
+    let icon = button(
+        image(handle)
+            .width(Length::Fixed(30.0))
+            .height(Length::Fixed(30.0))
+            .content_fit(ContentFit::Contain)
+            .opacity(0.9 * fade),
+    )
+    .width(Length::Fixed(60.0))
+    .height(Length::Fixed(60.0))
+    .padding(0)
+    .on_press(message)
+    .style(|_theme: &Theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: None,
+            text_color: if hovered { ACCENT } else { MUTED },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    });
+
+    // `.topnav-item::after`: a 26px, 2px bar at the item's bottom edge, two
+    // pixels above it. It is absolutely placed in the reference, so it sits on
+    // the 60px box instead of making it 62px tall.
+    let bar = container(
         Space::new()
             .width(Length::Fixed(if current { 26.0 } else { 0.0 }))
             .height(Length::Fixed(2.0)),
     )
-    .width(Length::Fill)
-    .height(Length::Fixed(2.0))
+    .width(Length::Fixed(60.0))
+    .height(Length::Fixed(60.0))
     .align_x(Alignment::Center)
+    .align_y(Alignment::End)
+    .padding(Padding {
+        bottom: 2.0,
+        ..Padding::ZERO
+    })
     .style(move |_: &Theme| container::Style {
         background: Some(Background::Color(Color { a: fade, ..ACCENT })),
         ..container::Style::default()
     });
 
-    iced::widget::column![
-        button(
-            image(handle)
-                .width(Length::Fixed(30.0))
-                .height(Length::Fixed(30.0))
-                .content_fit(ContentFit::Contain)
-                .opacity(0.9 * fade),
-        )
+    Stack::new()
+        .push(icon)
+        .push(bar)
         .width(Length::Fixed(60.0))
-        .height(Length::Fixed(58.0))
-        .padding(0)
-        .on_press(message)
-        .style(|_theme: &Theme, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: None,
-                text_color: if hovered { ACCENT } else { MUTED },
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: false,
-            }
-        }),
-        underline,
-    ]
-    .width(Length::Fixed(60.0))
-    .align_x(Alignment::Center)
-    .into()
+        .height(Length::Fixed(60.0))
+        .into()
 }
 
 fn nav_divider(fade: f32) -> Element<'static, Message> {
@@ -2599,11 +2608,18 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     let inner = (viewport.width - edge * 2.0).max(0.0);
     let row = Stack::new()
         .push(
-            container(row(items).spacing(18.0).align_y(Alignment::Center))
-                .width(Length::Fixed(inner))
-                .height(Length::Fixed(76.0))
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center),
+            container(
+                row(items)
+                    // `.topnav-items`: clamp(26px, 3.4vw, 58px) between items;
+                    // the row's own 18px gap only separates this group from the
+                    // shoulders, which are absolutely placed in the reference.
+                    .spacing((viewport.width * 0.034).clamp(26.0, 58.0))
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(inner))
+            .height(Length::Fixed(76.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
         )
         .push(
             container(tools)
