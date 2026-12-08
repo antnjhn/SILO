@@ -514,6 +514,13 @@ pub enum Message {
     },
     /// One step of the first-run setup.
     Onboarding(OnboardingMessage),
+    /// The scan that runs shortly after the library appears.
+    StartupScan,
+    /// The prompt was answered.
+    PromptAdd,
+    PromptIgnore,
+    /// Close the prompt; nothing is recorded, so it comes back another time.
+    PromptLater,
     /// A dot on the category strip was clicked.
     CategoryPicked(usize),
     /// The rail moved one entry.
@@ -839,6 +846,8 @@ pub struct Silo {
     manager: Option<BackupManagerState>,
     /// The first-run setup, while it is on screen.
     onboarding: Option<crate::onboarding::OnboardingState>,
+    /// The "new game found" prompt, while it is asking.
+    prompt: Option<crate::prompt::PromptState>,
     /// The filter the library is showing.
     category: crate::categories::Category,
     /// The category rail, while it is on screen.
@@ -896,7 +905,10 @@ impl Silo {
         // The close policy must be known before the first close request, so the
         // settings are read at boot as well as on every open of the screen.
         let settings = settings_screen::load(Arc::clone(&state.backend));
-        (state, Task::batch([library, window, settings]))
+        // Discovery is read at boot too: the reference scans shortly after the
+        // library appears, and a scan needs the registered folders.
+        let discovery = settings_screen::load_discovery(Arc::clone(&state.backend));
+        (state, Task::batch([library, window, settings, discovery]))
     }
 
     /// A state that has not loaded anything yet, rooted at `root`.
@@ -939,6 +951,7 @@ impl Silo {
             edit: None,
             manager: None,
             onboarding: None,
+            prompt: None,
             category: crate::categories::Category::AllGames,
             wheel: None,
             add: None,
@@ -1125,6 +1138,11 @@ impl Silo {
         self.onboarding.as_ref()
     }
 
+    /// The "new game found" prompt, while it is asking about a scan result.
+    pub fn prompt(&self) -> Option<&crate::prompt::PromptState> {
+        self.prompt.as_ref()
+    }
+
     /// The folders discovery will scan. The setup asks the same question as
     /// Settings and shows the same list.
     pub fn discovery_folders(&self) -> Vec<String> {
@@ -1296,6 +1314,13 @@ impl Silo {
                 )
             }
             Message::Onboarding(message) => self.onboarding_message(message),
+            Message::StartupScan => self.startup_scan(),
+            Message::PromptAdd => self.prompt_add(),
+            Message::PromptIgnore => self.prompt_ignore(),
+            Message::PromptLater => {
+                self.prompt = None;
+                Task::none()
+            }
             Message::CategoryPicked(index) => self.set_category(index),
             Message::WheelStep(delta) => {
                 self.step_wheel(delta);
@@ -1829,6 +1854,11 @@ impl Silo {
         if self.hold.take().is_some() {
             return Task::none();
         }
+        // Escape is "Not now" for the prompt: nothing is recorded.
+        if self.prompt.is_some() {
+            self.prompt = None;
+            return Task::none();
+        }
         // Escape is the setup's skip, never a rejection of anything.
         if self.onboarding.is_some() {
             return self.onboarding_message(OnboardingMessage::Close);
@@ -2013,6 +2043,27 @@ impl Silo {
         // A read can finish after the screen was left; installing it is still
         // correct because the close policy uses the same stored values. Every
         // other result belongs to a screen that is no longer visible.
+        // A scan result is the library's own prompt, not a Settings edit: the
+        // boot scan finishes while the library is on screen, so it must not be
+        // dropped by the route guard below.
+        if let SettingsMessage::DiscoveryScanned(result) = message {
+            return self.discovery_scanned(result);
+        }
+        if let SettingsMessage::DiscoverySaved(result) = message {
+            match result {
+                Ok(()) => {}
+                Err(reason) => {
+                    self.settings.discovery.error = Some(reason);
+                }
+            }
+            return Task::none();
+        }
+        // The discovery read lands wherever it arrives: it is a read, not an
+        // edit, and the boot scan needs it before any screen is open.
+        if let SettingsMessage::DiscoveryLoaded(store) = message {
+            self.settings.install_discovery(store);
+            return self.startup_scan();
+        }
         if let SettingsMessage::Loaded(settings) = message {
             let answered = settings.onboarding_done;
             self.settings.install(settings);
@@ -2064,24 +2115,13 @@ impl Silo {
                 return self.pick_close_behaviour(behaviour);
             }
             SettingsMessage::ToggleForceMotion => self.settings.toggle_force_motion(),
-            SettingsMessage::DiscoveryLoaded(store) => self.settings.install_discovery(store),
+            SettingsMessage::DiscoveryLoaded(_) => {}
             SettingsMessage::DiscoveryFolderChanged(value) => {
                 self.settings.discovery.folder_input = value;
             }
             SettingsMessage::DiscoveryAddFolder => return self.add_discovery_folder(),
             SettingsMessage::DiscoveryScan => return self.scan_discovery(),
-            SettingsMessage::DiscoveryScanned(Ok((store, candidates))) => {
-                let found = candidates.len();
-                self.settings.absorb_scan(store, candidates);
-                if let Some(state) = self.onboarding.as_mut() {
-                    state.found = Some(found);
-                    state.busy = false;
-                }
-            }
-            SettingsMessage::DiscoveryScanned(Err(reason)) => {
-                self.settings.discovery.scanning = false;
-                self.settings.discovery.error = Some(reason);
-            }
+            SettingsMessage::DiscoveryScanned(_) => {}
             SettingsMessage::DiscoveryToggleCandidate(index) => {
                 self.settings.toggle_candidate(index);
             }
@@ -2343,6 +2383,38 @@ impl Silo {
         self.onboarding.as_mut().map(|state| state.advance())
     }
 
+    /// A scan finished: the settings page shows the list, and the library asks
+    /// about the games one at a time.
+    fn discovery_scanned(
+        &mut self,
+        result: Result<
+            (
+                silo_core::discovery::DiscoveryStore,
+                Vec<silo_core::discovery::DiscoveryCandidate>,
+            ),
+            String,
+        >,
+    ) -> Task<Message> {
+        match result {
+            Ok((store, candidates)) => {
+                let found = candidates.len();
+                let offered = candidates.clone();
+                self.settings.absorb_scan(store, candidates);
+                if let Some(state) = self.onboarding.as_mut() {
+                    state.found = Some(found);
+                    state.busy = false;
+                } else {
+                    self.offer_prompt(offered);
+                }
+            }
+            Err(reason) => {
+                self.settings.discovery.scanning = false;
+                self.settings.discovery.error = Some(reason);
+            }
+        }
+        Task::none()
+    }
+
     /// Read every archive back and report what would not open.
     fn verify_backups(&mut self) -> Task<Message> {
         if let Some(state) = self.manager.as_mut() {
@@ -2384,6 +2456,84 @@ impl Silo {
                 self.settings.discovery.error = Some(reason);
                 Task::none()
             }
+        }
+    }
+
+    /// The reference scans 1.6s after the library paints, so the prompt never
+    /// competes with the first frame. The delay is a task, not a timer thread.
+    fn startup_scan(&mut self) -> Task<Message> {
+        if self.onboarding.is_some()
+            || !self.settings.discovery.store.enabled
+            || self.settings.discovery.store.folders.is_empty()
+        {
+            return Task::none();
+        }
+        self.scan_discovery()
+    }
+
+    /// Offer the scan's candidates one at a time, but only while the library is
+    /// the visible screen and nothing else owns the keyboard.
+    fn offer_prompt(&mut self, candidates: Vec<silo_core::discovery::DiscoveryCandidate>) {
+        if candidates.is_empty()
+            || self.prompt.is_some()
+            || self.onboarding.is_some()
+            || self.wheel.is_some()
+            || self.nav.route() != Route::Library
+            || self.nav.is_modal_open()
+        {
+            return;
+        }
+        self.prompt = Some(crate::prompt::PromptState::new(candidates));
+    }
+
+    /// Add the candidate the prompt is showing, through the same import Settings
+    /// uses, then ask about the next one.
+    fn prompt_add(&mut self) -> Task<Message> {
+        let Some(candidate) = self
+            .prompt
+            .as_ref()
+            .and_then(|prompt| prompt.current().cloned())
+        else {
+            self.prompt = None;
+            return Task::none();
+        };
+        self.advance_prompt();
+        self.settings.discovery.importing = true;
+        settings_screen::import(
+            Arc::clone(&self.backend),
+            self.settings.discovery.store.clone(),
+            vec![candidate],
+        )
+    }
+
+    /// "Don't Add" is remembered, so the game is never offered again.
+    fn prompt_ignore(&mut self) -> Task<Message> {
+        let Some(candidate) = self
+            .prompt
+            .as_ref()
+            .and_then(|prompt| prompt.current().cloned())
+        else {
+            self.prompt = None;
+            return Task::none();
+        };
+        let seen_at = silo_core::session::now_rfc3339();
+        if let Err(reason) = self.settings.discovery.store.record(
+            &candidate,
+            silo_core::discovery::STATE_IGNORED,
+            &seen_at,
+        ) {
+            self.settings.discovery.error = Some(reason);
+        }
+        self.advance_prompt();
+        self.persist_discovery()
+    }
+
+    /// Step the prompt on, and close it when the queue is finished.
+    fn advance_prompt(&mut self) {
+        if let Some(prompt) = self.prompt.as_mut()
+            && !prompt.advance()
+        {
+            self.prompt = None;
         }
     }
 
@@ -6570,6 +6720,109 @@ mod tests {
 
         std::mem::drop(silo.update(Message::ShellOpened(Ok(()))));
         assert!(silo.settings().error.is_none(), "a success clears it");
+    }
+
+    fn candidate(name: &str) -> silo_core::discovery::DiscoveryCandidate {
+        silo_core::discovery::DiscoveryCandidate {
+            key: name.to_lowercase(),
+            name: name.to_string(),
+            exe_path: format!("C:\\Games\\{name}\\{name}.exe"),
+            install_dir: format!("C:\\Games\\{name}"),
+            folder: "C:\\Games".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_scan_result_is_offered_only_while_the_library_is_free() {
+        let mut silo = library();
+        silo.offer_prompt(vec![candidate("Hades")]);
+        assert!(silo.prompt().is_some());
+
+        let mut busy = library();
+        step(&mut busy, UiAction::NavigateRight);
+        busy.nav
+            .push_modal(Modal::Edit, FocusOrigin::Dock(busy.nav.dock()));
+        busy.offer_prompt(vec![candidate("Hades")]);
+        assert!(busy.prompt().is_none(), "a dialog owns the screen");
+
+        let mut empty = state_with(Vec::new());
+        empty.offer_prompt(vec![candidate("Hades")]);
+        assert!(empty.prompt().is_none(), "the setup is asking first");
+    }
+
+    #[test]
+    fn dont_add_is_remembered_and_not_now_is_not() {
+        let mut silo = library();
+        silo.offer_prompt(vec![candidate("Hades"), candidate("Celeste")]);
+        std::mem::drop(silo.update(Message::PromptIgnore));
+        assert_eq!(
+            silo.settings
+                .discovery
+                .store
+                .decisions
+                .get("hades")
+                .map(|decision| decision.state.as_str()),
+            Some("ignored")
+        );
+        assert_eq!(
+            silo.prompt()
+                .and_then(|prompt| prompt.current().map(|c| c.name.as_str())),
+            Some("Celeste"),
+            "the next candidate is asked about"
+        );
+
+        std::mem::drop(silo.update(Message::PromptLater));
+        assert!(silo.prompt().is_none());
+        assert!(
+            !silo
+                .settings
+                .discovery
+                .store
+                .decisions
+                .contains_key("celeste"),
+            "Not Now records nothing, so it is offered another time"
+        );
+    }
+
+    #[test]
+    fn the_last_answer_closes_the_prompt() {
+        let mut silo = library();
+        silo.offer_prompt(vec![candidate("Hades")]);
+        std::mem::drop(silo.update(Message::PromptIgnore));
+        assert!(silo.prompt().is_none());
+    }
+
+    #[test]
+    fn escape_dismisses_the_prompt_before_anything_else() {
+        let mut silo = library();
+        silo.offer_prompt(vec![candidate("Hades")]);
+        step(&mut silo, UiAction::Back);
+        assert!(silo.prompt().is_none());
+        assert_eq!(silo.route(), Route::Library, "the library is untouched");
+        assert!(silo.selected().is_some());
+    }
+
+    #[test]
+    fn the_startup_scan_waits_for_the_setup_and_for_folders() {
+        let mut plain = library();
+        let task = plain.update(Message::StartupScan);
+        std::mem::drop(task);
+        assert!(
+            !plain.settings.discovery.scanning,
+            "no folders means no scan"
+        );
+
+        let mut empty = state_with(Vec::new());
+        empty
+            .settings
+            .discovery
+            .store
+            .add_folder("C:\\Games".to_string());
+        std::mem::drop(empty.update(Message::StartupScan));
+        assert!(
+            !empty.settings.discovery.scanning,
+            "the setup owns the first screen"
+        );
     }
 
     #[test]

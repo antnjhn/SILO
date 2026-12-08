@@ -22,6 +22,7 @@ pub mod launch;
 pub mod navigation;
 pub mod onboarding;
 pub mod persistence;
+pub mod prompt;
 pub mod rail;
 pub mod removal;
 pub mod settings;

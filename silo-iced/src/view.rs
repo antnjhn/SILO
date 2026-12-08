@@ -298,6 +298,11 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
         base = base.push(onboarding_overlay(state, viewport));
     }
 
+    // `#discovery-overlay`: the "new game found" card.
+    if state.prompt().is_some() {
+        base = base.push(prompt_overlay(state, viewport));
+    }
+
     // `#titlebar` is the topmost layer of the shell: a 36px drag surface with the
     // wordmark and the three window controls over it.
     base = base.push(titlebar(viewport));
@@ -572,6 +577,135 @@ fn onboarding_button(label: &'static str, message: Message) -> Element<'static, 
             },
             ..button::Style::default()
         })
+        .into()
+}
+
+/// `#discovery-overlay`: one scan candidate, with Add, Don't Add and Not Now.
+fn prompt_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Message> {
+    let Some(prompt) = state.prompt() else {
+        return Space::new().width(Length::Fill).height(Length::Fill).into();
+    };
+    let Some(candidate) = prompt.current() else {
+        return Space::new().width(Length::Fill).height(Length::Fill).into();
+    };
+    use crate::app::Message as M;
+
+    let initial = candidate
+        .name
+        .trim()
+        .chars()
+        .next()
+        .map(|first| first.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string());
+    let art = container(
+        text(initial)
+            .size(40)
+            .font(crate::ui_font(iced::font::Weight::Black))
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.35)),
+    )
+    .width(Length::Fixed(92.0))
+    .height(Length::Fixed(92.0))
+    .align_x(Alignment::Center)
+    .align_y(Alignment::Center)
+    .style(|_: &Theme| container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.35))),
+        border: Border {
+            radius: 10.0.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    });
+
+    let mut copy: Vec<Element<'a, Message>> = vec![
+        text("New game found")
+            .size(10)
+            .font(crate::mono_font())
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.45))
+            .into(),
+        text(candidate.name.clone())
+            .size(24)
+            .font(crate::ui_font(iced::font::Weight::Bold))
+            .color(TEXT)
+            .into(),
+        text(candidate.exe_path.clone())
+            .size(11)
+            .color(FAINT)
+            .into(),
+    ];
+    if let Some(folder) = prompt.folder_line() {
+        copy.push(text(folder).size(11).color(FAINT).into());
+    }
+    if let Some(progress) = prompt.progress_line() {
+        copy.push(
+            text(progress)
+                .size(10)
+                .font(crate::mono_font())
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.45))
+                .into(),
+        );
+    }
+    copy.push(
+        text("Add this game to your SILO library?")
+            .size(12)
+            .color(MUTED)
+            .into(),
+    );
+
+    let actions = iced::widget::row![
+        onboarding_button("Add", M::PromptAdd),
+        onboarding_button("Don't Add", M::PromptIgnore),
+        onboarding_button("Not Now", M::PromptLater),
+    ]
+    .spacing(8);
+
+    let card = container(
+        iced::widget::column![
+            iced::widget::row![
+                art,
+                iced::widget::column(copy).spacing(8).width(Length::Fill),
+            ]
+            .spacing(16)
+            .align_y(Alignment::Start),
+            actions,
+        ]
+        .spacing(16),
+    )
+    .width(Length::Fixed(560.0))
+    .padding(24)
+    .style(|_: &Theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(0.055, 0.055, 0.065))),
+        border: Border {
+            color: HAIRLINE,
+            width: 1.0,
+            radius: 16.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.6),
+            offset: iced::Vector::new(0.0, 18.0),
+            blur_radius: 48.0,
+        },
+        ..container::Style::default()
+    });
+
+    Stack::new()
+        .push(
+            container(Space::new().width(Length::Fill).height(Length::Fill))
+                .width(Length::Fixed(viewport.width))
+                .height(Length::Fixed(viewport.height))
+                .style(|_: &Theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.55))),
+                    ..container::Style::default()
+                }),
+        )
+        .push(
+            container(card)
+                .width(Length::Fixed(viewport.width))
+                .height(Length::Fixed(viewport.height))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
         .into()
 }
 
