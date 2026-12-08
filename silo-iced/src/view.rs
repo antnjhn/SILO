@@ -2472,23 +2472,24 @@ fn nav_item(
     // `.topnav-item::after`: a 26px, 2px bar at the item's bottom edge, two
     // pixels above it. It is absolutely placed in the reference, so it sits on
     // the 60px box instead of making it 62px tall.
-    let bar = container(
-        Space::new()
-            .width(Length::Fixed(if current { 26.0 } else { 0.0 }))
-            .height(Length::Fixed(2.0)),
-    )
-    .width(Length::Fixed(60.0))
-    .height(Length::Fixed(60.0))
-    .align_x(Alignment::Center)
-    .align_y(Alignment::End)
-    .padding(Padding {
-        bottom: 2.0,
-        ..Padding::ZERO
-    })
-    .style(move |_: &Theme| container::Style {
-        background: Some(Background::Color(Color { a: fade, ..ACCENT })),
-        ..container::Style::default()
-    });
+    // Only the 26×2 strip is painted: the box that places it stays transparent,
+    // or the accent would fill the whole 60×60 hit area.
+    let strip = container(Space::new())
+        .width(Length::Fixed(if current { 26.0 } else { 0.0 }))
+        .height(Length::Fixed(2.0))
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(Color { a: fade, ..ACCENT })),
+            ..container::Style::default()
+        });
+    let bar = container(strip)
+        .width(Length::Fixed(60.0))
+        .height(Length::Fixed(60.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::End)
+        .padding(Padding {
+            bottom: 2.0,
+            ..Padding::ZERO
+        });
 
     Stack::new()
         .push(icon)
