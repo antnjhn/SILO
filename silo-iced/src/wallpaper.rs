@@ -245,3 +245,42 @@ mod tests {
         assert_eq!(wallpaper.layers(), [(None, 0.0), (None, 0.0)]);
     }
 }
+
+/// Move `current` towards `target` by `step`, landing exactly on the target.
+///
+/// `body::before` cross-fades its opacity over 400ms; at 60 frames a second that
+/// is one twenty-fourth of the distance per frame, with the last step snapping so
+/// the value does not creep towards the target forever.
+pub fn approach(current: f32, target: f32, step: f32) -> f32 {
+    if (target - current).abs() <= step {
+        target
+    } else if current < target {
+        current + step
+    } else {
+        current - step
+    }
+}
+
+#[cfg(test)]
+mod halo_tests {
+    use super::approach;
+
+    #[test]
+    fn one_twenty_fourth_per_frame_reaches_the_target_in_four_hundred_ms() {
+        let mut value = 1.0f32;
+        let mut frames = 0;
+        while value != 0.0 && frames < 120 {
+            value = approach(value, 0.0, 1.0 / 24.0);
+            frames += 1;
+        }
+        assert_eq!(value, 0.0);
+        assert_eq!(frames, 24, "400ms at 60 frames a second");
+    }
+
+    #[test]
+    fn the_value_never_passes_its_target() {
+        assert_eq!(approach(0.0, 1.0, 0.5), 0.5);
+        assert_eq!(approach(0.9, 1.0, 0.5), 1.0);
+        assert_eq!(approach(0.2, 0.0, 0.5), 0.0);
+    }
+}

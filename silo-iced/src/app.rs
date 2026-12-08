@@ -880,6 +880,9 @@ pub struct Silo {
     prompt: Option<crate::prompt::PromptState>,
     /// The statistic preview, while the pointer is over a statistic.
     popover: Option<StatPopover>,
+    /// `body::before`'s opacity: 1 when no artwork covers the window, 0 when a
+    /// wallpaper does. The change crosses over 400ms rather than cutting.
+    halo: f32,
     /// The filter the library is showing.
     category: crate::categories::Category,
     /// The category rail, while it is on screen.
@@ -991,6 +994,7 @@ impl Silo {
             onboarding: None,
             prompt: None,
             popover: None,
+            halo: 1.0,
             category: crate::categories::Category::AllGames,
             wheel: None,
             add: None,
@@ -1182,6 +1186,21 @@ impl Silo {
         self.popover
     }
 
+    /// How strong the navy halo that stands in for artwork is right now.
+    pub fn halo(&self) -> f32 {
+        self.halo
+    }
+
+    /// The halo belongs only under a window with no artwork on it, so a game
+    /// with a wallpaper fades it out; an empty shelf or a failed load fades it in.
+    fn halo_target(&self) -> f32 {
+        let painted = self
+            .wallpaper_layers()
+            .iter()
+            .any(|(handle, alpha)| handle.is_some() && *alpha > 0.0);
+        if painted { 0.0 } else { 1.0 }
+    }
+
     /// The "new game found" prompt, while it is asking about a scan result.
     pub fn prompt(&self) -> Option<&crate::prompt::PromptState> {
         self.prompt.as_ref()
@@ -1279,6 +1298,7 @@ impl Silo {
         // Frames are only wanted while something is actually moving: the
         // wallpaper fade, a hold gesture, or the top navigation's reveal.
         let animating = self.wallpaper.is_animating()
+            || self.halo != self.halo_target()
             || self.wheel.map(|wheel| wheel.animating()).unwrap_or(false)
             || self.keyboard_hold.is_some()
             || self.topnav.is_open()
@@ -1770,6 +1790,9 @@ impl Silo {
                 // The wallpaper crossfade runs on the same frame clock, over
                 // the reference's 600ms.
                 self.wallpaper.tick(1.0 / 60.0);
+                // `body::before`'s 400ms opacity transition: a twenty-fourth of
+                // the distance each frame, snapping on the last one.
+                self.halo = crate::wallpaper::approach(self.halo, self.halo_target(), 1.0 / 24.0);
                 if let Some(started) = self.keyboard_hold {
                     if self.hold.is_none() {
                         // The gesture was cancelled elsewhere (Back, leaving
@@ -6811,6 +6834,20 @@ mod tests {
             install_dir: format!("C:\\Games\\{name}"),
             folder: "C:\\Games".to_string(),
         }
+    }
+
+    #[test]
+    fn the_halo_crosses_over_four_hundred_ms() {
+        let mut silo = library();
+        // No wallpaper in the fixture, so the navy halo is what is showing.
+        assert_eq!(silo.halo_target(), 1.0);
+        silo.halo = 0.0;
+        std::mem::drop(silo.update(Message::Tick));
+        assert!(
+            silo.halo() > 0.0,
+            "the first frame moves towards the target"
+        );
+        assert!(silo.halo() < 1.0, "and does not arrive in one frame");
     }
 
     #[test]

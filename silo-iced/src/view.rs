@@ -241,7 +241,7 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
             .width(Length::Fixed(viewport.width))
             .height(Length::Fixed(viewport.height))
             .style(|_: &Theme| container::Style {
-                background: Some(Background::Gradient(backdrop_gradient())),
+                background: Some(Background::Gradient(backdrop_gradient(state.halo()))),
                 ..container::Style::default()
             }),
     );
@@ -1097,15 +1097,18 @@ fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Messa
 /// The reference paints it as a radial gradient; Iced 0.14 only draws linear
 /// ones, so its colour ramp (dark, navy, indigo, dark) is laid out vertically and
 /// labelled as an approximation.
-fn backdrop_gradient() -> Gradient {
+fn backdrop_gradient(alpha: f32) -> Gradient {
+    // `body::before`'s 400ms opacity transition reaches this alpha, which is
+    // what makes the halo fade in and out under a wallpaper instead of cutting.
+    let a = alpha.clamp(0.0, 1.0);
     let linear = iced::gradient::Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0.0, Color::from_rgb(0.020, 0.024, 0.039))
-        .add_stop(0.20, Color::from_rgb(0.020, 0.024, 0.039))
-        .add_stop(0.42, Color::from_rgb(0.043, 0.118, 0.290))
-        .add_stop(0.58, Color::from_rgb(0.071, 0.129, 0.353))
-        .add_stop(0.74, Color::from_rgb(0.102, 0.086, 0.337))
-        .add_stop(0.88, Color::from_rgb(0.039, 0.063, 0.188))
-        .add_stop(1.0, Color::from_rgb(0.020, 0.024, 0.039));
+        .add_stop(0.0, Color::from_rgba(0.020, 0.024, 0.039, a))
+        .add_stop(0.20, Color::from_rgba(0.020, 0.024, 0.039, a))
+        .add_stop(0.42, Color::from_rgba(0.043, 0.118, 0.290, a))
+        .add_stop(0.58, Color::from_rgba(0.071, 0.129, 0.353, a))
+        .add_stop(0.74, Color::from_rgba(0.102, 0.086, 0.337, a))
+        .add_stop(0.88, Color::from_rgba(0.039, 0.063, 0.188, a))
+        .add_stop(1.0, Color::from_rgba(0.020, 0.024, 0.039, a));
     Gradient::Linear(linear)
 }
 
