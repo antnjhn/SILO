@@ -5085,20 +5085,34 @@ fn instructions(state: &Silo) -> Element<'_, Message> {
     // finished: it is the one fact the user needs from outside the library.
     // The hold line takes the place of the dock notice, so starting a hold does
     // not add a line and shift the layout.
+    if let Some(progress) = state.hold_progress() {
+        // `.uninstall-hold-key`: the ring closes as the hold runs, then the
+        // percentage, so the gesture is legible without reading the number.
+        return iced::widget::column![
+            hint,
+            iced::widget::row![
+                crate::holdring::hold_ring(progress, 14.0),
+                text(format!(
+                    "Hold to delete — {}%  ·  release to cancel",
+                    (progress * 100.0).round() as u32
+                ))
+                .size(11)
+                .color(FAINT),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(6)
+        .into();
+    }
     let secondary = if let Some(status) = state.launch_status() {
         status.line()
     } else {
-        match state.hold_progress() {
-            Some(progress) => format!(
-                "Delete hold {}% — release to cancel.",
-                (progress * 100.0).round() as u32
-            ),
-            None => state
-                .dock_availability(state.dock_action())
-                .reason()
-                .unwrap_or("This action is ready.")
-                .to_string(),
-        }
+        state
+            .dock_availability(state.dock_action())
+            .reason()
+            .unwrap_or("This action is ready.")
+            .to_string()
     };
 
     iced::widget::column![hint, text(secondary).size(11).color(FAINT)]

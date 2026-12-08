@@ -18,6 +18,7 @@ pub mod categories;
 pub mod controller;
 pub mod format;
 pub mod game_actions;
+pub mod holdring;
 pub mod launch;
 pub mod navigation;
 pub mod onboarding;
