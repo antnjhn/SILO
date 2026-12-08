@@ -54,6 +54,8 @@ pub enum UiAction {
     ConfirmDelete,
     /// Open the native settings screen.
     OpenSettings,
+    /// Open the category rail over the library (C, the reference's accelerator).
+    OpenCategories,
     /// Save the settings draft (Ctrl+S).
     SaveSettings,
     Quit,
@@ -73,6 +75,12 @@ pub fn action_for_key(key: &Key, modifiers: Modifiers) -> Option<UiAction> {
         Key::Named(key::Named::Enter) => Some(UiAction::Select),
         Key::Named(key::Named::Space) => Some(UiAction::Select),
         Key::Named(key::Named::Escape) => Some(UiAction::Back),
+        // C opens the category rail, matching the controller's left shoulder.
+        Key::Character(character)
+            if !modifiers.control() && character.eq_ignore_ascii_case("c") =>
+        {
+            Some(UiAction::OpenCategories)
+        }
         // F1 is the settings screen's accelerator; the header button and the
         // controller's Start button reach the same action.
         Key::Named(key::Named::F1) => Some(UiAction::OpenSettings),

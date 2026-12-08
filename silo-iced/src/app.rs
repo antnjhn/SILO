@@ -512,6 +512,14 @@ pub enum Message {
     ManagerDeleteAll {
         game_id: String,
     },
+    /// A dot on the category strip was clicked.
+    CategoryPicked(usize),
+    /// The rail moved one entry.
+    WheelStep(isize),
+    /// The focused entry was chosen.
+    WheelChoose,
+    /// The rail was dismissed without choosing.
+    WheelCancel,
     /// One uninstaller row was clicked.
     RemovalOffer(usize),
     /// The deletion plan was built, or refused.
@@ -693,6 +701,41 @@ struct ActiveLaunch {
     checkpointed_seconds: u64,
 }
 
+/// The category rail while it is on screen: where it has travelled to, and
+/// where it is heading. The difference is the animation.
+#[derive(Debug, Clone, Copy)]
+pub struct WheelRail {
+    pub pos: f32,
+    pub target: f32,
+}
+
+impl WheelRail {
+    pub fn new(index: usize) -> Self {
+        Self {
+            pos: index as f32,
+            target: index as f32,
+        }
+    }
+
+    pub fn animating(&self) -> bool {
+        (self.target - self.pos).abs() > 0.004
+    }
+
+    /// One frame of the reference's 480ms easing, advanced per frame.
+    pub fn advance(&mut self) {
+        let distance = (self.target - self.pos).abs();
+        // 480ms at 60Hz is ~29 frames; the step closes ~12% each frame and the
+        // travel helper snaps the last few thousandths exactly onto the target.
+        let step = if distance > 2.0 { 0.18 } else { 0.24 };
+        self.pos = crate::categories::travel(self.pos, self.target, step);
+    }
+
+    /// The entry the rail will settle on.
+    pub fn index(&self) -> usize {
+        self.target.round().max(0.0) as usize
+    }
+}
+
 /// Advanced → Backup Manager: the whole library's archives, newest first.
 #[derive(Debug, Clone, Default)]
 pub struct BackupManagerState {
@@ -769,6 +812,10 @@ pub struct Silo {
     launch_status: Option<LaunchStatus>,
     /// Advanced → Backup Manager: every archive in the library, while open.
     manager: Option<BackupManagerState>,
+    /// The filter the library is showing.
+    category: crate::categories::Category,
+    /// The category rail, while it is on screen.
+    wheel: Option<WheelRail>,
     /// The Edit dialog's values while it is open.
     edit: Option<EditDraft>,
     /// The Add game page's values while it is open. It is the same draft shape
@@ -864,6 +911,8 @@ impl Silo {
             launch_status: None,
             edit: None,
             manager: None,
+            category: crate::categories::Category::AllGames,
+            wheel: None,
             add: None,
             topnav: TopNav::new(std::time::Instant::now()),
             nav_fade: 0.0,
@@ -1043,6 +1092,30 @@ impl Silo {
         self.manager.as_ref()
     }
 
+    /// The filter the library is showing.
+    pub fn category(&self) -> &crate::categories::Category {
+        &self.category
+    }
+
+    /// Every category the strip and the rail offer.
+    pub fn categories(&self) -> Vec<crate::categories::Category> {
+        crate::categories::categories(&self.games)
+    }
+
+    /// The rail, while it is on screen.
+    pub fn wheel(&self) -> Option<WheelRail> {
+        self.wheel
+    }
+
+    /// The library's order, filtered by the chosen category.
+    pub fn order(&self) -> Vec<usize> {
+        self.sort
+            .order(&self.games)
+            .into_iter()
+            .filter(|index| self.category.matches(&self.games[*index]))
+            .collect()
+    }
+
     /// The artwork picker's state, drawn inside the Add game page.
     pub fn art_picker(&self) -> &ArtPicker {
         &self.art_picker
@@ -1098,6 +1171,7 @@ impl Silo {
         // Frames are only wanted while something is actually moving: the
         // wallpaper fade, a hold gesture, or the top navigation's reveal.
         let animating = self.wallpaper.is_animating()
+            || self.wheel.map(|wheel| wheel.animating()).unwrap_or(false)
             || self.keyboard_hold.is_some()
             || self.topnav.is_open()
             || self.nav_fade > 0.0;
@@ -1181,6 +1255,18 @@ impl Silo {
                     },
                     Message::BackupManagerChanged,
                 )
+            }
+            Message::CategoryPicked(index) => self.set_category(index),
+            Message::WheelStep(delta) => {
+                self.step_wheel(delta);
+                Task::none()
+            }
+            Message::WheelChoose => {
+                self.set_category(self.wheel.map(|wheel| wheel.index()).unwrap_or(0))
+            }
+            Message::WheelCancel => {
+                self.wheel = None;
+                Task::none()
             }
             Message::ManagerDeleteAll { game_id } => {
                 let root = self.repository.root().join("backups");
@@ -1294,6 +1380,31 @@ impl Silo {
                 }
                 if matches!(key, keyboard::Key::Named(keyboard::key::Named::Delete)) {
                     return self.begin_keyboard_delete_hold();
+                }
+                // The category rail owns the arrow keys and Enter while it is up,
+                // exactly as the reference's overlay does; every other key is
+                // ignored rather than falling through to the library.
+                if self.wheel.is_some() {
+                    use keyboard::key::Named;
+                    match key {
+                        keyboard::Key::Named(Named::ArrowUp) => {
+                            self.step_wheel(-1);
+                            return Task::none();
+                        }
+                        keyboard::Key::Named(Named::ArrowDown) => {
+                            self.step_wheel(1);
+                            return Task::none();
+                        }
+                        keyboard::Key::Named(Named::Enter) | keyboard::Key::Named(Named::Space) => {
+                            let index = self.wheel.map(|wheel| wheel.index()).unwrap_or(0);
+                            return self.set_category(index);
+                        }
+                        keyboard::Key::Named(Named::Escape) => {
+                            self.wheel = None;
+                            return Task::none();
+                        }
+                        _ => return Task::none(),
+                    }
                 }
                 let action = action_for_key(&key, modifiers);
                 if trace_input() {
@@ -1505,6 +1616,11 @@ impl Silo {
                     self.nav_fade -= NAV_STEP;
                 }
                 self.topnav.tick(std::time::Instant::now());
+                // The category rail travels on the same frame clock, closing
+                // the reference's 480ms with a per-frame step.
+                if let Some(wheel) = self.wheel.as_mut() {
+                    wheel.advance();
+                }
                 // The wallpaper crossfade runs on the same frame clock, over
                 // the reference's 600ms.
                 self.wallpaper.tick(1.0 / 60.0);
@@ -1543,7 +1659,7 @@ impl Silo {
         silo_platform::library_snapshots::rotate(self.repository.root());
         self.games = loaded.games;
         self.warning = loaded.warning;
-        self.focus = self.sort.order(&self.games).first().copied();
+        self.focus = self.order().first().copied();
         // The empty library is the one case where the navigation cannot hide:
         // it is the only way into the app.
         self.topnav
@@ -1577,6 +1693,7 @@ impl Silo {
             // The settings screen owns navigation while it is the visible route;
             // its rows are the only focusable controls there.
             UiAction::OpenSettings => return self.open_settings(),
+            UiAction::OpenCategories => return self.open_categories(),
             UiAction::SaveSettings => return self.persist_settings(),
             _ if self.nav.route() == Route::Settings && !self.nav.is_modal_open() => {
                 return self.settings_action(action);
@@ -2001,6 +2118,53 @@ impl Silo {
             async move { silo_platform::backup_manager::all_backups(&root, &games) },
             Message::BackupManagerLoaded,
         )
+    }
+
+    /// Open the category rail over the library, at the current filter.
+    fn open_categories(&mut self) -> Task<Message> {
+        if self.nav.is_modal_open()
+            || self.nav.route() != Route::Library
+            || self.games.is_empty()
+            || self.mode() != LibraryMode::Browsing
+        {
+            return Task::none();
+        }
+        let categories = self.categories();
+        let index = categories
+            .iter()
+            .position(|category| *category == self.category)
+            .unwrap_or(0);
+        self.wheel = Some(WheelRail::new(index));
+        Task::none()
+    }
+
+    /// Move the rail one entry; the ends are hard, as the reference's are.
+    fn step_wheel(&mut self, delta: isize) {
+        let last = self.categories().len().saturating_sub(1);
+        if let Some(wheel) = self.wheel.as_mut() {
+            let next = (wheel.index() as isize + delta).clamp(0, last as isize);
+            wheel.target = next as f32;
+        }
+    }
+
+    /// Choose one category, then put the library back in view. The selection
+    /// follows the filter: if the focused game is not in it, the first that is
+    /// takes the focus.
+    fn set_category(&mut self, index: usize) -> Task<Message> {
+        let categories = self.categories();
+        let Some(category) = categories.get(index).cloned() else {
+            return Task::none();
+        };
+        self.wheel = None;
+        if category == self.category {
+            return Task::none();
+        }
+        self.category = category;
+        let order = self.order();
+        if !self.focus.is_some_and(|focus| order.contains(&focus)) {
+            self.focus = order.first().copied();
+        }
+        Task::none()
     }
 
     /// Read every archive back and report what would not open.
@@ -4196,7 +4360,7 @@ impl Silo {
         }
         // Stepping follows the order the user chose in the sort control, not
         // the file's stored order.
-        let order = self.sort.order(&self.games);
+        let order = self.order();
         let len = order.len() as isize;
         let current = self
             .focus
@@ -6230,6 +6394,107 @@ mod tests {
 
         std::mem::drop(silo.update(Message::ShellOpened(Ok(()))));
         assert!(silo.settings().error.is_none(), "a success clears it");
+    }
+
+    fn tagged_backend(id: &str, name: &str, tags: &[&str], favorite: bool) -> Game {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": name,
+            "tags": tags,
+            "favorite": favorite,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn c_opens_the_category_rail_and_it_starts_on_the_current_filter() {
+        let mut silo = library();
+        step(&mut silo, UiAction::OpenCategories);
+        let wheel = silo.wheel().expect("the rail is up");
+        assert_eq!(wheel.index(), 0);
+        assert!(!wheel.animating());
+    }
+
+    #[test]
+    fn the_rail_moves_one_entry_at_a_time_and_stops_at_the_ends() {
+        let mut silo = library();
+        step(&mut silo, UiAction::OpenCategories);
+        std::mem::drop(silo.update(Message::WheelStep(2)));
+        assert_eq!(silo.wheel().map(|wheel| wheel.index()), Some(2));
+        std::mem::drop(silo.update(Message::WheelStep(-9)));
+        assert_eq!(silo.wheel().map(|wheel| wheel.index()), Some(0));
+        std::mem::drop(silo.update(Message::WheelStep(9)));
+        assert_eq!(
+            silo.wheel().map(|wheel| wheel.index()),
+            Some(silo.categories().len() - 1),
+            "the last entry, never wrapped"
+        );
+    }
+
+    #[test]
+    fn choosing_a_tag_filters_the_library_and_moves_the_focus() {
+        let games = vec![
+            tagged_backend("one", "First", &["Action"], false),
+            tagged_backend("two", "Second", &["Puzzle"], false),
+        ];
+        let mut silo = state_with(games);
+        let categories = silo.categories();
+        let tag = categories
+            .iter()
+            .position(|category| *category == crate::categories::Category::Tag("Puzzle".into()))
+            .expect("Puzzle is offered");
+        silo.focus = Some(0);
+        std::mem::drop(silo.update(Message::CategoryPicked(tag)));
+        assert_eq!(
+            silo.category(),
+            &crate::categories::Category::Tag("Puzzle".into())
+        );
+        assert!(silo.wheel().is_none(), "choosing closes the rail");
+        assert_eq!(
+            silo.order(),
+            vec![1],
+            "only the game in the category is left"
+        );
+        assert_eq!(silo.selected().map(|game| game.id.as_str()), Some("two"));
+    }
+
+    #[test]
+    fn a_category_with_no_games_shows_an_empty_library() {
+        let mut silo = library();
+        let categories = silo.categories();
+        // Tags are absent, so only the three fixed entries exist; Favorites has
+        // nothing in it because no fixture game is a favourite.
+        let favorites = categories
+            .iter()
+            .position(|category| *category == crate::categories::Category::Favorites)
+            .expect("Favorites is always offered");
+        std::mem::drop(silo.update(Message::CategoryPicked(favorites)));
+        assert!(silo.order().is_empty());
+        assert!(silo.selected().is_none(), "nothing can stay selected");
+    }
+
+    #[test]
+    fn escape_closes_the_rail_without_changing_the_library() {
+        let mut silo = library();
+        step(&mut silo, UiAction::OpenCategories);
+        std::mem::drop(silo.update(Message::WheelCancel));
+        assert!(silo.wheel().is_none());
+        assert_eq!(silo.category(), &crate::categories::Category::AllGames);
+        assert_eq!(silo.order().len(), 3);
+    }
+
+    #[test]
+    fn the_rail_is_not_opened_over_a_dialog_or_from_the_details_page() {
+        let mut silo = library();
+        step(&mut silo, UiAction::NavigateRight);
+        assert_eq!(silo.mode(), LibraryMode::Details);
+        step(&mut silo, UiAction::OpenCategories);
+        assert!(silo.wheel().is_none(), "details is not the browsing layer");
+
+        step(&mut silo, UiAction::Back);
+        step(&mut silo, UiAction::OpenSettings);
+        step(&mut silo, UiAction::OpenCategories);
+        assert!(silo.wheel().is_none(), "settings is not the library");
     }
 
     #[test]

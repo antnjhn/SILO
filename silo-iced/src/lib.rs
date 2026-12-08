@@ -14,6 +14,7 @@ pub mod app;
 pub mod app_paths;
 pub mod artpicker;
 pub mod artwork;
+pub mod categories;
 pub mod controller;
 pub mod format;
 pub mod game_actions;

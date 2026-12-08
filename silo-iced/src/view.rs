@@ -262,17 +262,34 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
     // it resolves against infinity and the interface drew past the window's
     // right and bottom edges. The content is therefore given the viewport's
     // exact size.
-    base = base.push(
-        container(content(state, metrics))
-            .width(Length::Fixed(viewport.width))
-            .height(Length::Fixed(viewport.height)),
-    );
+    // While the category rail is up the library steps out of the foreground,
+    // as `body.categories-open` does in the reference: nothing of the previous
+    // screen is read through the category labels.
+    if state.wheel().is_none() {
+        base = base.push(
+            container(content(state, metrics))
+                .width(Length::Fixed(viewport.width))
+                .height(Length::Fixed(viewport.height)),
+        );
+    }
 
     // The navigation sits above the content but below a dialog: it is an
     // overlay, so revealing it never reflows the artwork. Fully hidden it is left
     // out of the tree entirely, otherwise its buttons would still take clicks.
     if state.nav_fade() > 0.0 {
         base = base.push(topnav(state, viewport));
+    }
+
+    // `#categories-panel`: the compact strip that reports the filter and is the
+    // pointer's way to change it. It belongs to the library page only.
+    if state.route() == Route::Library && !state.games().is_empty() {
+        base = base.push(category_strip(state, viewport));
+    }
+
+    // `#category-wheel-overlay` sits under the titlebar, like every other
+    // overlay: the window controls stay reachable while the rail is up.
+    if state.wheel().is_some() {
+        base = base.push(wheel_overlay(state, viewport));
     }
 
     // `#titlebar` is the topmost layer of the shell: a 36px drag surface with the
@@ -302,6 +319,208 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
             .height(Length::Fill)
             .into(),
     }
+}
+
+/// `.wheel-backdrop`'s colour ramp, as a left-to-right gradient.
+fn wheel_wash() -> Gradient {
+    let linear = iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
+        .add_stop(0.00, Color::from_rgba(0.0, 0.0, 0.0, 0.80))
+        .add_stop(0.24, Color::from_rgba(0.0, 0.0, 0.0, 0.60))
+        .add_stop(0.44, Color::from_rgba(0.0, 0.0, 0.0, 0.34))
+        .add_stop(0.62, Color::from_rgba(0.0, 0.0, 0.0, 0.13))
+        .add_stop(0.84, Color::from_rgba(0.0, 0.0, 0.0, 0.0));
+    Gradient::Linear(linear)
+}
+
+/// `#categories-panel`: one 14px dot per category, the active one filled with
+/// the accent, vertically centred down the left edge.
+fn category_strip(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
+    let categories = state.categories();
+    let dots = categories
+        .iter()
+        .enumerate()
+        .map(|(index, category)| {
+            let active = category == state.category();
+            let fill = if active {
+                Color::WHITE
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.15)
+            };
+            let line = if active {
+                Color::WHITE
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.25)
+            };
+            button(
+                Space::new()
+                    .width(Length::Fixed(14.0))
+                    .height(Length::Fixed(14.0)),
+            )
+            .padding(0)
+            .on_press(Message::CategoryPicked(index))
+            .style(move |_theme: &Theme, status| button::Style {
+                background: Some(Background::Color(match status {
+                    button::Status::Hovered | button::Status::Pressed if !active => {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.35)
+                    }
+                    _ => fill,
+                })),
+                border: Border {
+                    color: line,
+                    width: 2.0,
+                    radius: 7.0.into(),
+                },
+                ..button::Style::default()
+            })
+            .into()
+        })
+        .collect::<Vec<Element<'_, Message>>>();
+
+    // 14px dots with a 14px gap, `left: 10px`, centred down the window.
+    container(iced::widget::column(dots).spacing(14))
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .padding(Padding {
+            top: (viewport.height - (categories.len() as f32 * 28.0)).max(0.0) / 2.0,
+            left: 10.0,
+            ..Padding::ZERO
+        })
+        .align_y(Alignment::Start)
+        .into()
+}
+
+/// `#category-wheel-overlay`: the curved rail of category labels.
+///
+/// The reference positions every entry from its distance to the focus with one
+/// formula ([`Curve`]); the same formula decides the offset here, and the entry
+/// is drawn at that offset inside a full-window container.
+fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Message> {
+    use crate::categories::Curve;
+
+    let Some(wheel) = state.wheel() else {
+        return Space::new().width(Length::Fill).height(Length::Fill).into();
+    };
+    let categories = state.categories();
+    let height = Curve::RAIL_HEIGHT;
+    let mut rail = Stack::new();
+
+    // `.wheel-backdrop`: a wide wash that is strongest under the rail and
+    // dissolves into the artwork, so the labels are never read over a bright
+    // image and the picture is never cut into a black rectangle. The reference
+    // paints it as a radial gradient; Iced paints linear ones, so the same stops
+    // are laid out left to right, which is where its asymmetry already points.
+    rail = rail.push(
+        container(Space::new().width(Length::Fill).height(Length::Fill))
+            .width(Length::Fixed(viewport.width))
+            .height(Length::Fixed(viewport.height))
+            .style(|_: &Theme| container::Style {
+                background: Some(Background::Gradient(wheel_wash())),
+                ..container::Style::default()
+            }),
+    );
+
+    for (index, category) in categories.iter().enumerate() {
+        let rel = index as f32 - wheel.pos;
+        if !Curve::visible(rel) {
+            continue;
+        }
+        let scale = Curve::scale(rel);
+        let opacity = Curve::opacity(rel);
+        let focused = Curve::focused(rel);
+        let x = Curve::x(rel);
+        let y = Curve::y(rel, height);
+        let entries = iced::widget::row![
+            text(category.label())
+                .size(Curve::LABEL_SIZE * scale)
+                .font(crate::ui_font(iced::font::Weight::Black))
+                // The rail fades with distance; the colour carries the opacity
+                // because a layout does not have one of its own.
+                .color(if focused {
+                    Color::WHITE
+                } else {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.86 * opacity)
+                }),
+            iced::widget::container(
+                text(category.count(state.games()).to_string())
+                    .size(Curve::COUNT_SIZE)
+                    .font(crate::ui_font(iced::font::Weight::Bold))
+                    .color(if focused {
+                        Color::WHITE
+                    } else {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.72 * opacity)
+                    }),
+            )
+            .padding(Padding {
+                left: Curve::COUNT_GAP,
+                top: 2.0,
+                ..Padding::ZERO
+            }),
+        ]
+        .align_y(Alignment::Center);
+
+        let entry = button(entries)
+            .padding(0)
+            .on_press(Message::WheelStep(
+                (index as isize) - wheel.index() as isize,
+            ))
+            .style(|_theme: &Theme, _status| button::Style {
+                background: None,
+                ..button::Style::default()
+            });
+
+        // One full-window container per entry: the padding is the absolute
+        // offset the curve gives it, and the click stays on the words.
+        rail = rail.push(
+            container(entry)
+                .width(Length::Fixed(viewport.width))
+                .height(Length::Fixed(viewport.height))
+                .padding(Padding {
+                    top: (viewport.height / 2.0 - height / 2.0 + y).max(0.0),
+                    left: x.max(0.0) + 48.0,
+                    ..Padding::ZERO
+                })
+                .align_x(Alignment::Start)
+                .align_y(Alignment::Start),
+        );
+    }
+
+    // `CATEGORY` above the rail and the key hints beneath it.
+    rail = rail.push(
+        container(
+            text("CATEGORY")
+                .size(11)
+                .font(crate::ui_font(iced::font::Weight::Bold))
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.55)),
+        )
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .padding(Padding {
+            top: 40.0,
+            left: 52.0,
+            ..Padding::ZERO
+        })
+        .align_y(Alignment::Start),
+    );
+    rail = rail.push(
+        container(
+            text("↑↓ NAVIGATE   ·   ENTER SELECT   ·   ESC CANCEL")
+                .size(10)
+                .font(crate::ui_font(iced::font::Weight::Bold))
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.45)),
+        )
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .padding(Padding {
+            top: viewport.height / 2.0 + height / 2.0 + 16.0,
+            left: 60.0,
+            ..Padding::ZERO
+        })
+        .align_y(Alignment::Start),
+    );
+
+    rail.width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .into()
 }
 
 /// `#bg-wallpaper-1` / `#bg-wallpaper-2`: both layers, back to front, each at
@@ -3765,7 +3984,7 @@ fn rail_screen(state: &Silo) -> Element<'_, Message> {
 /// centre and receding in scale and brightness with distance.
 fn rail(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     let geometry = RailGeometry::for_viewport_width(viewport.width);
-    let order = state.sort().order(state.games());
+    let order = state.order();
     let focused = state
         .focus_index()
         .and_then(|focus| order.iter().position(|index| *index == focus))
