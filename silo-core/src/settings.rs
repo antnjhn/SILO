@@ -43,6 +43,11 @@ pub struct Settings {
     pub gaming_mode_release_webview: bool,
     #[serde(rename = "closeBehaviour")]
     pub close_behaviour: CloseBehaviour,
+    /// The four-step first-run setup has been shown and finished or skipped.
+    /// Absent in an older file, which reads as "not shown yet"; the reference
+    /// keeps the same flag in local storage.
+    #[serde(rename = "onboardingDone")]
+    pub onboarding_done: bool,
 }
 
 impl Default for Settings {
@@ -53,6 +58,7 @@ impl Default for Settings {
             show_game_titles: false,
             gaming_mode_release_webview: true,
             close_behaviour: CloseBehaviour::default(),
+            onboarding_done: false,
         }
     }
 }
@@ -246,6 +252,7 @@ mod tests {
             show_game_titles: true,
             gaming_mode_release_webview: false,
             close_behaviour: CloseBehaviour::MinimiseToTray,
+            onboarding_done: true,
         };
         save_settings(&backend, &settings).unwrap();
 
@@ -255,6 +262,7 @@ mod tests {
         assert!(back.show_game_titles);
         assert!(!back.gaming_mode_release_webview);
         assert_eq!(back.close_behaviour, CloseBehaviour::MinimiseToTray);
+        assert!(back.onboarding_done, "the flag round-trips");
 
         let raw = String::from_utf8(backend.get(SETTINGS_FILE).unwrap()).unwrap();
         assert!(

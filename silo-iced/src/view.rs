@@ -292,6 +292,12 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
         base = base.push(wheel_overlay(state, viewport));
     }
 
+    // `#onboarding-overlay`: the first-run setup is the topmost card after the
+    // window controls, and nothing behind it takes input.
+    if state.onboarding().is_some() {
+        base = base.push(onboarding_overlay(state, viewport));
+    }
+
     // `#titlebar` is the topmost layer of the shell: a 36px drag surface with the
     // wordmark and the three window controls over it.
     base = base.push(titlebar(viewport));
@@ -319,6 +325,254 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
             .height(Length::Fill)
             .into(),
     }
+}
+
+/// `#onboarding-overlay`: one flat card with the four-step rail, the step's own
+/// content and its two buttons.
+fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Message> {
+    use crate::onboarding::{STEPS_COUNT, Step};
+
+    let Some(setup) = state.onboarding() else {
+        return Space::new().width(Length::Fill).height(Length::Fill).into();
+    };
+    let step = setup.current();
+    let (quiet, primary) = step.actions();
+
+    // The four pills, then the count spelled out beside them.
+    let mut pills: Vec<Element<'a, Message>> = Vec::new();
+    for number in 1..=STEPS_COUNT {
+        let current = number == step.number();
+        let done = number < step.number();
+        let (background, border) = if current {
+            (Color::WHITE, Color::WHITE)
+        } else if done {
+            (
+                Color::from_rgba(0.42, 0.36, 0.72, 1.0),
+                Color::from_rgba(0.42, 0.36, 0.72, 1.0),
+            )
+        } else {
+            (
+                Color::from_rgba(1.0, 1.0, 1.0, 0.18),
+                Color::from_rgba(1.0, 1.0, 1.0, 0.18),
+            )
+        };
+        pills.push(
+            container(
+                Space::new()
+                    .width(Length::Fixed(26.0))
+                    .height(Length::Fixed(4.0)),
+            )
+            .style(move |_: &Theme| container::Style {
+                background: Some(Background::Color(background)),
+                border: Border {
+                    color: border,
+                    width: 0.0,
+                    radius: 2.0.into(),
+                },
+                ..container::Style::default()
+            })
+            .into(),
+        );
+    }
+    let rail = iced::widget::row(pills)
+        .spacing(6)
+        .push(
+            text(format!("{} of {STEPS_COUNT}", step.number()))
+                .size(10)
+                .color(FAINT),
+        )
+        .align_y(Alignment::Center);
+
+    let mut content: Vec<Element<'a, Message>> = Vec::new();
+    match step {
+        Step::Folders => {
+            let folders = state.discovery_folders();
+            if folders.is_empty() {
+                content.push(
+                    text("No folders yet. Add the one your games are installed in.")
+                        .size(11)
+                        .color(FAINT)
+                        .into(),
+                );
+            } else {
+                for (index, folder) in folders.iter().enumerate() {
+                    content.push(
+                        iced::widget::row![
+                            text(folder.clone())
+                                .size(11)
+                                .color(TEXT)
+                                .width(Length::Fill),
+                            onboarding_button(
+                                "Remove",
+                                Message::Onboarding(crate::app::OnboardingMessage::RemoveFolder(
+                                    index
+                                )),
+                            ),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .into(),
+                    );
+                }
+            }
+            content.push(onboarding_button(
+                "+ Add folder",
+                Message::Onboarding(crate::app::OnboardingMessage::AddFolder),
+            ));
+        }
+        Step::Artwork => {
+            content.push(onboarding_button(
+                "Open steamgriddb.com → profile → API → Get a key ↗",
+                Message::Onboarding(crate::app::OnboardingMessage::OpenKeyPage),
+            ));
+            content.push(
+                iced::widget::text_input("Paste your key", &setup.key)
+                    .id(iced::widget::Id::new("onboarding-key"))
+                    .secure(true)
+                    .size(12)
+                    .padding(6)
+                    .on_input(|value| {
+                        Message::Onboarding(crate::app::OnboardingMessage::KeyChanged(value))
+                    })
+                    .on_submit(Message::Onboarding(crate::app::OnboardingMessage::SaveKey))
+                    .style(page_input_style)
+                    .into(),
+            );
+            content.push(
+                text("You can add or change this later in Settings. Without a key, games are added without artwork.")
+                    .size(10)
+                    .color(FAINT)
+                    .into(),
+            );
+        }
+        Step::Stores => {
+            for store in [
+                silo_platform::stores::Store::Steam,
+                silo_platform::stores::Store::Epic,
+                silo_platform::stores::Store::Gog,
+            ] {
+                content.push(onboarding_button(
+                    match store {
+                        silo_platform::stores::Store::Steam => "Steam",
+                        silo_platform::stores::Store::Epic => "Epic",
+                        silo_platform::stores::Store::Gog => "GOG",
+                    },
+                    Message::Onboarding(crate::app::OnboardingMessage::Import(store)),
+                ));
+            }
+            if let Some(status) = &state.settings().status {
+                content.push(text(status.clone()).size(11).color(MUTED).into());
+            }
+        }
+        Step::Scan => {
+            content.push(
+                text(
+                    setup
+                        .scan_line()
+                        .unwrap_or_else(|| "Scanning the registered folders…".to_string()),
+                )
+                .size(12)
+                .color(TEXT)
+                .into(),
+            );
+        }
+    }
+    if let Some(status) = &setup.status {
+        content.push(text(status.clone()).size(11).color(ACCENT).into());
+    }
+
+    let mut actions: Vec<Element<'a, Message>> = Vec::new();
+    if !quiet.is_empty() {
+        actions.push(onboarding_button(
+            quiet,
+            Message::Onboarding(crate::app::OnboardingMessage::Skip),
+        ));
+    }
+    actions.push(onboarding_button(
+        primary,
+        if step == Step::Scan {
+            Message::Onboarding(crate::app::OnboardingMessage::Close)
+        } else if step == Step::Artwork {
+            Message::Onboarding(crate::app::OnboardingMessage::SaveKey)
+        } else {
+            Message::Onboarding(crate::app::OnboardingMessage::Next)
+        },
+    ));
+
+    let card = container(
+        iced::widget::column![
+            rail,
+            text(step.title())
+                .size(22)
+                .font(crate::ui_font(iced::font::Weight::Bold))
+                .color(TEXT),
+            text(step.description())
+                .size(12)
+                .color(MUTED)
+                .width(Length::Fill),
+            iced::widget::column(content).spacing(10),
+            iced::widget::row(actions).spacing(8),
+        ]
+        .spacing(14),
+    )
+    .width(Length::Fixed(520.0))
+    .padding(26)
+    .style(|_: &Theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(0.055, 0.055, 0.065))),
+        border: Border {
+            color: HAIRLINE,
+            width: 1.0,
+            radius: 16.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.6),
+            offset: iced::Vector::new(0.0, 18.0),
+            blur_radius: 48.0,
+        },
+        ..container::Style::default()
+    });
+
+    Stack::new()
+        .push(
+            container(Space::new().width(Length::Fill).height(Length::Fill))
+                .width(Length::Fixed(viewport.width))
+                .height(Length::Fixed(viewport.height))
+                .style(|_: &Theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.72))),
+                    ..container::Style::default()
+                }),
+        )
+        .push(
+            container(card)
+                .width(Length::Fixed(viewport.width))
+                .height(Length::Fixed(viewport.height))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .into()
+}
+
+/// One of the setup's two buttons, the reference's `.ob-btn`.
+fn onboarding_button(label: &'static str, message: Message) -> Element<'static, Message> {
+    button(text(label).size(11).color(TEXT))
+        .padding([8, 12])
+        .on_press(message)
+        .style(|_theme: &Theme, status| button::Style {
+            background: Some(Background::Color(match status {
+                button::Status::Hovered | button::Status::Pressed => DOCK_HOVER,
+                _ => Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            })),
+            text_color: TEXT,
+            border: Border {
+                color: HAIRLINE,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..button::Style::default()
+        })
+        .into()
 }
 
 /// `.wheel-backdrop`'s colour ramp, as a left-to-right gradient.

@@ -20,6 +20,7 @@ pub mod format;
 pub mod game_actions;
 pub mod launch;
 pub mod navigation;
+pub mod onboarding;
 pub mod persistence;
 pub mod rail;
 pub mod removal;

@@ -512,6 +512,8 @@ pub enum Message {
     ManagerDeleteAll {
         game_id: String,
     },
+    /// One step of the first-run setup.
+    Onboarding(OnboardingMessage),
     /// A dot on the category strip was clicked.
     CategoryPicked(usize),
     /// The rail moved one entry.
@@ -701,6 +703,29 @@ struct ActiveLaunch {
     checkpointed_seconds: u64,
 }
 
+/// The SteamGridDB page where a free personal key is created.
+const SGDB_KEY_URL: &str = "https://www.steamgriddb.com/profile/preferences/api";
+
+/// Everything the first-run setup can be asked to do.
+#[derive(Debug, Clone)]
+pub enum OnboardingMessage {
+    /// Forward one step; from Stores this starts the first scan.
+    Next,
+    /// The quiet way forward: nothing is saved on this step.
+    Skip,
+    /// Finish or dismiss the setup.
+    Close,
+    /// Ask the system for a folder to scan.
+    AddFolder,
+    FolderPicked(Option<std::path::PathBuf>),
+    RemoveFolder(usize),
+    KeyChanged(String),
+    SaveKey,
+    /// Open the page where the free SteamGridDB key is created.
+    OpenKeyPage,
+    Import(silo_platform::stores::Store),
+}
+
 /// The category rail while it is on screen: where it has travelled to, and
 /// where it is heading. The difference is the animation.
 #[derive(Debug, Clone, Copy)]
@@ -812,6 +837,8 @@ pub struct Silo {
     launch_status: Option<LaunchStatus>,
     /// Advanced → Backup Manager: every archive in the library, while open.
     manager: Option<BackupManagerState>,
+    /// The first-run setup, while it is on screen.
+    onboarding: Option<crate::onboarding::OnboardingState>,
     /// The filter the library is showing.
     category: crate::categories::Category,
     /// The category rail, while it is on screen.
@@ -911,6 +938,7 @@ impl Silo {
             launch_status: None,
             edit: None,
             manager: None,
+            onboarding: None,
             category: crate::categories::Category::AllGames,
             wheel: None,
             add: None,
@@ -1092,6 +1120,17 @@ impl Silo {
         self.manager.as_ref()
     }
 
+    /// The first-run setup, while it is on screen.
+    pub fn onboarding(&self) -> Option<&crate::onboarding::OnboardingState> {
+        self.onboarding.as_ref()
+    }
+
+    /// The folders discovery will scan. The setup asks the same question as
+    /// Settings and shows the same list.
+    pub fn discovery_folders(&self) -> Vec<String> {
+        self.settings.discovery.store.folders.clone()
+    }
+
     /// The filter the library is showing.
     pub fn category(&self) -> &crate::categories::Category {
         &self.category
@@ -1256,6 +1295,7 @@ impl Silo {
                     Message::BackupManagerChanged,
                 )
             }
+            Message::Onboarding(message) => self.onboarding_message(message),
             Message::CategoryPicked(index) => self.set_category(index),
             Message::WheelStep(delta) => {
                 self.step_wheel(delta);
@@ -1679,6 +1719,12 @@ impl Silo {
             LibraryStatus::Loaded
         };
 
+        // An empty library is the first run; the setup is raised once, before
+        // any other screen can take the keyboard.
+        if self.games.is_empty() {
+            self.offer_onboarding();
+        }
+
         self.refresh_artwork()
     }
 
@@ -1782,6 +1828,10 @@ impl Silo {
     fn back(&mut self) -> Task<Message> {
         if self.hold.take().is_some() {
             return Task::none();
+        }
+        // Escape is the setup's skip, never a rejection of anything.
+        if self.onboarding.is_some() {
+            return self.onboarding_message(OnboardingMessage::Close);
         }
         if self.backup.as_ref().is_some_and(|backup| backup.busy) {
             self.notice = "Wait for the SaveGuard operation to finish.".to_string();
@@ -1964,7 +2014,15 @@ impl Silo {
         // correct because the close policy uses the same stored values. Every
         // other result belongs to a screen that is no longer visible.
         if let SettingsMessage::Loaded(settings) = message {
+            let answered = settings.onboarding_done;
             self.settings.install(settings);
+            if answered {
+                // The setup was already answered on this machine; a later
+                // library read must not raise it again.
+                self.onboarding = None;
+            } else {
+                self.offer_onboarding();
+            }
             return Task::none();
         }
         // A write result always lands: it is the baseline the close policy
@@ -2013,7 +2071,12 @@ impl Silo {
             SettingsMessage::DiscoveryAddFolder => return self.add_discovery_folder(),
             SettingsMessage::DiscoveryScan => return self.scan_discovery(),
             SettingsMessage::DiscoveryScanned(Ok((store, candidates))) => {
+                let found = candidates.len();
                 self.settings.absorb_scan(store, candidates);
+                if let Some(state) = self.onboarding.as_mut() {
+                    state.found = Some(found);
+                    state.busy = false;
+                }
             }
             SettingsMessage::DiscoveryScanned(Err(reason)) => {
                 self.settings.discovery.scanning = false;
@@ -2165,6 +2228,119 @@ impl Silo {
             self.focus = order.first().copied();
         }
         Task::none()
+    }
+
+    /// Show the first-run setup when the library is empty and the setup has not
+    /// been answered yet. The reference shows it once, before anything else.
+    fn offer_onboarding(&mut self) -> bool {
+        if self.onboarding.is_some()
+            || !self.games.is_empty()
+            || self.settings.values.onboarding_done
+            || self.nav.route() != Route::Library
+        {
+            return false;
+        }
+        self.onboarding = Some(crate::onboarding::OnboardingState::new());
+        true
+    }
+
+    fn onboarding_message(&mut self, message: OnboardingMessage) -> Task<Message> {
+        if self.onboarding.is_none() {
+            return Task::none();
+        }
+        match message {
+            OnboardingMessage::KeyChanged(value) => {
+                if let Some(state) = self.onboarding.as_mut() {
+                    state.key = value;
+                }
+                Task::none()
+            }
+            OnboardingMessage::OpenKeyPage => Task::perform(
+                async move { silo_platform::shell::open_url(SGDB_KEY_URL) },
+                Message::ShellOpened,
+            ),
+            OnboardingMessage::AddFolder => Task::perform(
+                async move {
+                    rfd::FileDialog::new()
+                        .set_title("Where are the installed games?")
+                        .pick_folder()
+                },
+                |folder| Message::Onboarding(OnboardingMessage::FolderPicked(folder)),
+            ),
+            OnboardingMessage::FolderPicked(folder) => {
+                let Some(folder) = folder else {
+                    return Task::none();
+                };
+                let text = folder.to_string_lossy().into_owned();
+                match silo_platform::discovery::validate_folder(&text) {
+                    Ok(path) => {
+                        self.settings
+                            .discovery
+                            .store
+                            .add_folder(path.to_string_lossy().into_owned());
+                        if let Some(state) = self.onboarding.as_mut() {
+                            state.status = Some("Folder registered.".to_string());
+                        }
+                        self.persist_discovery()
+                    }
+                    Err(reason) => {
+                        if let Some(state) = self.onboarding.as_mut() {
+                            state.status = Some(reason.to_string());
+                        }
+                        Task::none()
+                    }
+                }
+            }
+            OnboardingMessage::RemoveFolder(index) => {
+                self.settings.remove_folder(index);
+                if let Some(state) = self.onboarding.as_mut() {
+                    state.status = Some("Folder removed from discovery.".to_string());
+                }
+                self.persist_discovery()
+            }
+            OnboardingMessage::SaveKey => {
+                self.settings.set_key(
+                    self.onboarding
+                        .as_ref()
+                        .map(|state| state.key.clone())
+                        .unwrap_or_default(),
+                );
+                let task = if self.settings.commit_key() {
+                    self.persist_settings()
+                } else {
+                    Task::none()
+                };
+                self.advance_onboarding();
+                task
+            }
+            OnboardingMessage::Import(store) => {
+                let row = match store {
+                    silo_platform::stores::Store::Steam => Row::StoreSteam,
+                    silo_platform::stores::Store::Epic => Row::StoreEpic,
+                    silo_platform::stores::Store::Gog => Row::StoreGog,
+                };
+                self.import_store(row)
+            }
+            OnboardingMessage::Next | OnboardingMessage::Skip => {
+                // Nothing is imported or added on a skipped step; only the
+                // scan follows the store step, as the reference's does.
+                let next = self.advance_onboarding();
+                if next == Some(crate::onboarding::Step::Scan) {
+                    return self.scan_discovery();
+                }
+                Task::none()
+            }
+            OnboardingMessage::Close => {
+                self.onboarding = None;
+                self.settings.values.onboarding_done = true;
+                self.persist_settings()
+            }
+        }
+    }
+
+    /// Move the setup forward and return the step it landed on.
+    fn advance_onboarding(&mut self) -> Option<crate::onboarding::Step> {
+        self.onboarding.as_mut().map(|state| state.advance())
     }
 
     /// Read every archive back and report what would not open.
@@ -6394,6 +6570,95 @@ mod tests {
 
         std::mem::drop(silo.update(Message::ShellOpened(Ok(()))));
         assert!(silo.settings().error.is_none(), "a success clears it");
+    }
+
+    #[test]
+    fn an_empty_library_offers_the_first_run_setup_once() {
+        let silo = state_with(Vec::new());
+        assert!(silo.onboarding().is_some(), "the empty library asks");
+        assert_eq!(
+            silo.onboarding().map(|setup| setup.current()),
+            Some(crate::onboarding::Step::Folders)
+        );
+
+        // A library with games never asks.
+        let mut full = state_with(vec![game("one", "First")]);
+        assert!(full.onboarding().is_none());
+
+        // And an answered setup is not raised again.
+        full.settings.values.onboarding_done = true;
+        let task = full.absorb(LoadedLibrary {
+            games: Vec::new(),
+            warning: None,
+            problem: None,
+            missing: false,
+        });
+        std::mem::drop(task);
+        assert!(full.onboarding().is_none());
+    }
+
+    #[test]
+    fn the_setup_walks_its_four_steps_and_the_scan_comes_last() {
+        use crate::onboarding::Step;
+        let mut silo = state_with(Vec::new());
+        std::mem::drop(silo.update(Message::Onboarding(OnboardingMessage::Next)));
+        assert_eq!(
+            silo.onboarding().map(|setup| setup.current()),
+            Some(Step::Artwork)
+        );
+        std::mem::drop(silo.update(Message::Onboarding(OnboardingMessage::Next)));
+        assert_eq!(
+            silo.onboarding().map(|setup| setup.current()),
+            Some(Step::Stores)
+        );
+        std::mem::drop(silo.update(Message::Onboarding(OnboardingMessage::Next)));
+        assert_eq!(
+            silo.onboarding().map(|setup| setup.current()),
+            Some(Step::Scan)
+        );
+    }
+
+    #[test]
+    fn the_scan_count_lands_in_the_setup() {
+        let mut silo = state_with(Vec::new());
+        silo.onboarding.as_mut().unwrap().found = Some(2);
+        assert_eq!(
+            silo.onboarding()
+                .and_then(|setup| setup.scan_line())
+                .as_deref(),
+            Some("Found 2 new games.")
+        );
+    }
+
+    #[test]
+    fn closing_the_setup_marks_it_answered() {
+        let mut silo = state_with(Vec::new());
+        assert!(!silo.settings.values.onboarding_done);
+        std::mem::drop(silo.update(Message::Onboarding(OnboardingMessage::Close)));
+        assert!(silo.onboarding().is_none());
+        assert!(
+            silo.settings.values.onboarding_done,
+            "the answer is remembered in settings.json"
+        );
+    }
+
+    #[test]
+    fn escape_skips_the_setup_without_touching_the_library() {
+        let mut silo = state_with(Vec::new());
+        step(&mut silo, UiAction::Back);
+        assert!(silo.onboarding().is_none());
+        assert!(silo.settings.values.onboarding_done);
+        assert_eq!(silo.route(), Route::Library);
+    }
+
+    #[test]
+    fn the_setup_shows_the_same_folders_as_settings() {
+        let mut silo = state_with(Vec::new());
+        silo.settings
+            .discovery
+            .store
+            .add_folder("C:\\Games".to_string());
+        assert_eq!(silo.discovery_folders(), vec!["C:\\Games".to_string()]);
     }
 
     fn tagged_backend(id: &str, name: &str, tags: &[&str], favorite: bool) -> Game {
