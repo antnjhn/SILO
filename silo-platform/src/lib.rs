@@ -20,6 +20,7 @@
 //! not fetch it.
 
 pub mod autoart;
+pub mod backup_manager;
 pub mod discovery;
 pub mod executable;
 pub mod launch;

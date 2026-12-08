@@ -492,6 +492,26 @@ pub enum Message {
     ShellOpened(Result<(), String>),
     /// A Settings → Store import finished.
     StoreImported(crate::storeimport::Outcome),
+    /// The Backup Manager's archive list was read.
+    BackupManagerLoaded(Vec<silo_platform::backup_manager::BackupSummary>),
+    /// Reading every archive finished.
+    BackupManagerVerified(silo_platform::backup_manager::VerifyReport),
+    /// One archive (or one game's archives) was deleted, or could not be.
+    BackupManagerChanged(Result<String, String>),
+    /// The manager asked to restore one archive.
+    ManagerRestore {
+        game_id: String,
+        name: String,
+    },
+    /// The manager asked to delete one archive.
+    ManagerDelete {
+        game_id: String,
+        name: String,
+    },
+    /// The manager asked to delete every archive one game has.
+    ManagerDeleteAll {
+        game_id: String,
+    },
     /// One uninstaller row was clicked.
     RemovalOffer(usize),
     /// The deletion plan was built, or refused.
@@ -673,6 +693,39 @@ struct ActiveLaunch {
     checkpointed_seconds: u64,
 }
 
+/// Advanced → Backup Manager: the whole library's archives, newest first.
+#[derive(Debug, Clone, Default)]
+pub struct BackupManagerState {
+    pub backups: Vec<silo_platform::backup_manager::BackupSummary>,
+    pub loaded: bool,
+    pub verifying: bool,
+    pub status: Option<String>,
+}
+
+impl BackupManagerState {
+    /// The archives grouped by game, in the order the newest archive put them.
+    pub fn groups(
+        &self,
+    ) -> Vec<(
+        &str,
+        &str,
+        Vec<&silo_platform::backup_manager::BackupSummary>,
+    )> {
+        let mut groups: Vec<(
+            &str,
+            &str,
+            Vec<&silo_platform::backup_manager::BackupSummary>,
+        )> = Vec::new();
+        for backup in &self.backups {
+            match groups.iter_mut().find(|(id, _, _)| *id == backup.game_id) {
+                Some((_, _, list)) => list.push(backup),
+                None => groups.push((&backup.game_id, &backup.game_name, vec![backup])),
+            }
+        }
+        groups
+    }
+}
+
 pub struct Silo {
     repository: LibraryRepository,
     /// Every library and session write goes through this backend, off the UI
@@ -714,6 +767,8 @@ pub struct Silo {
     /// Monotonic launch ids, so a stale result can be recognised.
     launch_counter: u64,
     launch_status: Option<LaunchStatus>,
+    /// Advanced → Backup Manager: every archive in the library, while open.
+    manager: Option<BackupManagerState>,
     /// The Edit dialog's values while it is open.
     edit: Option<EditDraft>,
     /// The Add game page's values while it is open. It is the same draft shape
@@ -808,6 +863,7 @@ impl Silo {
             launch_counter: 0,
             launch_status: None,
             edit: None,
+            manager: None,
             add: None,
             topnav: TopNav::new(std::time::Instant::now()),
             nav_fade: 0.0,
@@ -982,6 +1038,11 @@ impl Silo {
         &self.settings
     }
 
+    /// The Backup Manager's loaded state, while the dialog is open.
+    pub fn manager(&self) -> Option<&BackupManagerState> {
+        self.manager.as_ref()
+    }
+
     /// The artwork picker's state, drawn inside the Add game page.
     pub fn art_picker(&self) -> &ArtPicker {
         &self.art_picker
@@ -1080,6 +1141,99 @@ impl Silo {
             },
             Message::TitlebarClose => self.close_requested(),
             Message::StoreImported(outcome) => self.store_imported(outcome),
+            Message::BackupManagerLoaded(backups) => {
+                let status = self.manager.as_ref().and_then(|state| state.status.clone());
+                self.manager = Some(BackupManagerState {
+                    backups,
+                    loaded: true,
+                    verifying: false,
+                    status,
+                });
+                Task::none()
+            }
+            Message::BackupManagerVerified(report) => {
+                if let Some(state) = self.manager.as_mut() {
+                    state.verifying = false;
+                    state.status = Some(report.status());
+                }
+                Task::none()
+            }
+            Message::BackupManagerChanged(result) => match result {
+                Ok(status) => {
+                    if let Some(state) = self.manager.as_mut() {
+                        state.status = Some(status);
+                    }
+                    self.reload_backups()
+                }
+                Err(error) => {
+                    if let Some(state) = self.manager.as_mut() {
+                        state.status = Some(error);
+                    }
+                    Task::none()
+                }
+            },
+            Message::ManagerDelete { game_id, name } => {
+                let root = self.repository.root().join("backups");
+                Task::perform(
+                    async move {
+                        silo_platform::backup_manager::delete_one(&root, &game_id, &name)
+                            .map(|()| "Backup deleted.".to_string())
+                    },
+                    Message::BackupManagerChanged,
+                )
+            }
+            Message::ManagerDeleteAll { game_id } => {
+                let root = self.repository.root().join("backups");
+                let name = self
+                    .games
+                    .iter()
+                    .find(|game| game.id == game_id)
+                    .map(|game| game.name.clone())
+                    .unwrap_or_else(|| game_id.clone());
+                Task::perform(
+                    async move {
+                        silo_platform::backup_manager::delete_game(&root, &game_id)
+                            .map(|count| format!("{count} backup(s) for {name} deleted."))
+                    },
+                    Message::BackupManagerChanged,
+                )
+            }
+            Message::ManagerRestore { game_id, name } => {
+                let save_path = self
+                    .games
+                    .iter()
+                    .find(|game| game.id == game_id)
+                    .and_then(|game| game.save_path.clone());
+                let Some(save_path) = save_path.map(std::path::PathBuf::from) else {
+                    if let Some(state) = self.manager.as_mut() {
+                        state.status = Some("That game has no save folder to restore into.".into());
+                    }
+                    return Task::none();
+                };
+                let root = self.repository.root().to_path_buf();
+                Task::perform(
+                    async move {
+                        use rfd::MessageButtons;
+                        let confirmed = rfd::MessageDialog::new()
+                            .set_title("Restore Backup")
+                            .set_description(
+                                "Restore this backup? It will overwrite the current save files.",
+                            )
+                            .set_buttons(MessageButtons::YesNo)
+                            .show()
+                            == rfd::MessageDialogResult::Yes;
+                        if !confirmed {
+                            return Ok("Restore cancelled.".to_string());
+                        }
+                        match crate::persistence::restore_backup(&root, &game_id, &save_path, &name)
+                        {
+                            Ok(_) => Ok("Save files have been restored.".to_string()),
+                            Err(error) => Err(error),
+                        }
+                    },
+                    Message::BackupManagerChanged,
+                )
+            }
             Message::SnapshotsListed(snapshots) => {
                 self.settings.install_snapshots(snapshots);
                 Task::none()
@@ -1827,14 +1981,39 @@ impl Silo {
             Row::CheckUpdates => self.check_updates(),
             Row::ReleaseNotes => self.open_link(silo_platform::update::RELEASES_URL),
             Row::Licenses => self.open_link(silo_platform::update::LICENSES_URL),
-            // The Backup Manager is a whole overlay in the reference; it is the
-            // one Advanced row still without a native surface.
-            Row::BackupManager => {
-                self.settings.status =
-                    Some("The Backup Manager is not wired up in this build yet.".to_string());
-                Task::none()
-            }
+            Row::BackupManager => self.open_backup_manager(),
         }
+    }
+
+    /// Open the whole-library Backup Manager and read its archive list.
+    fn open_backup_manager(&mut self) -> Task<Message> {
+        self.manager = Some(BackupManagerState::default());
+        self.nav
+            .push_modal(Modal::BackupManager, FocusOrigin::Dock(self.nav.dock()));
+        self.reload_backups()
+    }
+
+    /// Re-read every archive in the library for the open manager.
+    fn reload_backups(&mut self) -> Task<Message> {
+        let root = self.repository.root().join("backups");
+        let games = self.games.clone();
+        Task::perform(
+            async move { silo_platform::backup_manager::all_backups(&root, &games) },
+            Message::BackupManagerLoaded,
+        )
+    }
+
+    /// Read every archive back and report what would not open.
+    fn verify_backups(&mut self) -> Task<Message> {
+        if let Some(state) = self.manager.as_mut() {
+            state.verifying = true;
+            state.status = Some("Reading every archive back…".to_string());
+        }
+        let root = self.repository.root().join("backups");
+        Task::perform(
+            async move { silo_platform::backup_manager::verify_all(&root) },
+            Message::BackupManagerVerified,
+        )
     }
 
     /// One close-behaviour radio. The value applies and is written at once.
@@ -2210,6 +2389,13 @@ impl Silo {
                     async move { silo_platform::library_snapshots::restore(&root, &name) },
                     Message::SnapshotRestored,
                 )
+            }
+            // The manager stays open while it reads; only Close leaves it.
+            ModalChoice::VerifyBackups => self.verify_backups(),
+            ModalChoice::CloseManager => {
+                self.manager = None;
+                self.close_modal();
+                Task::none()
             }
             ModalChoice::OpenReleases => {
                 let url = self
@@ -6044,6 +6230,78 @@ mod tests {
 
         std::mem::drop(silo.update(Message::ShellOpened(Ok(()))));
         assert!(silo.settings().error.is_none(), "a success clears it");
+    }
+
+    #[test]
+    fn the_backup_manager_row_opens_the_whole_library_dialog() {
+        use crate::settings::Row;
+        let mut silo = settings_silo();
+        std::mem::drop(silo.update(Message::OpenSettings));
+        let index = silo
+            .settings()
+            .rows()
+            .iter()
+            .position(|row| *row == Row::BackupManager)
+            .expect("the Backup Manager row is on the page");
+        std::mem::drop(silo.update(Message::Settings(
+            crate::settings::SettingsMessage::ActivateRow(index),
+        )));
+        assert!(silo.nav.is_modal_open());
+        assert_eq!(
+            silo.nav.modal().map(|state| state.modal()),
+            Some(crate::navigation::Modal::BackupManager)
+        );
+        assert!(silo.manager().is_some(), "its list is being read");
+        assert_eq!(
+            silo.nav.modal().map(|state| state.choice()),
+            Some(crate::navigation::ModalChoice::VerifyBackups),
+            "the first choice is Verify backups"
+        );
+    }
+
+    #[test]
+    fn the_backup_manager_groups_archives_by_game_newest_first() {
+        use silo_platform::backup_manager::BackupSummary;
+        let summary = |game_id: &str, name: &str, timestamp: &str| BackupSummary {
+            game_id: game_id.into(),
+            game_name: if game_id == "one" { "Hades" } else { "Celeste" }.into(),
+            name: name.into(),
+            timestamp: timestamp.into(),
+            size_bytes: 2048,
+            is_auto: true,
+            custom_name: None,
+        };
+        let state = BackupManagerState {
+            backups: vec![
+                summary("one", "auto_20260102_120000.zip", "2026-01-02 12:00:00"),
+                summary("two", "auto_20260103_120000.zip", "2026-01-03 12:00:00"),
+                summary("one", "auto_20260101_120000.zip", "2026-01-01 12:00:00"),
+            ],
+            loaded: true,
+            ..BackupManagerState::default()
+        };
+        let groups = state.groups();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0, "one");
+        assert_eq!(groups[0].1, "Hades");
+        assert_eq!(groups[0].2.len(), 2);
+        assert_eq!(groups[1].0, "two");
+    }
+
+    #[test]
+    fn a_failed_delete_leaves_its_reason_in_the_manager() {
+        let mut silo = settings_silo();
+        silo.manager = Some(BackupManagerState {
+            loaded: true,
+            ..BackupManagerState::default()
+        });
+        std::mem::drop(silo.update(Message::BackupManagerChanged(Err(
+            "That backup is no longer there.".to_string(),
+        ))));
+        assert_eq!(
+            silo.manager().and_then(|state| state.status.as_deref()),
+            Some("That backup is no longer there.")
+        );
     }
 
     #[test]

@@ -47,6 +47,8 @@ const FAINT: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.42);
 const ACCENT: Color = Color::from_rgb(0.910, 0.910, 0.933);
 /// `--accent-ink`: text drawn on the accent.
 const ACCENT_INK: Color = Color::from_rgb(0.0, 0.0, 0.0);
+/// The reference's `#ff5555`, used for anything destructive.
+const DANGER: Color = Color::from_rgb(1.0, 0.3333, 0.3333);
 
 const PADDING: f32 = 40.0;
 
@@ -893,6 +895,9 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
     if modal.modal() == Modal::SnapshotRestore {
         return snapshot_body(state);
     }
+    if modal.modal() == Modal::BackupManager {
+        return manager_body(state);
+    }
     if modal.modal() == Modal::UpdateAvailable {
         return match state.settings().update.as_ref() {
             Some(update) => iced::widget::column![
@@ -961,7 +966,10 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
         | Modal::DeleteConfirmation => return removal_body(state, game, modal.modal()),
         // Handled above, before the game lookup: neither dialog has a game
         // context.
-        Modal::CloseConfirmation | Modal::SnapshotRestore | Modal::UpdateAvailable => {}
+        Modal::CloseConfirmation
+        | Modal::SnapshotRestore
+        | Modal::UpdateAvailable
+        | Modal::BackupManager => {}
     }
 
     iced::widget::column(rows).spacing(10).into()
@@ -1158,6 +1166,171 @@ fn snapshot_body<'a>(state: &'a Silo) -> Element<'a, Message> {
     iced::widget::column(rows).spacing(4).into()
 }
 
+/// A small bordered button, the reference's `.glass-btn.small`.
+fn manager_button(label: &'static str, ink: Color, message: Message) -> Element<'static, Message> {
+    button(text(label).size(10).color(ink))
+        .padding([5, 9])
+        .on_press(message)
+        .style(move |_theme: &Theme, status| {
+            let background = match status {
+                button::Status::Hovered | button::Status::Pressed => DOCK_HOVER,
+                _ => DOCK_SURFACE,
+            };
+            button::Style {
+                background: Some(Background::Color(background)),
+                text_color: ink,
+                border: Border {
+                    color: HAIRLINE,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..button::Style::default()
+            }
+        })
+        .into()
+}
+
+/// One archive in the Backup Manager: its kind, name, when it was taken, and
+/// the two things that can be done to it.
+fn manager_row(backup: &silo_platform::backup_manager::BackupSummary) -> Element<'_, Message> {
+    let tag = if backup.is_auto { "AUTO" } else { "MANUAL" };
+    let (tag_ink, tag_line) = if backup.is_auto {
+        (
+            Color::from_rgb(0.627, 0.627, 0.627),
+            Color::from_rgb(0.333, 0.333, 0.333),
+        )
+    } else {
+        (
+            Color::from_rgb(0.4, 0.8, 1.0),
+            Color::from_rgb(0.2, 0.533, 0.667),
+        )
+    };
+    let tag: Element<'_, Message> = iced::widget::container(text(tag).size(10).color(tag_ink))
+        .padding([2, 4])
+        .style(move |_theme: &Theme| iced::widget::container::Style {
+            border: Border {
+                color: tag_line,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..iced::widget::container::Style::default()
+        })
+        .into();
+    let name_ink = if backup.custom_name.is_some() {
+        TEXT
+    } else {
+        FAINT
+    };
+    let game_id = backup.game_id.clone();
+    let name = backup.name.clone();
+    let other_id = game_id.clone();
+    let other_name = name.clone();
+    iced::widget::container(
+        iced::widget::row![
+            tag,
+            iced::widget::column![
+                text(backup.label().to_string()).size(12).color(name_ink),
+                text(format!("{} · {}", backup.timestamp, backup.size_label()))
+                    .size(10)
+                    .color(FAINT),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            manager_button("Restore", TEXT, Message::ManagerRestore { game_id, name }),
+            manager_button(
+                "Delete",
+                DANGER,
+                Message::ManagerDelete {
+                    game_id: other_id,
+                    name: other_name
+                }
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 10])
+    .width(Length::Fill)
+    .style(|_theme: &Theme| iced::widget::container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.35))),
+        border: Border {
+            radius: 8.0.into(),
+            ..Border::default()
+        },
+        ..iced::widget::container::Style::default()
+    })
+    .into()
+}
+
+/// The whole-library Backup Manager body.
+fn manager_body<'a>(state: &'a Silo) -> Element<'a, Message> {
+    let Some(manager) = state.manager() else {
+        return text("Reading the backup folders…")
+            .size(11)
+            .color(FAINT)
+            .into();
+    };
+    if !manager.loaded {
+        return text("Reading the backup folders…")
+            .size(11)
+            .color(FAINT)
+            .into();
+    }
+    if manager.backups.is_empty() {
+        return text("No backups yet. Launch a game to start saving backups.")
+            .size(13)
+            .color(FAINT)
+            .into();
+    }
+
+    let mut groups: Vec<Element<'a, Message>> = Vec::new();
+    for (game_id, game_name, backups) in manager.groups() {
+        let rows: Vec<Element<'a, Message>> =
+            backups.iter().map(|backup| manager_row(backup)).collect();
+        groups.push(
+            iced::widget::column![
+                iced::widget::row![
+                    text(game_name.to_string())
+                        .size(14)
+                        .color(TEXT)
+                        .width(Length::Fill),
+                    manager_button(
+                        "Delete All",
+                        DANGER,
+                        Message::ManagerDeleteAll {
+                            game_id: game_id.to_string()
+                        },
+                    ),
+                ]
+                .align_y(Alignment::Center),
+                iced::widget::column(rows).spacing(6),
+            ]
+            .spacing(8)
+            .into(),
+        );
+    }
+
+    // The reference caps the list at 380px rather than giving it that height, so
+    // a short library has no scrollbar at all.
+    let rows: usize = manager.groups().iter().map(|(_, _, list)| list.len()).sum();
+    let wanted = manager.groups().len() as f32 * 40.0 + rows as f32 * 52.0;
+    let list = iced::widget::scrollable(
+        iced::widget::column(groups)
+            .spacing(12)
+            .padding([0.0, 12.0]),
+    )
+    .height(Length::Fixed(wanted.min(380.0)));
+    let mut body = iced::widget::column![list].spacing(12);
+    if let Some(status) = &manager.status {
+        body = body.push(text(status.clone()).size(11).color(if manager.verifying {
+            MUTED
+        } else {
+            ACCENT
+        }));
+    }
+    body.into()
+}
+
 fn snapshot_row(label: &str, index: usize, selected: bool) -> Element<'static, Message> {
     let ink = if selected { ACCENT_INK } else { TEXT };
     button(text(label.to_string()).size(12).color(ink))
@@ -1228,6 +1401,9 @@ fn modal_status<'a>(state: &'a Silo) -> Element<'a, Message> {
             Some(Modal::UpdateAvailable) => {
                 "The download page opens in your browser; nothing is installed from here."
             }
+            // The reference's manager carries its own status line inside the
+            // dialog, so the footer says nothing extra.
+            Some(Modal::BackupManager) => "",
             _ => "Changes are written through the shared library store.",
         };
         text(hint).size(11).color(FAINT)

@@ -64,6 +64,8 @@ pub enum Modal {
     SnapshotRestore,
     /// Advanced → Check for Updates found a newer release.
     UpdateAvailable,
+    /// Advanced → Backup Manager: every SaveGuard archive in the library.
+    BackupManager,
 }
 
 impl Modal {
@@ -83,6 +85,7 @@ impl Modal {
             Modal::CloseConfirmation => "Close SILO?",
             Modal::SnapshotRestore => "Restore library",
             Modal::UpdateAvailable => "Update available",
+            Modal::BackupManager => "Backup manager",
         }
     }
 
@@ -146,6 +149,7 @@ impl Modal {
                 "A newer version of SILO has been published. The download page opens in \
                  your browser; nothing is installed from here."
             }
+            Modal::BackupManager => "All save backups across your library.",
         }
     }
 
@@ -184,6 +188,7 @@ impl Modal {
             ],
             Modal::SnapshotRestore => &[ModalChoice::RestoreSnapshot, ModalChoice::Cancel],
             Modal::UpdateAvailable => &[ModalChoice::OpenReleases, ModalChoice::Cancel],
+            Modal::BackupManager => &[ModalChoice::VerifyBackups, ModalChoice::CloseManager],
         }
     }
 
@@ -220,6 +225,8 @@ pub enum ModalChoice {
     ExitApplication,
     RestoreSnapshot,
     OpenReleases,
+    VerifyBackups,
+    CloseManager,
     Cancel,
 }
 
@@ -242,6 +249,8 @@ impl ModalChoice {
             ModalChoice::MinimiseToTray => "Minimise SILO",
             ModalChoice::RestoreSnapshot => "Restore selected snapshot",
             ModalChoice::OpenReleases => "Open the releases page",
+            ModalChoice::VerifyBackups => "Verify backups",
+            ModalChoice::CloseManager => "Close",
             ModalChoice::ExitApplication => "Exit SILO",
             ModalChoice::Cancel => "Cancel",
         }
@@ -261,7 +270,7 @@ impl ModalChoice {
 
     /// Cancelling is the only choice that needs no service.
     pub fn is_cancel(self) -> bool {
-        self == ModalChoice::Cancel
+        matches!(self, ModalChoice::Cancel | ModalChoice::CloseManager)
     }
 }
 
