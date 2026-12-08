@@ -890,6 +890,26 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
     if matches!(modal.modal(), Modal::ExportLibrary | Modal::ImportLibrary) {
         return transfer_body(state);
     }
+    if modal.modal() == Modal::SnapshotRestore {
+        return snapshot_body(state);
+    }
+    if modal.modal() == Modal::UpdateAvailable {
+        return match state.settings().update.as_ref() {
+            Some(update) => iced::widget::column![
+                field("NEW VERSION", Some(update.latest.clone())),
+                field(
+                    "THIS BUILD",
+                    Some(silo_platform::update::APP_VERSION.to_string())
+                ),
+            ]
+            .spacing(10)
+            .into(),
+            None => text("The release details are unavailable.")
+                .size(12)
+                .color(MUTED)
+                .into(),
+        };
+    }
     if modal.modal() == Modal::CloseConfirmation {
         return iced::widget::column![
             field("CLOSE BEHAVIOUR", Some("Ask every time".to_string())),
@@ -939,8 +959,9 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
         | Modal::RemoveConfirmation
         | Modal::UninstallConfirmation
         | Modal::DeleteConfirmation => return removal_body(state, game, modal.modal()),
-        // Handled above, before the game lookup: closing has no game context.
-        Modal::CloseConfirmation => {}
+        // Handled above, before the game lookup: neither dialog has a game
+        // context.
+        Modal::CloseConfirmation | Modal::SnapshotRestore | Modal::UpdateAvailable => {}
     }
 
     iced::widget::column(rows).spacing(10).into()
@@ -1096,6 +1117,57 @@ fn removal_note(message: impl Into<String>) -> Element<'static, Message> {
         .into()
 }
 
+/// Advanced → Library snapshots: the hourly copies, newest first, with the one
+/// that will be put back marked. Nothing is restored until the dialog's own
+/// button is pressed.
+fn snapshot_body<'a>(state: &'a Silo) -> Element<'a, Message> {
+    let settings = state.settings();
+    if !settings.snapshots_loaded {
+        return text("Reading the snapshot folder…")
+            .size(11)
+            .color(FAINT)
+            .into();
+    }
+    if settings.snapshots.is_empty() {
+        return iced::widget::column![
+            text("No snapshots yet").size(12).color(MUTED),
+            text("A copy is taken before the library changes, at most once an hour.")
+                .size(11)
+                .color(FAINT),
+        ]
+        .spacing(8)
+        .into();
+    }
+    let rows = settings
+        .snapshots
+        .iter()
+        .enumerate()
+        .map(|(index, snapshot)| {
+            let games = if snapshot.games == 1 {
+                "1 game".to_string()
+            } else {
+                format!("{} games", snapshot.games)
+            };
+            snapshot_row(
+                &format!("{} · {games}", snapshot.saved_at),
+                index,
+                index == settings.snapshot,
+            )
+        })
+        .collect::<Vec<_>>();
+    iced::widget::column(rows).spacing(4).into()
+}
+
+fn snapshot_row(label: &str, index: usize, selected: bool) -> Element<'static, Message> {
+    let ink = if selected { ACCENT_INK } else { TEXT };
+    button(text(label.to_string()).size(12).color(ink))
+        .width(Length::Fill)
+        .padding([7, 10])
+        .on_press(Message::SnapshotSelected(index))
+        .style(move |_theme: &Theme, status| dock_style(selected, status, TEXT))
+        .into()
+}
+
 fn uninstaller_row(file_name: &str, index: usize, selected: bool) -> Element<'static, Message> {
     let ink = if selected { ACCENT_INK } else { TEXT };
     button(text(file_name.to_string()).size(13).color(ink))
@@ -1149,6 +1221,12 @@ fn modal_status<'a>(state: &'a Silo) -> Element<'a, Message> {
             }
             Some(Modal::CloseConfirmation) => {
                 "Minimising keeps the launcher and any running session alive."
+            }
+            Some(Modal::SnapshotRestore) => {
+                "The library you have now is saved first, so this can be undone."
+            }
+            Some(Modal::UpdateAvailable) => {
+                "The download page opens in your browser; nothing is installed from here."
             }
             _ => "Changes are written through the shared library store.",
         };

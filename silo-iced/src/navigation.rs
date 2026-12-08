@@ -60,6 +60,10 @@ pub enum Modal {
     /// Shown on a window-close request when the stored policy is "ask every
     /// time". Choosing minimise keeps SILO running; Exit closes it.
     CloseConfirmation,
+    /// Advanced → Library snapshots: pick one of the hourly copies to put back.
+    SnapshotRestore,
+    /// Advanced → Check for Updates found a newer release.
+    UpdateAvailable,
 }
 
 impl Modal {
@@ -77,6 +81,8 @@ impl Modal {
             Modal::UninstallConfirmation => "Confirm uninstaller",
             Modal::DeleteConfirmation => "Delete game folder",
             Modal::CloseConfirmation => "Close SILO?",
+            Modal::SnapshotRestore => "Restore library",
+            Modal::UpdateAvailable => "Update available",
         }
     }
 
@@ -132,6 +138,14 @@ impl Modal {
                 "Your settings are saved. Minimising keeps SILO and its session tracking \
                  running in the background; exiting closes it completely."
             }
+            Modal::SnapshotRestore => {
+                "SILO keeps the ten newest hourly copies of your library, so a bad import \
+                 or a broken edit can be undone. The library you have now is saved first."
+            }
+            Modal::UpdateAvailable => {
+                "A newer version of SILO has been published. The download page opens in \
+                 your browser; nothing is installed from here."
+            }
         }
     }
 
@@ -168,6 +182,8 @@ impl Modal {
                 ModalChoice::ExitApplication,
                 ModalChoice::Cancel,
             ],
+            Modal::SnapshotRestore => &[ModalChoice::RestoreSnapshot, ModalChoice::Cancel],
+            Modal::UpdateAvailable => &[ModalChoice::OpenReleases, ModalChoice::Cancel],
         }
     }
 
@@ -202,6 +218,8 @@ pub enum ModalChoice {
     DeletePermanently,
     MinimiseToTray,
     ExitApplication,
+    RestoreSnapshot,
+    OpenReleases,
     Cancel,
 }
 
@@ -222,6 +240,8 @@ impl ModalChoice {
             ModalChoice::RunUninstaller => "Run uninstaller",
             ModalChoice::DeletePermanently => "Delete permanently",
             ModalChoice::MinimiseToTray => "Minimise SILO",
+            ModalChoice::RestoreSnapshot => "Restore selected snapshot",
+            ModalChoice::OpenReleases => "Open the releases page",
             ModalChoice::ExitApplication => "Exit SILO",
             ModalChoice::Cancel => "Cancel",
         }

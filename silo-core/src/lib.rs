@@ -26,6 +26,7 @@ pub mod repository;
 pub mod saveguard;
 pub mod session;
 pub mod settings;
+pub mod snapshots;
 
 pub use discovery::{DiscoveryCandidate, DiscoveryStore};
 pub use error::LibraryError;
@@ -53,3 +54,4 @@ pub use session::{
     HistoryRow, RecoveryAction, RecoveryObservation, SessionFinish,
 };
 pub use settings::{CloseBehaviour, Settings};
+pub use snapshots::{is_snapshot_name, snapshot_due, KEEP as SNAPSHOTS_KEPT};

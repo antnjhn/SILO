@@ -25,6 +25,8 @@ use iced::Task;
 use silo_core::DataBackend;
 use silo_core::discovery::{self, DiscoveryCandidate, DiscoveryStore};
 use silo_core::settings::{self, CloseBehaviour, Settings};
+use silo_platform::library_snapshots::LibrarySnapshot;
+use silo_platform::update::UpdateInfo;
 
 use crate::app::Message;
 
@@ -261,6 +263,17 @@ pub struct SettingsState {
     pub loaded: bool,
     /// The Discovery rows' stored decisions and the last scan's candidates.
     pub discovery: DiscoveryState,
+    /// Advanced → Library snapshots, newest first.
+    pub snapshots: Vec<LibrarySnapshot>,
+    /// True once the list has been read, so the dialog can say "no snapshots"
+    /// honestly instead of "loading" forever.
+    pub snapshots_loaded: bool,
+    /// Which snapshot the restore dialog has focused.
+    pub snapshot: usize,
+    /// A newer release, once the update check found one.
+    pub update: Option<UpdateInfo>,
+    /// True while the release check is in flight.
+    pub checking_updates: bool,
 }
 
 impl Default for SettingsState {
@@ -282,7 +295,33 @@ impl SettingsState {
             force_motion: false,
             loaded: false,
             discovery: DiscoveryState::default(),
+            snapshots: Vec::new(),
+            snapshots_loaded: false,
+            snapshot: 0,
+            update: None,
+            checking_updates: false,
         }
+    }
+
+    /// Install the snapshot list the Advanced block offers.
+    pub fn install_snapshots(&mut self, snapshots: Vec<LibrarySnapshot>) {
+        self.snapshots = snapshots;
+        self.snapshots_loaded = true;
+        self.snapshot = self.snapshot.min(self.snapshots.len().saturating_sub(1));
+    }
+
+    pub fn selected_snapshot(&self) -> Option<&LibrarySnapshot> {
+        self.snapshots.get(self.snapshot)
+    }
+
+    /// Move the restore dialog's focus within the list.
+    pub fn step_snapshot(&mut self, delta: isize) {
+        if self.snapshots.is_empty() {
+            return;
+        }
+        let last = self.snapshots.len() - 1;
+        let next = self.snapshot as isize + delta;
+        self.snapshot = next.clamp(0, last as isize) as usize;
     }
 
     /// Install a read result. Screen and store start identical, so nothing is

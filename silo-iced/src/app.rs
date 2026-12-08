@@ -480,6 +480,16 @@ pub enum Message {
     },
     /// A transfer completed or failed.
     TransferFinished(Result<TransferOutcome, String>),
+    /// Advanced → Library snapshots was opened and the list has been read.
+    SnapshotsListed(Vec<silo_platform::library_snapshots::LibrarySnapshot>),
+    /// One snapshot in the restore dialog was clicked.
+    SnapshotSelected(usize),
+    /// The restore finished (the library it held) or failed.
+    SnapshotRestored(Result<usize, String>),
+    /// Advanced → Check for Updates finished.
+    UpdateChecked(Result<Option<silo_platform::update::UpdateInfo>, String>),
+    /// An About row asked the shell to open something.
+    ShellOpened(Result<(), String>),
     /// One uninstaller row was clicked.
     RemovalOffer(usize),
     /// The deletion plan was built, or refused.
@@ -1067,6 +1077,23 @@ impl Silo {
                 None => Task::none(),
             },
             Message::TitlebarClose => self.close_requested(),
+            Message::SnapshotsListed(snapshots) => {
+                self.settings.install_snapshots(snapshots);
+                Task::none()
+            }
+            Message::SnapshotSelected(index) => {
+                self.settings.snapshot = index;
+                Task::none()
+            }
+            Message::SnapshotRestored(result) => self.snapshot_restored(result),
+            Message::UpdateChecked(result) => self.update_checked(result),
+            Message::ShellOpened(result) => {
+                match result {
+                    Ok(()) => self.settings.error = None,
+                    Err(error) => self.settings.error = Some(error),
+                }
+                Task::none()
+            }
             Message::OpenArtPicker => self.open_art_picker(),
             Message::ArtRole(role) => self.choose_art_role(role),
             Message::ArtBrowsed(path) => self.accept_art(path),
@@ -1352,6 +1379,11 @@ impl Silo {
     /// Take a finished library load. Selection resets to the first game, which
     /// is what a freshly opened library shows.
     pub fn absorb(&mut self, loaded: LoadedLibrary) -> Task<Message> {
+        // The reference copies `games.json` into `library-backups/` before a
+        // write and refreshes that copy at most hourly. Taking the copy here,
+        // whenever the library is loaded, means the copy always predates the
+        // edits made in this session, which is what makes a restore an undo.
+        silo_platform::library_snapshots::rotate(self.repository.root());
         self.games = loaded.games;
         self.warning = loaded.warning;
         self.focus = self.sort.order(&self.games).first().copied();
@@ -1793,19 +1825,16 @@ impl Silo {
                 self.settings.toggle_force_motion();
                 Task::none()
             }
-            // The backup manager, the snapshot restore, the logs folder, the
-            // update check and the two About links have no native surface yet;
-            // the row reports that rather than pretending to work.
-            Row::BackupManager
-            | Row::SnapshotRestore
-            | Row::OpenLogs
-            | Row::CheckUpdates
-            | Row::ReleaseNotes
-            | Row::Licenses => {
-                self.settings.status = Some(format!(
-                    "{} is not wired up in this build yet.",
-                    row.label()
-                ));
+            Row::SnapshotRestore => self.open_snapshots(),
+            Row::OpenLogs => self.open_logs(),
+            Row::CheckUpdates => self.check_updates(),
+            Row::ReleaseNotes => self.open_link(silo_platform::update::RELEASES_URL),
+            Row::Licenses => self.open_link(silo_platform::update::LICENSES_URL),
+            // The Backup Manager is a whole overlay in the reference; it is the
+            // one Advanced row still without a native surface.
+            Row::BackupManager => {
+                self.settings.status =
+                    Some("The Backup Manager is not wired up in this build yet.".to_string());
                 Task::none()
             }
         }
@@ -1889,6 +1918,98 @@ impl Silo {
         self.nav.go_route(Route::Settings);
         self.notice.clear();
         task
+    }
+
+    /// Advanced → Library snapshots. The list is read off-thread and the dialog
+    /// opens straight away, so an empty folder says so instead of doing nothing.
+    fn open_snapshots(&mut self) -> Task<Message> {
+        self.nav
+            .push_modal(Modal::SnapshotRestore, FocusOrigin::Dock(self.nav.dock()));
+        let root = self.repository.root().to_path_buf();
+        Task::perform(
+            async move { silo_platform::library_snapshots::list(&root) },
+            Message::SnapshotsListed,
+        )
+    }
+
+    fn snapshot_restored(&mut self, result: Result<usize, String>) -> Task<Message> {
+        match result {
+            Ok(count) => {
+                self.close_modal();
+                self.settings.status = Some(format!(
+                    "Library restored: {count} game{}.",
+                    if count == 1 { "" } else { "s" }
+                ));
+                self.refresh_library_after_import()
+            }
+            Err(error) => {
+                self.settings.error = Some(error);
+                Task::none()
+            }
+        }
+    }
+
+    /// Advanced → Check for Updates. GitHub is read off-thread; a newer release
+    /// opens the reference's prompt rather than downloading anything.
+    fn check_updates(&mut self) -> Task<Message> {
+        if self.settings.checking_updates {
+            return Task::none();
+        }
+        self.settings.checking_updates = true;
+        self.settings.error = None;
+        self.settings.status = Some("Checking for updates…".to_string());
+        Task::perform(
+            async move { silo_platform::update::check(silo_platform::update::APP_VERSION) },
+            Message::UpdateChecked,
+        )
+    }
+
+    fn update_checked(
+        &mut self,
+        result: Result<Option<silo_platform::update::UpdateInfo>, String>,
+    ) -> Task<Message> {
+        self.settings.checking_updates = false;
+        match result {
+            Ok(None) => {
+                self.settings.status = Some(format!(
+                    "You are on {}.",
+                    silo_platform::update::APP_VERSION
+                ));
+                Task::none()
+            }
+            Ok(Some(update)) => {
+                self.settings.status = None;
+                self.settings.update = Some(update);
+                self.nav
+                    .push_modal(Modal::UpdateAvailable, FocusOrigin::Dock(self.nav.dock()));
+                Task::none()
+            }
+            Err(error) => {
+                self.settings.status = None;
+                self.settings.error = Some(error);
+                Task::none()
+            }
+        }
+    }
+
+    /// Advanced → Open Logs Folder, and the two About links.
+    fn open_logs(&mut self) -> Task<Message> {
+        let folder = self.repository.root().join("logs");
+        Task::perform(
+            async move {
+                std::fs::create_dir_all(&folder)
+                    .map_err(|error| format!("Failed to create logs folder: {error}"))?;
+                silo_platform::shell::open_folder(&folder)
+            },
+            Message::ShellOpened,
+        )
+    }
+
+    fn open_link(&mut self, url: &'static str) -> Task<Message> {
+        Task::perform(
+            async move { silo_platform::shell::open_url(url) },
+            Message::ShellOpened,
+        )
     }
 
     /// Write the exposed fields through the locked shared service. Called by
@@ -1993,6 +2114,19 @@ impl Silo {
                 _ => {}
             }
         }
+        if self.nav.modal().map(ModalState::modal) == Some(Modal::SnapshotRestore) {
+            match action {
+                UiAction::NavigateLeft | UiAction::PreviousGame => {
+                    self.settings.step_snapshot(-1);
+                    return Task::none();
+                }
+                UiAction::NavigateRight | UiAction::NextGame => {
+                    self.settings.step_snapshot(1);
+                    return Task::none();
+                }
+                _ => {}
+            }
+        }
         if browsing_archives {
             match action {
                 UiAction::NavigateLeft | UiAction::PreviousGame => {
@@ -2026,6 +2160,35 @@ impl Silo {
         };
 
         match choice {
+            ModalChoice::RestoreSnapshot => {
+                let Some(name) = self
+                    .settings
+                    .selected_snapshot()
+                    .map(|item| item.name.clone())
+                else {
+                    self.settings.status =
+                        Some("No snapshots yet, so there is nothing to restore.".to_string());
+                    return Task::none();
+                };
+                let root = self.repository.root().to_path_buf();
+                Task::perform(
+                    async move { silo_platform::library_snapshots::restore(&root, &name) },
+                    Message::SnapshotRestored,
+                )
+            }
+            ModalChoice::OpenReleases => {
+                let url = self
+                    .settings
+                    .update
+                    .take()
+                    .map(|update| update.url)
+                    .unwrap_or_else(|| silo_platform::update::RELEASES_URL.to_string());
+                self.close_modal();
+                Task::perform(
+                    async move { silo_platform::shell::open_url(&url) },
+                    Message::ShellOpened,
+                )
+            }
             ModalChoice::Cancel => {
                 if self.backup.as_ref().is_some_and(|backup| backup.busy) {
                     self.notice = "Wait for the SaveGuard operation to finish.".to_string();
@@ -5778,5 +5941,92 @@ mod tests {
         step(&mut silo, UiAction::Select);
         assert_eq!(silo.modal_count(), 0);
         assert_eq!(silo.mode(), LibraryMode::Details);
+    }
+
+    #[test]
+    fn an_update_check_with_nothing_newer_names_this_build() {
+        let mut silo = settings_silo();
+        std::mem::drop(silo.update(Message::UpdateChecked(Ok(None))));
+        assert_eq!(
+            silo.settings().status.as_deref(),
+            Some("You are on 0.5.5."),
+            "the reference reports the running version"
+        );
+        assert_eq!(silo.modal_count(), 0, "nothing to say, so no dialog");
+    }
+
+    #[test]
+    fn a_newer_release_opens_the_prompt_and_offers_the_releases_page() {
+        let mut silo = settings_silo();
+        let update = silo_platform::update::UpdateInfo {
+            latest: "9.9.9".to_string(),
+            url: "https://github.com/antnjhn/SILO/releases".to_string(),
+        };
+        std::mem::drop(silo.update(Message::UpdateChecked(Ok(Some(update)))));
+        assert_eq!(modal_kind(&silo), Some(Modal::UpdateAvailable));
+        assert_eq!(silo.settings().update.as_ref().unwrap().latest, "9.9.9");
+        assert!(!silo.settings().checking_updates);
+
+        // Cancelling closes the prompt and opens nothing.
+        step(&mut silo, UiAction::NavigateDown);
+        step(&mut silo, UiAction::Select);
+        assert_eq!(silo.modal_count(), 0);
+    }
+
+    #[test]
+    fn a_snapshot_restore_reports_how_many_games_came_back() {
+        let mut silo = settings_silo();
+        silo.nav
+            .push_modal(Modal::SnapshotRestore, FocusOrigin::Dock(silo.nav.dock()));
+        std::mem::drop(silo.update(Message::SnapshotsListed(vec![
+            silo_platform::library_snapshots::LibrarySnapshot {
+                name: "library-20260101-120000.json".to_string(),
+                saved_at: "2026-01-01 12:00".to_string(),
+                games: 3,
+            },
+        ])));
+        assert!(silo.settings().snapshots_loaded);
+        assert_eq!(silo.settings().snapshots.len(), 1);
+
+        std::mem::drop(silo.update(Message::SnapshotRestored(Ok(2))));
+        assert_eq!(
+            silo.settings().status.as_deref(),
+            Some("Library restored: 2 games.")
+        );
+        assert_eq!(silo.modal_count(), 0, "the dialog closes on success");
+    }
+
+    #[test]
+    fn a_refused_shell_call_is_reported_on_the_page() {
+        let mut silo = settings_silo();
+        std::mem::drop(silo.update(Message::ShellOpened(Err(
+            "Only web links can be opened.".to_string(),
+        ))));
+        assert_eq!(
+            silo.settings().error.as_deref(),
+            Some("Only web links can be opened.")
+        );
+
+        std::mem::drop(silo.update(Message::ShellOpened(Ok(()))));
+        assert!(silo.settings().error.is_none(), "a success clears it");
+    }
+
+    #[test]
+    fn the_snapshot_list_clamps_its_selection() {
+        let mut silo = settings_silo();
+        let snapshot = |index: usize| silo_platform::library_snapshots::LibrarySnapshot {
+            name: format!("library-2026010{index}-120000.json"),
+            saved_at: format!("2026-01-0{index} 12:00"),
+            games: 1,
+        };
+        std::mem::drop(silo.update(Message::SnapshotsListed(vec![snapshot(1), snapshot(2)])));
+        silo.settings.step_snapshot(-1);
+        assert_eq!(silo.settings.snapshot, 0, "never before the first");
+        silo.settings.step_snapshot(5);
+        assert_eq!(silo.settings.snapshot, 1, "never past the last");
+        assert_eq!(
+            silo.settings.selected_snapshot().map(|item| item.games),
+            Some(1)
+        );
     }
 }
