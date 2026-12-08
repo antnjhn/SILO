@@ -24,7 +24,7 @@ use crate::app::{DockAction, EditField, LaunchTargetChoice, LibraryStatus, Messa
 use crate::format;
 use crate::navigation::{Modal, ModalChoice, ModalState, Route};
 use crate::rail::{self, RailGeometry, RailItem};
-use crate::settings::{Row, Section, SettingsMessage};
+use crate::settings::{Row, SettingsMessage};
 use crate::stats::{ChartKind, StatsMessage, StatsRange, StatsView};
 use crate::topnav::LibrarySort;
 
@@ -1959,15 +1959,6 @@ fn pad_hint(scale: f32, key: &'static str, verb: &'static str) -> Element<'stati
     .into()
 }
 
-/// `.page-title` as a group heading inside a page body (`--page-section`).
-fn page_section_title(label: &'static str, scale: f32) -> Element<'static, Message> {
-    text(label)
-        .size(17.0 * scale)
-        .font(crate::ui_font(iced::font::Weight::Semibold))
-        .color(Color::from_rgb(0.9294, 0.9294, 0.9412))
-        .into()
-}
-
 /// A one-line status in the page's footer or body.
 fn page_status<'a>(line: String, color: Color, scale: f32) -> Element<'a, Message> {
     text(line).size(12.0 * scale).color(color).into()
@@ -2720,96 +2711,51 @@ fn stats_game_detail<'a>(state: &'a Silo, game: &'a Game, scale: f32) -> Element
     .into()
 }
 
-/// The whole Settings screen: one scrolling column of groups, each a section
-/// heading over its rows, with the save line in the footer. Every value comes
-/// from the draft; nothing here reads or writes a file.
+/// The whole Settings screen as the reference draws it: one scrolling column in
+/// four blocks (backup, store, advanced, about), with a heading only where the
+/// reference has one. Every control writes as it changes, so there is no Save
+/// row; the footer keeps the reference's Back control beside the status line.
 fn settings_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Message> {
     let settings = state.settings();
 
-    let mut groups: Vec<Element<'_, Message>> = Vec::new();
-    for section in Section::ALL {
-        let rows = settings.rows_for(section);
-        if rows.is_empty() {
-            continue;
+    let mut column: Vec<Element<'_, Message>> = Vec::new();
+    for (index, row) in settings.rows().iter().enumerate() {
+        if let Some(heading) = row.heading_before() {
+            column.push(settings_group_title(heading, scale));
         }
-        let items = rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let focused = settings.section == section && settings.row == index;
-                settings_row(settings, section, index, *row, focused, scale)
-            })
-            .collect::<Vec<Element<'_, Message>>>();
-        groups.push(
-            iced::widget::column![
-                page_section_title(section.label(), scale),
-                iced::widget::column(items)
-                    .spacing(10.0 * scale)
-                    .width(Length::Fill),
-            ]
-            .spacing(10.0 * scale)
-            .width(Length::Fill)
-            .into(),
-        );
+        let focused = index == settings.row;
+        column.push(settings_row(settings, index, *row, focused, scale));
     }
 
-    let status: Element<'_, Message> = if settings.section == Section::Discovery {
-        if let Some(error) = &settings.discovery.error {
-            text(error.clone()).size(11).color(ACCENT).into()
-        } else if settings.discovery.scanning {
-            text("Scanning the registered folders…")
-                .size(11)
-                .color(MUTED)
-                .into()
-        } else if settings.discovery.importing {
-            text("Adding the selected games…")
-                .size(11)
-                .color(MUTED)
-                .into()
-        } else if let Some(status) = &settings.discovery.status {
-            text(status.clone()).size(11).color(MUTED).into()
-        } else if !settings.discovery.loaded {
-            text("Reading discovery settings…")
-                .size(11)
-                .color(MUTED)
-                .into()
-        } else {
-            text("Nothing is added until you import a selected game.")
-                .size(11)
-                .color(FAINT)
-                .into()
-        }
-    } else if settings.loading {
-        text("Reading settings…").size(11).color(MUTED).into()
+    // The reference keeps a status line down here; the Save row it also had is
+    // gone because every control has already written.
+    let status: Element<'_, Message> = if settings.loading {
+        page_status("Reading settings…".to_string(), MUTED, scale)
     } else if let Some(error) = &settings.error {
-        text(error.clone()).size(11).color(ACCENT).into()
-    } else if let Some(status) = &settings.status {
-        text(status.clone()).size(11).color(MUTED).into()
-    } else if settings.dirty() {
-        text("Unsaved changes.").size(11).color(ACCENT).into()
+        page_status(error.clone(), ACCENT, scale)
+    } else if settings.discovery.scanning {
+        page_status("Scanning the registered folders…".to_string(), MUTED, scale)
+    } else if settings.discovery.importing {
+        page_status("Adding the selected games…".to_string(), MUTED, scale)
+    } else if let Some(error) = &settings.discovery.error {
+        page_status(error.clone(), ACCENT, scale)
+    } else if let Some(line) = &settings.status {
+        page_status(line.clone(), MUTED, scale)
+    } else if let Some(line) = &settings.discovery.status {
+        page_status(line.clone(), MUTED, scale)
     } else {
-        text("Everything is saved.").size(11).color(FAINT).into()
+        page_status(
+            "Everything is saved as you change it.".to_string(),
+            FAINT,
+            scale,
+        )
     };
 
-    // The reference saves as you go, so it has no save row; this build keeps
-    // one explicit save, and it lives in the footer where the reference puts its
-    // page actions.
-    let can_save = !settings.loading && !settings.saving && settings.dirty();
-    let save = page_button_opt(
+    let back = page_button(
         scale,
-        if settings.saving {
-            "Saving…"
-        } else {
-            "Save changes"
-        },
-        true,
-        can_save.then_some(Message::Settings(SettingsMessage::Save)),
-    );
-    let discard = page_button_opt(
-        scale,
-        "Discard",
+        "Back",
         false,
-        Some(Message::Settings(SettingsMessage::Close)),
+        Message::Settings(SettingsMessage::Close),
     );
 
     let panel = PageFrame {
@@ -2819,64 +2765,104 @@ fn settings_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, 
         sub: "Everything here stays on this machine.",
         trailing: None,
         close: None,
-        body: iced::widget::column(groups)
-            .spacing(26.0 * scale)
-            .width(Length::Fill)
-            .into(),
+        // The scroll region draws its bar over the body's right edge, so the
+        // column keeps a gutter of its own; otherwise the value column of a row
+        // runs under the bar.
+        body: container(
+            iced::widget::column(column)
+                .spacing(0.0)
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding(Padding {
+            right: 16.0 * scale,
+            ..Padding::ZERO
+        })
+        .into(),
         footer_left: status,
-        footer_right: row![discard, save]
-            .spacing(10.0 * scale)
-            .align_y(Alignment::Center)
-            .into(),
+        footer_right: back,
     };
 
     page_area(panel.into_element(), viewport, scale)
 }
 
+/// `.set-group-title`: 13px semibold, 26px above the block and 6px below the
+/// heading (`.set-advanced` / `.set-about` margin plus the title's own margin).
+fn settings_group_title(label: &'static str, scale: f32) -> Element<'static, Message> {
+    container(
+        text(label)
+            .size(13.0 * scale)
+            .font(crate::ui_font(iced::font::Weight::Semibold))
+            .color(TEXT),
+    )
+    .width(Length::Fill)
+    .padding(Padding {
+        top: 26.0 * scale,
+        bottom: 6.0 * scale,
+        ..Padding::ZERO
+    })
+    .into()
+}
+
+/// One `.set-item`: the title and its control on the line, the description
+/// under it, and a hairline closing the row. Only the focused row draws a fill,
+/// because the page has one focus ring rather than a box per row.
 fn settings_row<'a>(
     settings: &'a crate::settings::SettingsState,
-    section: Section,
     index: usize,
     row: Row,
     focused: bool,
     scale: f32,
 ) -> Element<'a, Message> {
     let value = settings_value(settings, row);
-    let label = row_label(settings, row);
-    let detail = row_detail(settings, row);
+    let mut label = row_label(settings, row).to_string();
+    // The three close-behaviour rows are radios in the reference; the chosen one
+    // carries the filled mark in front of its label.
+    if let Some(chosen) = close_choice(row) {
+        label = format!(
+            "{} {label}",
+            if settings.values.close_behaviour == chosen {
+                "◉"
+            } else {
+                "○"
+            }
+        );
+    }
 
     let header = button(
         row![
-            text(label).size(14.0 * scale).color(TEXT),
+            text(label)
+                .size(14.0 * scale)
+                .font(crate::ui_font(iced::font::Weight::Semibold))
+                .color(TEXT),
             Space::new().width(Length::Fill),
-            text(value)
-                .size(12.0 * scale)
-                .color(if focused { TEXT } else { MUTED }),
+            text(value).size(12.0 * scale).color(MUTED),
         ]
         .spacing(12)
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding([8, 12])
-    .on_press(Message::Settings(SettingsMessage::ActivateIn(
-        section, index,
-    )))
+    .padding([2, 0])
+    .on_press(Message::Settings(SettingsMessage::ActivateRow(index)))
     .style(move |_theme: &Theme, status| settings_row_style(focused, status));
 
     let mut items: Vec<Element<'a, Message>> = vec![
         header.into(),
-        text(detail).size(11.0 * scale).color(FAINT).into(),
+        text(row_detail(settings, row))
+            .size(12.0 * scale)
+            .color(FAINT)
+            .into(),
     ];
 
     if row == Row::ApiKey {
         items.push(
-            iced::widget::text_input("", settings.draft.sgdb_api_key.as_deref().unwrap_or(""))
+            iced::widget::text_input("", settings.values.sgdb_api_key.as_deref().unwrap_or(""))
                 .id(iced::widget::Id::new("settings-key"))
                 .secure(!settings.reveal_key)
                 .size(12)
                 .padding(6)
                 .on_input(|value| Message::Settings(SettingsMessage::KeyChanged(value)))
-                .on_submit(Message::Settings(SettingsMessage::Save))
+                .on_submit(Message::Settings(SettingsMessage::KeyCommitted))
                 .style(page_input_style)
                 .into(),
         );
@@ -2895,20 +2881,40 @@ fn settings_row<'a>(
         );
     }
 
-    // `.set-item` is a separator line, not a box: the row is marked only while
-    // it holds focus, which is the page screen's focus ring.
-    container(iced::widget::column(items).spacing(6))
-        .width(Length::Fill)
-        .padding(6)
-        .style(move |_theme: &Theme| container::Style {
-            border: Border {
-                color: if focused { ACCENT } else { Color::TRANSPARENT },
-                width: 1.0,
-                radius: 9.0.into(),
+    container(
+        iced::widget::column(items)
+            .spacing(4.0 * scale)
+            .padding(Padding {
+                top: 18.0 * scale,
+                bottom: 18.0 * scale,
+                ..Padding::ZERO
+            }),
+    )
+    .width(Length::Fill)
+    .style(move |_theme: &Theme| container::Style {
+        border: Border {
+            color: if focused {
+                ACCENT
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.07)
             },
-            ..container::Style::default()
-        })
-        .into()
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+/// Which radio a row is, if it is one of the close-behaviour rows.
+fn close_choice(row: Row) -> Option<silo_core::settings::CloseBehaviour> {
+    use silo_core::settings::CloseBehaviour;
+    match row {
+        Row::CloseAsk => Some(CloseBehaviour::AskEveryTime),
+        Row::CloseTray => Some(CloseBehaviour::MinimiseToTray),
+        Row::CloseExit => Some(CloseBehaviour::ExitApplication),
+        _ => None,
+    }
 }
 
 fn settings_row_style(focused: bool, status: button::Status) -> button::Style {
@@ -2928,22 +2934,24 @@ fn settings_row_style(focused: bool, status: button::Status) -> button::Style {
     }
 }
 
+/// The right-hand value of a row. Rows whose control is the row itself (a
+/// button, a link) have none, like the reference's `.set-nav` rows.
 fn settings_value(settings: &crate::settings::SettingsState, row: Row) -> String {
     match row {
-        Row::ShowTitles => yes_no(settings.draft.show_game_titles),
-        Row::CloseBehaviour => match settings.draft.close_behaviour {
-            silo_core::settings::CloseBehaviour::AskEveryTime => "Ask every time".to_string(),
-            silo_core::settings::CloseBehaviour::MinimiseToTray => "Minimise to tray".to_string(),
-            silo_core::settings::CloseBehaviour::ExitApplication => "Exit SILO".to_string(),
-        },
-        Row::ApiKey => match settings.draft.sgdb_api_key.as_deref() {
+        Row::ApiKey => match settings.values.sgdb_api_key.as_deref() {
             None => "Not set".to_string(),
             Some(key) if settings.reveal_key => key.to_string(),
-            Some(_) => "••••••••  configured".to_string(),
+            Some(_) => "••••••••".to_string(),
         },
         Row::RevealKey => yes_no(settings.reveal_key),
-        Row::CheckUpdates => yes_no(settings.draft.check_updates_on_launch),
         Row::DiscoveryEnabled => yes_no(settings.discovery.store.enabled),
+        Row::Folder(index) => settings
+            .discovery
+            .store
+            .folders
+            .get(index)
+            .cloned()
+            .unwrap_or_default(),
         Row::DiscoveryFolderInput => {
             if settings.discovery.folder_input.trim().is_empty() {
                 "Not set".to_string()
@@ -2963,7 +2971,6 @@ fn settings_value(settings: &crate::settings::SettingsState, row: Row) -> String
                 format!("{} found", settings.discovery.candidates.len())
             }
         }
-        Row::DiscoveryImport => format!("{} selected", settings.discovery.selected.len()),
         Row::Candidate(index) => {
             let selected = settings
                 .discovery
@@ -2976,40 +2983,30 @@ fn settings_value(settings: &crate::settings::SettingsState, row: Row) -> String
                 "Skipped".to_string()
             }
         }
-        Row::Folder(index) => settings
-            .discovery
-            .store
-            .folders
-            .get(index)
-            .cloned()
-            .unwrap_or_default(),
+        Row::DiscoveryImport => format!("{} selected", settings.discovery.selected.len()),
+        Row::ShowTitles => yes_no(settings.values.show_game_titles),
+        Row::AlwaysAnimate => yes_no(settings.force_motion),
+        _ => String::new(),
     }
 }
 
 /// A row's heading. Candidate and folder rows are named by their data.
-fn row_label(settings: &crate::settings::SettingsState, row: Row) -> String {
+fn row_label(settings: &crate::settings::SettingsState, row: Row) -> &str {
     match row {
         Row::Candidate(index) => settings
             .discovery
             .candidates
             .get(index)
-            .map(|candidate| candidate.name.clone())
-            .unwrap_or_else(|| row.label().to_string()),
+            .map(|candidate| candidate.name.as_str())
+            .unwrap_or_else(|| row.label()),
         Row::Folder(index) => settings
             .discovery
             .store
             .folders
             .get(index)
-            .map(|folder| {
-                folder
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(folder)
-                    .to_string()
-            })
-            .unwrap_or_else(|| row.label().to_string()),
-        other => other.label().to_string(),
+            .map(String::as_str)
+            .unwrap_or_else(|| row.label()),
+        other => other.label(),
     }
 }
 

@@ -1,15 +1,23 @@
 //! The native Settings screen's state and off-thread services.
 //!
-//! The screen edits one draft and saves it through `silo_core::settings`' locked
-//! read-modify-write, exactly like the Tauri application. Nothing here writes
-//! `settings.json` directly, and only the fields this screen exposes are copied
-//! into the stored document, so a concurrent change to a field it does not show
-//! survives.
+//! The reference page (`src/renderer/index.html`, `#settings-modal`) is one
+//! scrolling column in four blocks:
 //!
-//! Navigation is intentionally simple and input-agnostic: Up/Down move between
-//! the rows of the current section, Left/Right change section, Enter activates
-//! the focused row, Escape returns to the library through the shared back
-//! priority. The section list is also clickable.
+//! * **Backup** — library export / import, and (in Advanced) the snapshots.
+//! * **Store** — the Steam, Epic and GOG imports.
+//! * **Advanced** — backup manager, snapshots, logs, update check.
+//! * **About** — the app mark, version and the two link rows.
+//!
+//! Only Advanced and About carry a `.set-group-title` heading in the reference;
+//! backup and store are the leading `.set-item` rows of the same column. This
+//! module keeps the four blocks as the grouping model and lets the view draw a
+//! heading only where the reference has one.
+//!
+//! Values save as they change. The reference does the same for its toggles and
+//! close-behaviour radios (`src/renderer/js/settings.js`), and it is the reason
+//! there is no Save row here. `values` is what the screen shows, `persisted` is
+//! what the store last confirmed, and the close policy reads `persisted`, so a
+//! failed write can never change what closing the window does.
 
 use std::sync::Arc;
 
@@ -20,115 +28,143 @@ use silo_core::settings::{self, CloseBehaviour, Settings};
 
 use crate::app::Message;
 
-/// One page of the settings sidebar. Only sections with real stored fields are
-/// listed: the Tauri settings file has no accent colour, backup count, library
-/// path or controller tuning, so inventing those pages would be a facade.
+/// The reference page's four blocks, in page order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Section {
-    Library,
-    Discovery,
-    Window,
-    Artwork,
-    Updates,
+pub enum Group {
+    Backup,
+    Store,
+    Advanced,
+    About,
 }
 
-impl Section {
-    pub const ALL: [Section; 5] = [
-        Section::Library,
-        Section::Discovery,
-        Section::Window,
-        Section::Artwork,
-        Section::Updates,
-    ];
+impl Group {
+    pub const ALL: [Group; 4] = [Group::Backup, Group::Store, Group::Advanced, Group::About];
 
-    pub fn label(self) -> &'static str {
+    /// The heading the reference draws for this block, if it draws one.
+    pub fn heading(self) -> Option<&'static str> {
         match self {
-            Section::Library => "Library",
-            Section::Discovery => "Discovery",
-            Section::Window => "Window",
-            Section::Artwork => "Artwork",
-            Section::Updates => "Updates",
+            Group::Advanced => Some("Advanced"),
+            Group::About => Some("About"),
+            Group::Backup | Group::Store => None,
         }
-    }
-
-    pub fn summary(self) -> &'static str {
-        match self {
-            Section::Library => "What the library shows.",
-            Section::Discovery => {
-                "Folders SILO scans for installed games. Nothing is added without your \
-                 selection."
-            }
-            Section::Window => "What the close button does.",
-            Section::Artwork => {
-                "Artwork provider credentials. Stored in settings.json and never shown in logs."
-            }
-            Section::Updates => "How SILO checks for new versions.",
-        }
-    }
-
-    pub fn index(self) -> usize {
-        Section::ALL
-            .iter()
-            .position(|section| *section == self)
-            .unwrap_or(0)
     }
 }
 
-/// A focusable row. Rows are derived from the section, never stored, so a value
-/// can not get out of step with the row it belongs to.
+/// A focusable row of the page. Rows are in reference document order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
-    ShowTitles,
-    CloseBehaviour,
+    BackupExport,
+    BackupImport,
+    StoreSteam,
+    StoreEpic,
+    StoreGog,
     ApiKey,
     RevealKey,
-    CheckUpdates,
     DiscoveryEnabled,
+    /// One registered scan folder; activating unregisters it.
+    Folder(usize),
     DiscoveryFolderInput,
     DiscoveryAddFolder,
     DiscoveryScan,
-    DiscoveryImport,
     /// One discovered game; activating toggles whether it will be imported.
     Candidate(usize),
-    /// One registered scan folder; activating unregisters it.
-    Folder(usize),
+    DiscoveryImport,
+    CloseAsk,
+    CloseTray,
+    CloseExit,
+    ShowTitles,
+    AlwaysAnimate,
+    BackupManager,
+    SnapshotRestore,
+    OpenLogs,
+    CheckUpdates,
+    ReleaseNotes,
+    Licenses,
 }
 
 impl Row {
+    pub fn group(self) -> Group {
+        match self {
+            Row::BackupExport | Row::BackupImport => Group::Backup,
+            Row::StoreSteam | Row::StoreEpic | Row::StoreGog => Group::Store,
+            Row::ApiKey
+            | Row::RevealKey
+            | Row::DiscoveryEnabled
+            | Row::Folder(_)
+            | Row::DiscoveryFolderInput
+            | Row::DiscoveryAddFolder
+            | Row::DiscoveryScan
+            | Row::Candidate(_)
+            | Row::DiscoveryImport
+            | Row::CloseAsk
+            | Row::CloseTray
+            | Row::CloseExit
+            | Row::ShowTitles
+            | Row::AlwaysAnimate
+            | Row::BackupManager
+            | Row::SnapshotRestore
+            | Row::OpenLogs
+            | Row::CheckUpdates => Group::Advanced,
+            Row::ReleaseNotes | Row::Licenses => Group::About,
+        }
+    }
+
+    /// The block heading that precedes this row, when it opens a block.
+    pub fn heading_before(self) -> Option<&'static str> {
+        match self {
+            Row::BackupManager => Group::Advanced.heading(),
+            Row::ReleaseNotes => Group::About.heading(),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
-            Row::ShowTitles => "Show game titles",
-            Row::CloseBehaviour => "Close button",
+            Row::BackupExport => "Export library",
+            Row::BackupImport => "Import library",
+            Row::StoreSteam => "Import Steam library",
+            Row::StoreEpic => "Import Epic Games library",
+            Row::StoreGog => "Import GOG library",
             Row::ApiKey => "SteamGridDB API key",
             Row::RevealKey => "Show the key on screen",
-            Row::CheckUpdates => "Check for updates on launch",
-            Row::DiscoveryEnabled => "Scan for new games",
-            Row::DiscoveryFolderInput => "Folder to scan",
-            Row::DiscoveryAddFolder => "Register this folder",
-            Row::DiscoveryScan => "Scan now",
-            Row::DiscoveryImport => "Add selected games",
-            Row::Candidate(_) => "Discovered game",
+            Row::DiscoveryEnabled => "Scan folders at startup",
             Row::Folder(_) => "Registered folder",
+            Row::DiscoveryFolderInput => "Folder to scan",
+            Row::DiscoveryAddFolder => "Add folder",
+            Row::DiscoveryScan => "Scan now",
+            Row::Candidate(_) => "Discovered game",
+            Row::DiscoveryImport => "Add selected games",
+            Row::CloseAsk => "Ask every time",
+            Row::CloseTray => "Minimise to system tray",
+            Row::CloseExit => "Exit application",
+            Row::ShowTitles => "Show game titles",
+            Row::AlwaysAnimate => "Always animate",
+            Row::BackupManager => "Backup Manager",
+            Row::SnapshotRestore => "Restore library snapshot",
+            Row::OpenLogs => "Open Logs Folder",
+            Row::CheckUpdates => "Check for Updates",
+            Row::ReleaseNotes => "Release notes",
+            Row::Licenses => "Open-source licenses",
         }
     }
 
     pub fn detail(self) -> &'static str {
         match self {
-            Row::ShowTitles => "Draws the game's name over its artwork when no logo is available.",
-            Row::CloseBehaviour => {
-                "Ask every time opens a confirmation; minimising keeps SILO running."
+            // The reference draws Export and Import as two buttons inside one
+            // "Library backup" row. This shell has a single focus ring, so each
+            // button is its own row and the shared description is repeated.
+            Row::BackupExport | Row::BackupImport => "Export your library, or import one.",
+            Row::StoreSteam | Row::StoreEpic | Row::StoreGog => {
+                "Reads the games Steam, Epic or GOG already have installed. Nothing is \
+                 imported until you pick a store."
             }
-            Row::ApiKey => {
-                "Used only for SteamGridDB artwork lookups. Leave empty to disable them."
-            }
+            Row::ApiKey => "Adds custom logos, heroes and grids to the art picker.",
             Row::RevealKey => "The key is masked unless this is on.",
-            Row::CheckUpdates => {
-                "Only the stored preference; SILO's native updater is not installed yet."
-            }
             Row::DiscoveryEnabled => {
-                "Scanning is off by default until you register a folder. Disabling keeps every \
-                 folder and remembered decision."
+                "SILO looks for installed games in the folders below and always asks before \
+                 adding one."
             }
+            Row::Folder(_) => "Activate to stop scanning this folder. Its games are left alone.",
             Row::DiscoveryFolderInput => {
                 "Type the folder that holds your game installations, then register it. \
                  Sub-folders are searched."
@@ -137,57 +173,93 @@ impl Row {
             Row::DiscoveryScan => {
                 "Reads the registered folders only. Nothing is written to your library by a scan."
             }
+            Row::Candidate(_) => {
+                "Found by the last scan. Activate to include it in the next import."
+            }
             Row::DiscoveryImport => {
                 "Adds the games you selected through the shared library store. A game already \
                  in the library is never added twice."
             }
-            Row::Candidate(_) => {
-                "Found by the last scan. Activate to include it in the next import."
+            Row::CloseAsk => {
+                "Show a confirmation dialog so you can choose to keep SILO running or exit \
+                 each time you close the window."
             }
-            Row::Folder(_) => "Activate to stop scanning this folder. Its games are left alone.",
+            Row::CloseTray => {
+                "Hide SILO in the tray and keep the native backend running; reopen through the \
+                 tray icon."
+            }
+            Row::CloseExit => "Shut SILO down completely when the window is closed.",
+            Row::ShowTitles => "Display the game name as text alongside its logo.",
+            Row::AlwaysAnimate => {
+                "Animate fully even when the system asks for reduced motion. This shell does \
+                 not read the system policy yet, so the switch changes nothing here."
+            }
+            Row::BackupManager => "Every save backup SILO has made, per game.",
+            Row::SnapshotRestore => {
+                "SILO keeps the ten newest hourly copies of your library, so a bad import or \
+                 a broken edit can be undone."
+            }
+            Row::OpenLogs => "Open the folder that holds SILO's log files.",
+            Row::CheckUpdates => "Ask GitHub for the newest published release.",
+            Row::ReleaseNotes => "Read what changed in each version.",
+            Row::Licenses => "The licences of the open-source code SILO uses.",
         }
     }
 }
 
-/// The rows of one section that do not depend on loaded data, in focus order.
-pub fn base_rows(section: Section) -> &'static [Row] {
-    match section {
-        Section::Library => &[Row::ShowTitles],
-        Section::Discovery => &[
-            Row::DiscoveryEnabled,
-            Row::DiscoveryFolderInput,
-            Row::DiscoveryAddFolder,
-            Row::DiscoveryScan,
-            Row::DiscoveryImport,
-        ],
-        Section::Window => &[Row::CloseBehaviour],
-        Section::Artwork => &[Row::ApiKey, Row::RevealKey],
-        Section::Updates => &[Row::CheckUpdates],
-    }
-}
+/// The rows that do not depend on loaded data, in document order.
+pub const BASE_ROWS: &[Row] = &[
+    Row::BackupExport,
+    Row::BackupImport,
+    Row::StoreSteam,
+    Row::StoreEpic,
+    Row::StoreGog,
+    Row::ApiKey,
+    Row::RevealKey,
+    Row::DiscoveryEnabled,
+    Row::Folder(0),
+    Row::DiscoveryFolderInput,
+    Row::DiscoveryAddFolder,
+    Row::DiscoveryScan,
+    Row::Candidate(0),
+    Row::DiscoveryImport,
+    Row::CloseAsk,
+    Row::CloseTray,
+    Row::CloseExit,
+    Row::ShowTitles,
+    Row::AlwaysAnimate,
+    Row::BackupManager,
+    Row::SnapshotRestore,
+    Row::OpenLogs,
+    Row::CheckUpdates,
+    Row::ReleaseNotes,
+    Row::Licenses,
+];
 
 /// The settings screen's state. It exists for the whole application run so the
-/// close policy can read the last save, but `open` decides whether the screen is
-/// the visible route.
+/// close policy can read the last confirmed write, but the route decides whether
+/// the screen is visible.
 #[derive(Debug, Clone)]
 pub struct SettingsState {
-    /// The values the screen is editing.
-    pub draft: Settings,
-    /// The values last confirmed by the store. The close policy reads these, so
-    /// an unsaved draft can never alter what closing the window does.
-    pub stored: Settings,
-    pub section: Section,
+    /// What the screen shows. Every control edits this directly.
+    pub values: Settings,
+    /// The values the store last confirmed. The close policy reads these, so a
+    /// write that failed can never alter what closing the window does.
+    pub persisted: Settings,
+    /// Focus position within `rows()`.
     pub row: usize,
-    /// True while the initial read is in flight.
     pub loading: bool,
-    pub saving: bool,
     pub status: Option<String>,
     pub error: Option<String>,
     pub reveal_key: bool,
+    /// "Always animate". The reference keeps this as a local preference rather
+    /// than a settings.json field (`src/renderer/js/library.js`), and this shell
+    /// has no reduced-motion query yet, so it is runtime state only.
+    pub force_motion: bool,
     /// True once the screen has been opened at least once; the view uses it to
     /// say "loading" honestly instead of showing defaults as if they were read.
     pub loaded: bool,
-    /// The Discovery section's stored decisions and the last scan's candidates.
+    /// The Discovery rows' stored decisions and the last scan's candidates.
     pub discovery: DiscoveryState,
 }
 
@@ -200,122 +272,150 @@ impl Default for SettingsState {
 impl SettingsState {
     pub fn new() -> Self {
         Self {
-            draft: Settings::default(),
-            stored: Settings::default(),
-            section: Section::Library,
+            values: Settings::default(),
+            persisted: Settings::default(),
             row: 0,
             loading: false,
-            saving: false,
             status: None,
             error: None,
             reveal_key: false,
+            force_motion: false,
             loaded: false,
             discovery: DiscoveryState::default(),
         }
     }
 
-    /// Install a read result. The draft and the stored copy start identical.
+    /// Install a read result. Screen and store start identical, so nothing is
+    /// "unsaved" the moment the page opens.
     pub fn install(&mut self, settings: Settings) {
-        self.draft = settings.clone();
-        self.stored = settings;
+        self.values = settings.clone();
+        self.persisted = settings;
         self.loading = false;
         self.loaded = true;
-        self.saving = false;
         self.error = None;
-        self.row = self.row.min(self.current_rows().len().saturating_sub(1));
+        self.row = self.row.min(self.rows().len().saturating_sub(1));
     }
 
-    /// Every focusable row of the current section. Discovery appends one row per
-    /// candidate and per registered folder, so a scan result is navigable with
-    /// exactly the same keys as a stored setting.
-    pub fn current_rows(&self) -> Vec<Row> {
-        self.rows_for(self.section)
-    }
+    /// Every focusable row of the page, in document order. The scan folders and
+    /// the last scan's candidates are spliced in where the reference shows them,
+    /// so one Down press walks the page the way the eye reads it.
+    pub fn rows(&self) -> Vec<Row> {
+        let mut rows: Vec<Row> = BASE_ROWS
+            .iter()
+            .copied()
+            .filter(|row| match row {
+                Row::Candidate(_) => !self.discovery.candidates.is_empty(),
+                Row::DiscoveryImport => !self.discovery.candidates.is_empty(),
+                Row::Folder(_) => !self.discovery.store.folders.is_empty(),
+                _ => true,
+            })
+            .collect();
 
-    /// Every row of one section, including the discovery lists for the section
-    /// that owns them. The screen shows all sections in one scroll, so it needs
-    /// each section's rows, not just the focused section's.
-    pub fn rows_for(&self, section: Section) -> Vec<Row> {
-        let mut rows = base_rows(section).to_vec();
-        if section == Section::Discovery {
-            rows.extend((0..self.discovery.candidates.len()).map(Row::Candidate));
-            rows.extend((0..self.discovery.store.folders.len()).map(Row::Folder));
-        }
+        // Replace the placeholder rows with one row per item.
+        let folders = self.discovery.store.folders.len();
+        let folder_at = rows
+            .iter()
+            .position(|row| *row == Row::Folder(0))
+            .unwrap_or(rows.len());
+        rows.splice(
+            folder_at..folder_at + usize::from(folders > 0),
+            (0..folders).map(Row::Folder),
+        );
+
+        let candidates = self.discovery.candidates.len();
+        let candidate_at = rows
+            .iter()
+            .position(|row| *row == Row::Candidate(0))
+            .unwrap_or(rows.len());
+        rows.splice(
+            candidate_at..candidate_at + usize::from(candidates > 0),
+            (0..candidates).map(Row::Candidate),
+        );
         rows
     }
 
     pub fn focused_row(&self) -> Row {
-        let rows = self.current_rows();
-        rows[self.row.min(rows.len() - 1)]
-    }
-
-    pub fn dirty(&self) -> bool {
-        self.draft.sgdb_api_key != self.stored.sgdb_api_key
-            || self.draft.show_game_titles != self.stored.show_game_titles
-            || self.draft.check_updates_on_launch != self.stored.check_updates_on_launch
-            || self.draft.close_behaviour != self.stored.close_behaviour
-    }
-
-    /// Begin editing: keep the stored values as the baseline for "dirty".
-    pub fn begin(&mut self) {
-        self.status = None;
-        self.error = None;
-        self.loading = self.loaded;
-        if !self.loaded {
-            self.loading = true;
-        }
-    }
-
-    pub fn step_section(&mut self, delta: isize) {
-        let index = self.section.index() as isize + delta;
-        let len = Section::ALL.len() as isize;
-        let index = index.rem_euclid(len) as usize;
-        self.section = Section::ALL[index];
-        self.row = 0;
-    }
-
-    /// Select a section directly (a sidebar click).
-    pub fn choose(&mut self, index: usize) {
-        self.section = Section::ALL[index.min(Section::ALL.len() - 1)];
-        self.row = 0;
+        let rows = self.rows();
+        rows[self.row.min(rows.len().saturating_sub(1))]
     }
 
     pub fn step_row(&mut self, delta: isize) {
-        let len = self.current_rows().len() as isize;
+        let len = self.rows().len() as isize;
         if len == 0 {
             return;
         }
         self.row = (self.row as isize + delta).rem_euclid(len) as usize;
     }
 
-    /// Activate the focused row. Toggles change the draft; the key row reports
-    /// that its field should take focus.
-    pub fn activate(&mut self) -> Option<Row> {
-        match self.focused_row() {
-            Row::ShowTitles => {
-                self.draft.show_game_titles = !self.draft.show_game_titles;
-                None
-            }
-            Row::CheckUpdates => {
-                self.draft.check_updates_on_launch = !self.draft.check_updates_on_launch;
-                None
-            }
-            Row::CloseBehaviour => {
-                self.draft.close_behaviour = match self.draft.close_behaviour {
-                    CloseBehaviour::AskEveryTime => CloseBehaviour::MinimiseToTray,
-                    CloseBehaviour::MinimiseToTray => CloseBehaviour::ExitApplication,
-                    CloseBehaviour::ExitApplication => CloseBehaviour::AskEveryTime,
-                };
-                None
-            }
-            Row::RevealKey => {
-                self.reveal_key = !self.reveal_key;
-                None
-            }
-            // The discovery rows and the API key row act through their own
-            // handler in the application state, which needs the backend.
-            other => Some(other),
+    /// Begin editing: clear the last result, and read again if never read.
+    pub fn begin(&mut self) {
+        self.status = None;
+        self.error = None;
+        self.loading = !self.loaded;
+    }
+
+    // ── Save as you change ─────────────────────────────────────────────────
+
+    /// Flip "Show game titles". Returns whether the stored value needs writing.
+    pub fn toggle_show_titles(&mut self) -> bool {
+        let next = !self.values.show_game_titles;
+        self.values.show_game_titles = next;
+        next != self.persisted.show_game_titles
+    }
+
+    /// Pick one close-behaviour radio. Returns whether it needs writing.
+    pub fn set_close_behaviour(&mut self, behaviour: CloseBehaviour) -> bool {
+        self.values.close_behaviour = behaviour;
+        behaviour != self.persisted.close_behaviour
+    }
+
+    /// Toggle "Always animate". Local to this run; nothing is written.
+    pub fn toggle_force_motion(&mut self) {
+        self.force_motion = !self.force_motion;
+    }
+
+    pub fn set_key(&mut self, value: String) {
+        self.values.sgdb_api_key = if value.trim().is_empty() {
+            None
+        } else {
+            Some(value)
+        };
+    }
+
+    /// Commit the typed key. Returns whether it differs from the stored one, so
+    /// typing that ends where it started writes nothing. The reference validates
+    /// a new key before storing it; this shell stores it and reports the next
+    /// artwork fetch failure, because validation needs the network.
+    pub fn commit_key(&mut self) -> bool {
+        let trimmed = self
+            .values
+            .sgdb_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_string);
+        // Typing that ends where it started changes nothing on the page, so it
+        // must not write either.
+        if trimmed == self.values.sgdb_api_key {
+            return false;
         }
+        self.values.sgdb_api_key = trimmed;
+        self.values.sgdb_api_key != self.persisted.sgdb_api_key
+    }
+
+    /// A write was confirmed: the store's answer becomes the baseline.
+    pub fn absorb_saved(&mut self, saved: Settings) {
+        self.persisted = saved;
+        self.error = None;
+        self.status = Some("Saved.".to_string());
+    }
+
+    /// A write failed: report it and put the screen back to what is on disk, so
+    /// the UI never claims a value that was not stored.
+    pub fn absorb_failure(&mut self, error: String) {
+        self.values = self.persisted.clone();
+        self.error = Some(error);
+        self.status = None;
     }
 
     // ── Discovery ──────────────────────────────────────────────────────────
@@ -324,7 +424,7 @@ impl SettingsState {
         self.discovery.store = store;
         self.discovery.loaded = true;
         self.discovery.scanning = false;
-        self.row = self.row.min(self.current_rows().len().saturating_sub(1));
+        self.row = self.row.min(self.rows().len().saturating_sub(1));
     }
 
     pub fn toggle_discovery(&mut self) -> bool {
@@ -354,7 +454,7 @@ impl SettingsState {
         };
         self.discovery.store.remove_folder(&path);
         self.discovery.status = Some("Folder removed from discovery.".to_string());
-        self.row = self.row.min(self.current_rows().len().saturating_sub(1));
+        self.row = self.row.min(self.rows().len().saturating_sub(1));
     }
 
     pub fn toggle_candidate(&mut self, index: usize) {
@@ -389,7 +489,7 @@ impl SettingsState {
         self.discovery.candidates = candidates;
         self.discovery.scanning = false;
         self.discovery.error = None;
-        self.row = self.row.min(self.current_rows().len().saturating_sub(1));
+        self.row = self.row.min(self.rows().len().saturating_sub(1));
     }
 
     pub fn selected_candidates(&self) -> Vec<DiscoveryCandidate> {
@@ -432,27 +532,12 @@ impl SettingsState {
             message.push_str(&skipped);
         }
         self.discovery.status = Some(message);
-        self.row = self.row.min(self.current_rows().len().saturating_sub(1));
-    }
-
-    pub fn set_key(&mut self, value: String) {
-        self.draft.sgdb_api_key = if value.trim().is_empty() {
-            None
-        } else {
-            Some(value)
-        };
-    }
-
-    /// Leave the screen without saving: the draft returns to the stored values.
-    pub fn cancel(&mut self) {
-        self.draft = self.stored.clone();
-        self.status = None;
-        self.error = None;
+        self.row = self.row.min(self.rows().len().saturating_sub(1));
     }
 }
 
-/// The Discovery section's state: the stored decisions, the candidates the last
-/// scan produced, and which of them are ticked for import. The candidates are
+/// The Discovery rows' state: the stored decisions, the candidates the last scan
+/// produced, and which of them are ticked for import. The candidates are
 /// deliberately not persisted: a scan is cheap to repeat and a stale list would
 /// survive a library change it no longer matches.
 #[derive(Debug, Clone, Default)]
@@ -581,17 +666,16 @@ pub fn import(
 }
 
 /// Save the exposed fields through the locked shared service.
-pub fn save(backend: Arc<dyn DataBackend>, draft: Settings) -> Task<Message> {
+pub fn save(backend: Arc<dyn DataBackend>, values: Settings) -> Task<Message> {
     Task::perform(
         async move {
             let result = settings::update_settings(&*backend, |stored| {
                 // Only the fields this screen owns are written. Anything else in
                 // a newer settings file (or written by the other application) is
                 // left exactly as the locked read found it.
-                stored.sgdb_api_key = draft.sgdb_api_key.clone();
-                stored.show_game_titles = draft.show_game_titles;
-                stored.check_updates_on_launch = draft.check_updates_on_launch;
-                stored.close_behaviour = draft.close_behaviour;
+                stored.sgdb_api_key = values.sgdb_api_key.clone();
+                stored.show_game_titles = values.show_game_titles;
+                stored.close_behaviour = values.close_behaviour;
                 Ok(())
             })
             .map_err(String::from);
@@ -604,28 +688,25 @@ pub fn save(backend: Arc<dyn DataBackend>, draft: Settings) -> Task<Message> {
 /// One message from the settings screen or its services.
 #[derive(Debug, Clone)]
 pub enum SettingsMessage {
-    /// Left/right in the section list.
-    Section(isize),
-    /// A section was clicked in the sidebar.
-    Choose(usize),
-    /// Up/down inside the current section.
+    /// Up/down inside the page.
     Move(isize),
     Activate,
-    /// A row was clicked and should take focus before acting.
-    Focus(usize),
     /// A row was clicked: focus it and activate it in one gesture.
     ActivateRow(usize),
-    /// A row in another section was clicked: switch to that section, focus the
-    /// row, and activate it in one gesture.
-    ActivateIn(Section, usize),
     KeyChanged(String),
+    /// Enter in the key field, or focus leaving it.
+    KeyCommitted,
     Reveal(bool),
-    Save,
+    /// Toggle "Show game titles"; saved as it changes.
+    ToggleShowTitles,
+    /// One close-behaviour radio; saved as it changes.
+    SetCloseBehaviour(CloseBehaviour),
+    ToggleForceMotion,
     /// The initial read finished.
     Loaded(Settings),
-    /// The save finished.
+    /// The write finished.
     Saved(Result<Settings, String>),
-    /// Leave the screen, discarding unsaved changes.
+    /// Leave the screen.
     Close,
     /// The stored discovery decisions were read.
     DiscoveryLoaded(DiscoveryStore),
@@ -654,15 +735,31 @@ mod tests {
     use silo_core::persistence::{MemoryBackend, PersistenceError};
 
     #[test]
-    fn sections_only_list_real_settings() {
-        let labels: Vec<&str> = Section::ALL.iter().map(|section| section.label()).collect();
+    fn the_page_is_the_references_four_blocks_in_order() {
         assert_eq!(
-            labels,
-            vec!["Library", "Discovery", "Window", "Artwork", "Updates"]
+            Group::ALL.map(Group::heading),
+            [None, None, Some("Advanced"), Some("About")],
+            "only Advanced and About carry a heading in the reference"
         );
-        for section in Section::ALL {
-            assert!(!base_rows(section).is_empty(), "{section:?} has no rows");
-        }
+
+        let rows = SettingsState::new().rows();
+        let headings: Vec<&str> = rows.iter().filter_map(|row| row.heading_before()).collect();
+        assert_eq!(headings, vec!["Advanced", "About"]);
+
+        // Document order: backup, store, key, scan, close, toggles, advanced, about.
+        assert_eq!(rows[0], Row::BackupExport);
+        assert_eq!(rows[2], Row::StoreSteam);
+        assert_eq!(rows[5], Row::ApiKey);
+        assert_eq!(rows[8], Row::DiscoveryFolderInput);
+        assert_eq!(rows[11], Row::CloseAsk);
+        assert_eq!(rows[12], Row::CloseTray);
+        assert_eq!(rows[13], Row::CloseExit);
+        assert_eq!(rows[14], Row::ShowTitles);
+        assert_eq!(rows[15], Row::AlwaysAnimate);
+        assert_eq!(rows[16], Row::BackupManager);
+        assert_eq!(rows[19], Row::CheckUpdates);
+        assert_eq!(rows[20], Row::ReleaseNotes);
+        assert_eq!(*rows.last().unwrap(), Row::Licenses);
     }
 
     fn candidate(key: &str, name: &str, folder: &str) -> DiscoveryCandidate {
@@ -676,27 +773,124 @@ mod tests {
     }
 
     #[test]
+    fn a_toggle_saves_only_when_the_stored_value_changes() {
+        let mut state = SettingsState::new();
+        state.install(Settings::default());
+
+        assert!(state.toggle_show_titles(), "the value changed");
+        assert!(state.values.show_game_titles);
+        // A confirmed write makes the next toggle a fresh change again.
+        let saved = Settings {
+            show_game_titles: true,
+            ..Default::default()
+        };
+        state.absorb_saved(saved);
+        assert!(state.toggle_show_titles(), "back to false is a change");
+        assert!(!state.values.show_game_titles);
+    }
+
+    #[test]
+    fn a_control_that_changes_nothing_does_not_write() {
+        let mut state = SettingsState::new();
+        state.install(Settings::default());
+        assert!(!state.set_close_behaviour(CloseBehaviour::AskEveryTime));
+        assert!(state.set_close_behaviour(CloseBehaviour::ExitApplication));
+        assert_eq!(
+            state.values.close_behaviour,
+            CloseBehaviour::ExitApplication
+        );
+        state.absorb_saved(Settings {
+            close_behaviour: CloseBehaviour::ExitApplication,
+            ..Default::default()
+        });
+        assert!(
+            !state.set_close_behaviour(CloseBehaviour::ExitApplication),
+            "pressing the stored choice again writes nothing"
+        );
+    }
+
+    #[test]
+    fn a_failed_write_is_reported_and_the_screen_returns_to_the_stored_values() {
+        let backend = FailingBackend;
+        let result = settings::update_settings(&backend, |stored| {
+            stored.show_game_titles = true;
+            Ok(())
+        });
+        assert!(result.is_err());
+
+        let mut state = SettingsState::new();
+        state.install(Settings::default());
+        state.values.show_game_titles = true;
+        state.absorb_failure("the disk is full".to_string());
+        assert!(!state.values.show_game_titles, "the UI no longer lies");
+        assert_eq!(state.error.as_deref(), Some("the disk is full"));
+        assert_eq!(
+            state.persisted.close_behaviour,
+            CloseBehaviour::AskEveryTime,
+            "the close policy still reads the stored value"
+        );
+    }
+
+    #[test]
+    fn the_close_policy_reads_the_last_confirmed_write() {
+        let mut state = SettingsState::new();
+        state.install(Settings::default());
+        state.set_close_behaviour(CloseBehaviour::MinimiseToTray);
+        assert_eq!(
+            state.persisted.close_behaviour,
+            CloseBehaviour::AskEveryTime,
+            "an unconfirmed edit is not the policy"
+        );
+        state.absorb_saved(Settings {
+            close_behaviour: CloseBehaviour::MinimiseToTray,
+            ..Default::default()
+        });
+        assert_eq!(
+            state.persisted.close_behaviour,
+            CloseBehaviour::MinimiseToTray
+        );
+    }
+
+    #[test]
+    fn committing_the_key_trims_it_and_ignores_an_unchanged_value() {
+        let mut state = SettingsState::new();
+        state.install(Settings::default());
+        state.set_key("  abc  ".into());
+        assert!(state.commit_key());
+        assert_eq!(state.values.sgdb_api_key.as_deref(), Some("abc"));
+
+        state.set_key("abc".into());
+        assert!(!state.commit_key(), "the stored key already matches");
+
+        state.set_key("   ".into());
+        assert!(!state.commit_key(), "clearing an empty key writes nothing");
+    }
+
+    #[test]
     fn discovery_rows_follow_the_scan_and_selection() {
         let mut state = SettingsState::new();
         state.install(Settings::default());
-        state.section = Section::Discovery;
+        assert_eq!(state.rows().len(), 22, "no folders and no candidates");
         state.absorb_scan(
             DiscoveryStore::default(),
             vec![candidate("a|game.exe", "A", "C:/Games")],
         );
-        assert_eq!(state.current_rows().len(), 6, "five actions and one game");
+        assert_eq!(state.rows().len(), 24, "one game adds two rows");
         assert_eq!(
             state.selected_candidates().len(),
             1,
             "new games start ticked"
         );
-        state.row = 5;
+
+        state.row = 11;
         assert_eq!(state.focused_row(), Row::Candidate(0));
         state.toggle_candidate(0);
         assert!(state.selected_candidates().is_empty());
 
         state.discovery.store.add_folder("C:/Games");
-        assert_eq!(state.current_rows().len(), 7);
+        assert_eq!(state.rows().len(), 25);
+        let folder_row = state.rows().iter().position(|row| *row == Row::Folder(0));
+        assert_eq!(folder_row, Some(8), "folders sit before the folder field");
         state.remove_folder(0);
         assert!(state.discovery.store.folders.is_empty());
     }
@@ -749,46 +943,26 @@ mod tests {
     }
 
     #[test]
-    fn navigation_wraps_rows_and_sections() {
+    fn navigation_wraps_the_whole_page() {
         let mut state = SettingsState::new();
-        assert_eq!(state.section, Section::Library);
-        state.step_section(-1);
-        assert_eq!(state.section, Section::Updates);
-        state.step_section(1);
-        assert_eq!(state.section, Section::Library);
-        assert_eq!(state.focused_row(), Row::ShowTitles);
+        assert_eq!(state.focused_row(), Row::BackupExport);
+        state.step_row(-1);
+        assert_eq!(state.focused_row(), Row::Licenses, "wraps to the end");
+        state.step_row(1);
+        assert_eq!(state.focused_row(), Row::BackupExport);
     }
 
     #[test]
-    fn activating_a_toggle_marks_the_draft_dirty_and_cancel_reverts() {
+    fn force_motion_is_local_to_the_run() {
         let mut state = SettingsState::new();
-        state.install(Settings::default());
-        assert!(!state.dirty());
-
-        state.activate();
-        assert!(state.draft.show_game_titles);
-        assert!(state.dirty());
-        state.cancel();
-        assert!(!state.draft.show_game_titles);
-        assert!(!state.dirty());
-    }
-
-    #[test]
-    fn the_key_row_asks_for_text_focus_instead_of_toggling() {
-        let mut state = SettingsState::new();
-        state.section = Section::Artwork;
-        state.row = 0;
-        assert_eq!(state.activate(), Some(Row::ApiKey));
-        state.set_key("  key  ".into());
-        assert_eq!(state.draft.sgdb_api_key.as_deref(), Some("  key  "));
-    }
-
-    #[test]
-    fn install_keeps_an_unsaved_draft_from_affecting_the_close_policy() {
-        let mut state = SettingsState::new();
-        state.install(Settings::default());
-        state.draft.close_behaviour = CloseBehaviour::ExitApplication;
-        assert_eq!(state.stored.close_behaviour, CloseBehaviour::AskEveryTime);
+        let before = state.persisted.clone();
+        state.toggle_force_motion();
+        assert!(state.force_motion);
+        assert!(!state.values.show_game_titles);
+        assert_eq!(
+            state.persisted.close_behaviour, before.close_behaviour,
+            "toggling it writes nothing"
+        );
     }
 
     struct FailingBackend;
@@ -812,39 +986,24 @@ mod tests {
     }
 
     #[test]
-    fn a_save_failure_is_reported_and_the_stored_values_stay() {
-        // The service is what fails; the state must not pretend it succeeded.
-        let backend = FailingBackend;
-        let result = settings::update_settings(&backend, |stored| {
-            stored.show_game_titles = true;
-            Ok(())
-        });
-        assert!(result.is_err());
-        let mut state = SettingsState::new();
-        state.install(Settings::default());
-        state.draft.show_game_titles = true;
-        // No install on failure: the stored baseline is unchanged.
-        assert!(!state.stored.show_game_titles);
-    }
-
-    #[test]
-    fn a_save_round_trip_updates_the_stored_copy() {
+    fn a_save_round_trip_updates_the_confirmed_baseline() {
         let backend = MemoryBackend::new();
-        let draft = Settings {
+        let values = Settings {
             show_game_titles: true,
             sgdb_api_key: Some("abc".into()),
             ..Default::default()
         };
         let saved = settings::update_settings(&backend, |stored| {
-            stored.sgdb_api_key = draft.sgdb_api_key.clone();
-            stored.show_game_titles = draft.show_game_titles;
+            stored.sgdb_api_key = values.sgdb_api_key.clone();
+            stored.show_game_titles = values.show_game_titles;
             Ok(())
         })
         .unwrap();
         let mut state = SettingsState::new();
         state.install(saved);
-        assert!(!state.dirty());
-        assert!(state.stored.show_game_titles);
-        assert_eq!(state.stored.sgdb_api_key.as_deref(), Some("abc"));
+        assert!(state.persisted.show_game_titles);
+        assert_eq!(state.persisted.sgdb_api_key.as_deref(), Some("abc"));
+        assert!(state.toggle_show_titles(), "turning it off is a change");
+        assert!(!state.values.show_game_titles);
     }
 }

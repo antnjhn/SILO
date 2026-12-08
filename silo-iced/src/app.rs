@@ -1329,7 +1329,7 @@ impl Silo {
             // The settings screen owns navigation while it is the visible route;
             // its rows are the only focusable controls there.
             UiAction::OpenSettings => return self.open_settings(),
-            UiAction::SaveSettings => return self.save_settings(),
+            UiAction::SaveSettings => return self.persist_settings(),
             _ if self.nav.route() == Route::Settings && !self.nav.is_modal_open() => {
                 return self.settings_action(action);
             }
@@ -1434,11 +1434,10 @@ impl Silo {
             self.close_modal();
             return Task::none();
         }
-        // Leaving settings discards an unsaved draft; the stored values, and
-        // therefore the close policy, are never changed by Escape.
+        // Settings saves as it changes, so leaving has nothing to discard; a key
+        // that was typed but never committed is committed on the way out.
         if self.nav.route() == Route::Settings {
-            self.leave_settings();
-            return Task::none();
+            return self.leave_settings();
         }
         if self.nav.route() == Route::Statistics {
             self.leave_stats();
@@ -1568,23 +1567,28 @@ impl Silo {
         ])
     }
 
-    /// Return to the library without saving.
-    fn leave_settings(&mut self) {
-        self.settings.cancel();
+    /// Return to the library. There is no draft to discard, because every
+    /// control already saved; the key field is the one thing committed here.
+    fn leave_settings(&mut self) -> Task<Message> {
+        let save = if self.settings.commit_key() {
+            self.persist_settings()
+        } else {
+            Task::none()
+        };
         self.settings.loading = false;
         self.nav.go_route(Route::Library);
         self.notice.clear();
+        save
     }
 
-    /// Navigation while Settings is the visible route.
+    /// Navigation while Settings is the visible route. The reference scrolls one
+    /// page, so Left/Right have nothing to switch between.
     fn settings_action(&mut self, action: UiAction) -> Task<Message> {
         match action {
-            UiAction::NavigateLeft => self.settings.step_section(-1),
-            UiAction::NavigateRight => self.settings.step_section(1),
             UiAction::NavigateUp => self.settings.step_row(-1),
             UiAction::NavigateDown => self.settings.step_row(1),
             UiAction::Select => return self.activate_settings_row(self.settings.focused_row()),
-            UiAction::SaveSettings => return self.save_settings(),
+            UiAction::SaveSettings => return self.persist_settings(),
             _ => {}
         }
         Task::none()
@@ -1598,43 +1602,45 @@ impl Silo {
             self.settings.install(settings);
             return Task::none();
         }
+        // A write result always lands: it is the baseline the close policy
+        // reads, even if the page has been left in the meantime.
+        if let SettingsMessage::Saved(result) = message {
+            match result {
+                Ok(settings) => self.settings.absorb_saved(settings),
+                Err(reason) => self.settings.absorb_failure(reason),
+            }
+            return Task::none();
+        }
         if self.nav.route() != Route::Settings {
             return Task::none();
         }
         match message {
-            SettingsMessage::Loaded(_) => {}
-            SettingsMessage::Saved(Ok(settings)) => {
-                self.settings.install(settings);
-                self.settings.status = Some("Saved.".to_string());
-            }
-            SettingsMessage::Saved(Err(reason)) => {
-                self.settings.saving = false;
-                self.settings.error = Some(reason);
-            }
-            SettingsMessage::Section(delta) => self.settings.step_section(delta),
-            SettingsMessage::Choose(index) => self.settings.choose(index),
-            SettingsMessage::Close => self.leave_settings(),
+            SettingsMessage::Loaded(_) | SettingsMessage::Saved(_) => {}
+            SettingsMessage::Close => return self.leave_settings(),
             SettingsMessage::Move(delta) => self.settings.step_row(delta),
             SettingsMessage::Activate => {
                 return self.activate_settings_row(self.settings.focused_row());
             }
-            SettingsMessage::Focus(row) => {
-                self.settings.row = row.min(self.settings.current_rows().len() - 1);
-            }
             SettingsMessage::ActivateRow(row) => {
-                self.settings.row = row.min(self.settings.current_rows().len() - 1);
-                return self.activate_settings_row(self.settings.focused_row());
-            }
-            SettingsMessage::ActivateIn(section, row) => {
-                // Every section is on screen at once, so a click can land in a
-                // section that is not the focused one.
-                self.settings.choose(section.index());
-                self.settings.row = row.min(self.settings.current_rows().len() - 1);
+                self.settings.row = row.min(self.settings.rows().len().saturating_sub(1));
                 return self.activate_settings_row(self.settings.focused_row());
             }
             SettingsMessage::KeyChanged(value) => self.settings.set_key(value),
+            SettingsMessage::KeyCommitted => {
+                if self.settings.commit_key() {
+                    return self.persist_settings();
+                }
+            }
             SettingsMessage::Reveal(reveal) => self.settings.reveal_key = reveal,
-            SettingsMessage::Save => return self.save_settings(),
+            SettingsMessage::ToggleShowTitles => {
+                if self.settings.toggle_show_titles() {
+                    return self.persist_settings();
+                }
+            }
+            SettingsMessage::SetCloseBehaviour(behaviour) => {
+                return self.pick_close_behaviour(behaviour);
+            }
+            SettingsMessage::ToggleForceMotion => self.settings.toggle_force_motion(),
             SettingsMessage::DiscoveryLoaded(store) => self.settings.install_discovery(store),
             SettingsMessage::DiscoveryFolderChanged(value) => {
                 self.settings.discovery.folder_input = value;
@@ -1677,12 +1683,31 @@ impl Silo {
         Task::none()
     }
 
-    /// Act on one focused or clicked row. Stored settings mutate the draft; the
-    /// Discovery rows run through the shared services and persist themselves.
+    /// Act on one focused or clicked row. Stored settings write as they change;
+    /// the Discovery rows run through the shared services and persist
+    /// themselves.
     fn activate_settings_row(&mut self, row: Row) -> Task<Message> {
         match row {
+            Row::BackupExport => self.open_transfer(Modal::ExportLibrary),
+            Row::BackupImport => self.open_transfer(Modal::ImportLibrary),
+            // The store readers live in the Tauri adapter; there is no native
+            // implementation to call yet, so the row says so instead of doing
+            // nothing on press.
+            Row::StoreSteam | Row::StoreEpic | Row::StoreGog => {
+                self.settings.status = Some("Store imports are not part of this build yet.".into());
+                Task::none()
+            }
+            Row::ApiKey => iced::widget::operation::focus(iced::widget::Id::new("settings-key")),
+            Row::RevealKey => {
+                self.settings.reveal_key = !self.settings.reveal_key;
+                Task::none()
+            }
             Row::DiscoveryEnabled => {
                 self.settings.toggle_discovery();
+                self.persist_discovery()
+            }
+            Row::Folder(index) => {
+                self.settings.remove_folder(index);
                 self.persist_discovery()
             }
             Row::DiscoveryFolderInput => {
@@ -1690,22 +1715,49 @@ impl Silo {
             }
             Row::DiscoveryAddFolder => self.add_discovery_folder(),
             Row::DiscoveryScan => self.scan_discovery(),
-            Row::DiscoveryImport => self.import_discovered(),
             Row::Candidate(index) => {
                 self.settings.toggle_candidate(index);
                 Task::none()
             }
-            Row::Folder(index) => {
-                self.settings.remove_folder(index);
-                self.persist_discovery()
-            }
-            _ => {
-                if let Some(Row::ApiKey) = self.settings.activate() {
-                    iced::widget::operation::focus(iced::widget::Id::new("settings-key"))
+            Row::DiscoveryImport => self.import_discovered(),
+            Row::CloseAsk => self.pick_close_behaviour(CloseBehaviour::AskEveryTime),
+            Row::CloseTray => self.pick_close_behaviour(CloseBehaviour::MinimiseToTray),
+            Row::CloseExit => self.pick_close_behaviour(CloseBehaviour::ExitApplication),
+            Row::ShowTitles => {
+                if self.settings.toggle_show_titles() {
+                    self.persist_settings()
                 } else {
                     Task::none()
                 }
             }
+            Row::AlwaysAnimate => {
+                self.settings.toggle_force_motion();
+                Task::none()
+            }
+            // The backup manager, the snapshot restore, the logs folder, the
+            // update check and the two About links have no native surface yet;
+            // the row reports that rather than pretending to work.
+            Row::BackupManager
+            | Row::SnapshotRestore
+            | Row::OpenLogs
+            | Row::CheckUpdates
+            | Row::ReleaseNotes
+            | Row::Licenses => {
+                self.settings.status = Some(format!(
+                    "{} is not wired up in this build yet.",
+                    row.label()
+                ));
+                Task::none()
+            }
+        }
+    }
+
+    /// One close-behaviour radio. The value applies and is written at once.
+    fn pick_close_behaviour(&mut self, behaviour: CloseBehaviour) -> Task<Message> {
+        if self.settings.set_close_behaviour(behaviour) {
+            self.persist_settings()
+        } else {
+            Task::none()
         }
     }
 
@@ -1780,24 +1832,24 @@ impl Silo {
         task
     }
 
-    /// Save the exposed fields through the locked shared service.
-    fn save_settings(&mut self) -> Task<Message> {
-        if self.nav.route() != Route::Settings || self.settings.saving || self.settings.loading {
+    /// Write the exposed fields through the locked shared service. Called by
+    /// every control that changes a stored value.
+    fn persist_settings(&mut self) -> Task<Message> {
+        if self.nav.route() != Route::Settings || self.settings.loading {
             return Task::none();
         }
         self.settings.error = None;
         self.settings.status = None;
-        self.settings.saving = true;
-        settings_screen::save(Arc::clone(&self.backend), self.settings.draft.clone())
+        settings_screen::save(Arc::clone(&self.backend), self.settings.values.clone())
     }
 
-    /// The window manager asked to close SILO. The stored policy decides what
-    /// happens, and an unsaved settings draft is never consulted.
+    /// The window manager asked to close SILO. The confirmed policy decides what
+    /// happens, so a write that has not landed can never alter it.
     fn close_requested(&mut self) -> Task<Message> {
         if self.nav.is_modal_open() {
             return Task::none();
         }
-        match self.settings.stored.close_behaviour {
+        match self.settings.persisted.close_behaviour {
             CloseBehaviour::AskEveryTime => {
                 self.nav
                     .push_modal(Modal::CloseConfirmation, FocusOrigin::Dock(self.nav.dock()));
@@ -3938,27 +3990,123 @@ mod tests {
         assert_eq!(silo.status(), &LibraryStatus::Loaded);
     }
 
+    fn settings_row_index(silo: &Silo, row: crate::settings::Row) -> usize {
+        silo.settings()
+            .rows()
+            .iter()
+            .position(|candidate| *candidate == row)
+            .unwrap_or_else(|| panic!("{row:?} is not on the page"))
+    }
+
     #[test]
-    fn settings_navigation_moves_rows_and_sections_without_touching_the_library() {
+    fn settings_navigation_walks_the_reference_page() {
         let mut silo = settings_silo();
         step(&mut silo, UiAction::OpenSettings);
         silo.settings.install(silo_core::Settings::default());
 
-        assert_eq!(silo.settings().section, crate::settings::Section::Library);
-        step(&mut silo, UiAction::NavigateDown);
-        assert_eq!(silo.settings().row, 0, "the library section has one row");
-
-        step(&mut silo, UiAction::NavigateRight);
-        assert_eq!(silo.settings().section, crate::settings::Section::Discovery);
-        step(&mut silo, UiAction::NavigateRight);
-        assert_eq!(silo.settings().section, crate::settings::Section::Window);
-        step(&mut silo, UiAction::Select);
         assert_eq!(
-            silo.settings().draft.close_behaviour,
+            silo.settings().focused_row(),
+            crate::settings::Row::BackupExport,
+            "the page starts at Library backup"
+        );
+        step(&mut silo, UiAction::NavigateDown);
+        assert_eq!(
+            silo.settings().focused_row(),
+            crate::settings::Row::BackupImport
+        );
+
+        // One page, one scroll: Left and Right have nothing to switch between.
+        step(&mut silo, UiAction::NavigateLeft);
+        assert_eq!(
+            silo.settings().focused_row(),
+            crate::settings::Row::BackupImport
+        );
+        assert_eq!(silo.mode(), LibraryMode::Browsing);
+    }
+
+    #[test]
+    fn a_close_choice_applies_at_once_and_the_policy_follows_the_confirmed_write() {
+        let mut silo = settings_silo();
+        step(&mut silo, UiAction::OpenSettings);
+        silo.settings.install(silo_core::Settings::default());
+
+        silo.settings.row = settings_row_index(&silo, crate::settings::Row::CloseTray);
+        step(&mut silo, UiAction::Select);
+
+        assert_eq!(
+            silo.settings().values.close_behaviour,
+            CloseBehaviour::MinimiseToTray,
+            "no Save press is needed"
+        );
+        assert_eq!(
+            silo.settings().persisted.close_behaviour,
+            CloseBehaviour::AskEveryTime,
+            "the close policy reads the last confirmed write"
+        );
+
+        let stored = silo_core::Settings {
+            close_behaviour: CloseBehaviour::MinimiseToTray,
+            ..Default::default()
+        };
+        let task = silo.update(Message::Settings(SettingsMessage::Saved(Ok(stored))));
+        std::mem::drop(task);
+        assert_eq!(
+            silo.settings().persisted.close_behaviour,
             CloseBehaviour::MinimiseToTray
         );
-        assert!(silo.settings().dirty());
-        assert_eq!(silo.mode(), LibraryMode::Browsing);
+        assert_eq!(silo.settings().status.as_deref(), Some("Saved."));
+
+        // Closing now minimises instead of asking.
+        step(&mut silo, UiAction::Back);
+        silo.window = Some(iced::window::Id::unique());
+        let task = silo.update(Message::CloseRequested);
+        std::mem::drop(task);
+        assert!(silo.modal().is_none(), "no confirmation is shown");
+        assert!(silo.notice().contains("still running"));
+    }
+
+    #[test]
+    fn leaving_settings_keeps_what_was_already_saved() {
+        let mut silo = settings_silo();
+        step(&mut silo, UiAction::OpenSettings);
+        silo.settings.install(silo_core::Settings::default());
+
+        silo.settings.row = settings_row_index(&silo, crate::settings::Row::ShowTitles);
+        step(&mut silo, UiAction::Select);
+        assert!(silo.settings().values.show_game_titles);
+
+        step(&mut silo, UiAction::Back);
+        assert_eq!(silo.route(), Route::Library);
+        assert!(
+            silo.settings().values.show_game_titles,
+            "a saved change is not discarded on the way out"
+        );
+    }
+
+    #[test]
+    fn a_failed_write_reports_the_reason_and_puts_the_page_back() {
+        let mut silo = settings_silo();
+        step(&mut silo, UiAction::OpenSettings);
+        silo.settings.install(silo_core::Settings::default());
+
+        silo.settings.row = settings_row_index(&silo, crate::settings::Row::ShowTitles);
+        step(&mut silo, UiAction::Select);
+        assert!(silo.settings().values.show_game_titles);
+
+        let task = silo.update(Message::Settings(SettingsMessage::Saved(Err(
+            "the disk is full".to_string(),
+        ))));
+        std::mem::drop(task);
+
+        assert_eq!(silo.settings().error.as_deref(), Some("the disk is full"));
+        assert!(
+            !silo.settings().values.show_game_titles,
+            "the page no longer claims a value that was not stored"
+        );
+        assert_eq!(
+            silo.settings().persisted.close_behaviour,
+            CloseBehaviour::AskEveryTime
+        );
     }
 
     #[test]
@@ -3969,13 +4117,8 @@ mod tests {
         silo.settings
             .install_discovery(silo_core::discovery::DiscoveryStore::default());
 
-        step(&mut silo, UiAction::NavigateRight);
-        assert_eq!(silo.settings().section, crate::settings::Section::Discovery);
-        // Enabled, folder field, register, scan, import.
-        assert_eq!(silo.settings().current_rows().len(), 5);
-
         // Scan, with no folder registered, reports why instead of doing nothing.
-        silo.settings.row = 3;
+        silo.settings.row = settings_row_index(&silo, crate::settings::Row::DiscoveryScan);
         step(&mut silo, UiAction::Select);
         assert_eq!(
             silo.settings().discovery.error.as_deref(),
@@ -3983,73 +4126,6 @@ mod tests {
         );
         assert!(!silo.settings().discovery.scanning);
         assert_eq!(silo.route(), Route::Settings, "the screen stays open");
-    }
-
-    #[test]
-    fn leaving_settings_without_saving_discards_the_draft_and_keeps_the_policy() {
-        let mut silo = settings_silo();
-        step(&mut silo, UiAction::OpenSettings);
-        silo.settings.install(silo_core::Settings::default());
-
-        step(&mut silo, UiAction::NavigateRight);
-        step(&mut silo, UiAction::NavigateRight);
-        step(&mut silo, UiAction::Select);
-        assert_eq!(
-            silo.settings().draft.close_behaviour,
-            CloseBehaviour::MinimiseToTray
-        );
-
-        step(&mut silo, UiAction::Back);
-        assert_eq!(
-            silo.settings().stored.close_behaviour,
-            CloseBehaviour::AskEveryTime
-        );
-        assert_eq!(
-            silo.settings().draft.close_behaviour,
-            CloseBehaviour::AskEveryTime,
-            "the draft was discarded"
-        );
-    }
-
-    #[test]
-    fn a_saved_settings_result_updates_the_policy_the_close_button_uses() {
-        let mut silo = settings_silo();
-        step(&mut silo, UiAction::OpenSettings);
-        silo.settings.install(silo_core::Settings::default());
-
-        let stored = silo_core::Settings {
-            close_behaviour: CloseBehaviour::MinimiseToTray,
-            ..Default::default()
-        };
-        let task = silo.update(Message::Settings(SettingsMessage::Saved(Ok(stored))));
-        std::mem::drop(task);
-
-        assert_eq!(
-            silo.settings().stored.close_behaviour,
-            CloseBehaviour::MinimiseToTray
-        );
-        assert!(!silo.settings().saving);
-    }
-
-    #[test]
-    fn a_failed_settings_save_keeps_the_draft_and_reports_the_reason() {
-        let mut silo = settings_silo();
-        step(&mut silo, UiAction::OpenSettings);
-        silo.settings.install(silo_core::Settings::default());
-        let task = silo.update(Message::Settings(SettingsMessage::Save));
-        std::mem::drop(task);
-
-        let task = silo.update(Message::Settings(SettingsMessage::Saved(Err(
-            "the disk is full".to_string(),
-        ))));
-        std::mem::drop(task);
-
-        assert_eq!(silo.settings().error.as_deref(), Some("the disk is full"));
-        assert!(!silo.settings().saving);
-        assert_eq!(
-            silo.settings().stored.close_behaviour,
-            CloseBehaviour::AskEveryTime
-        );
     }
 
     #[test]
