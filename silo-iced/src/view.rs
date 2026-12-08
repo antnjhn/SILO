@@ -886,15 +886,51 @@ fn prompt_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Mess
         .into()
 }
 
-/// `.wheel-backdrop`'s colour ramp, as a left-to-right gradient.
-fn wheel_wash() -> Gradient {
-    let linear = iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
+/// `.wheel-backdrop`, approximated.
+///
+/// The reference paints one radial gradient: `radial-gradient(120% 130% at 4%
+/// 50%, rgba(0,0,0,0.80) 0%, 0.60 24%, 0.34 44%, 0.13 62%, 0 84%)`. Iced 0.14
+/// renders linear gradients only, so the falloff is split into two passes that
+/// are stacked on each other:
+///
+/// * horizontal, left to right, the reference's own five stops at the same
+///   percentages (0/24/44/62/84%);
+/// * vertical, top to bottom, 0 at 0%, 0.55 at 30%, 0.55 at 70%, 0 at 100%, to
+///   take the wash away above and below the rail's band the way the radial's
+///   130% vertical radius does.
+///
+/// The two alphas composite, so the darkest point is at the left, level with the
+/// rail, and the wash dissolves towards the right, the top and the bottom.
+fn wheel_wash(viewport: iced::Size) -> Element<'static, Message> {
+    let horizontal = iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
         .add_stop(0.00, Color::from_rgba(0.0, 0.0, 0.0, 0.80))
         .add_stop(0.24, Color::from_rgba(0.0, 0.0, 0.0, 0.60))
         .add_stop(0.44, Color::from_rgba(0.0, 0.0, 0.0, 0.34))
         .add_stop(0.62, Color::from_rgba(0.0, 0.0, 0.0, 0.13))
         .add_stop(0.84, Color::from_rgba(0.0, 0.0, 0.0, 0.0));
-    Gradient::Linear(linear)
+    let vertical = iced::gradient::Linear::new(Radians(std::f32::consts::PI))
+        .add_stop(0.00, Color::from_rgba(0.0, 0.0, 0.0, 0.0))
+        .add_stop(0.30, Color::from_rgba(0.0, 0.0, 0.0, 0.55))
+        .add_stop(0.70, Color::from_rgba(0.0, 0.0, 0.0, 0.55))
+        .add_stop(1.00, Color::from_rgba(0.0, 0.0, 0.0, 0.0));
+
+    let pass = |gradient: Gradient| -> Element<'static, Message> {
+        container(Space::new().width(Length::Fill).height(Length::Fill))
+            .width(Length::Fixed(viewport.width))
+            .height(Length::Fixed(viewport.height))
+            .style(move |_: &Theme| container::Style {
+                background: Some(Background::Gradient(gradient)),
+                ..container::Style::default()
+            })
+            .into()
+    };
+
+    Stack::new()
+        .push(pass(Gradient::Linear(horizontal)))
+        .push(pass(Gradient::Linear(vertical)))
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .into()
 }
 
 /// `#categories-panel`: one 14px dot per category, the active one filled with
@@ -974,15 +1010,11 @@ fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Messa
     // image and the picture is never cut into a black rectangle. The reference
     // paints it as a radial gradient; Iced paints linear ones, so the same stops
     // are laid out left to right, which is where its asymmetry already points.
-    rail = rail.push(
-        container(Space::new().width(Length::Fill).height(Length::Fill))
-            .width(Length::Fixed(viewport.width))
-            .height(Length::Fixed(viewport.height))
-            .style(|_: &Theme| container::Style {
-                background: Some(Background::Gradient(wheel_wash())),
-                ..container::Style::default()
-            }),
-    );
+    rail = rail.push(wheel_wash(viewport));
+
+    // `.wheel-heading` / `#category-wheel-overlay`: padding-left is
+    // clamp(48px, 6vw, 84px) and the focused entry sits at focusX inside it.
+    let rail_left = (viewport.width * 0.06).clamp(48.0, 84.0);
 
     for (index, category) in categories.iter().enumerate() {
         let rel = index as f32 - wheel.pos;
@@ -1041,7 +1073,7 @@ fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Messa
                 .height(Length::Fixed(viewport.height))
                 .padding(Padding {
                     top: (viewport.height / 2.0 - height / 2.0 + y).max(0.0),
-                    left: x.max(0.0) + 48.0,
+                    left: rail_left + x.max(0.0),
                     ..Padding::ZERO
                 })
                 .align_x(Alignment::Start)
@@ -1061,7 +1093,7 @@ fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Messa
         .height(Length::Fixed(viewport.height))
         .padding(Padding {
             top: 40.0,
-            left: 52.0,
+            left: rail_left,
             ..Padding::ZERO
         })
         .align_y(Alignment::Start),
@@ -1077,7 +1109,7 @@ fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Messa
         .height(Length::Fixed(viewport.height))
         .padding(Padding {
             top: viewport.height / 2.0 + height / 2.0 + 16.0,
-            left: 60.0,
+            left: rail_left + 12.0,
             ..Padding::ZERO
         })
         .align_y(Alignment::Start),

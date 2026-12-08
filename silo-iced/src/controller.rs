@@ -142,7 +142,9 @@ pub fn action_for_button(button: Button) -> Option<UiAction> {
     match button {
         Button::South => Some(UiAction::Select),
         Button::East => Some(UiAction::Back),
-        Button::LeftTrigger => Some(UiAction::PreviousGame),
+        // gilrs names the bumpers "triggers": `LeftTrigger` is LB. The reference
+        // binds LB to the category wheel, the same action as C and LEFT.
+        Button::LeftTrigger => Some(UiAction::OpenCategories),
         Button::RightTrigger => Some(UiAction::NextGame),
         // Start opens Settings, the same destination as F1 and the header button.
         Button::Start => Some(UiAction::OpenSettings),
@@ -784,12 +786,13 @@ mod tests {
         assert_eq!(action_for_button(Button::East), Some(UiAction::Back));
         assert_eq!(
             action_for_button(Button::LeftTrigger),
-            Some(UiAction::PreviousGame)
+            Some(UiAction::OpenCategories)
         );
         assert_eq!(
             action_for_button(Button::RightTrigger),
             Some(UiAction::NextGame)
         );
+
         assert_eq!(action_for_button(Button::North), None);
         assert_eq!(
             action_for_button(Button::Start),

@@ -1911,7 +1911,9 @@ impl Silo {
                     self.nav.leave_details();
                     self.hold = None;
                 }
-                LibraryMode::Browsing => return self.change_selection(-1),
+                // Left is the rail's way in, as it is in `nav.js`: the game
+                // rail is walked up and down, and left opens the categories.
+                LibraryMode::Browsing => return self.open_categories(),
             },
             UiAction::NavigateRight => match self.nav.mode() {
                 LibraryMode::Browsing => {
@@ -7083,6 +7085,19 @@ mod tests {
             "favorite": favorite,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn left_from_the_library_opens_the_category_rail() {
+        let mut silo = library();
+        let before = silo.selected_id();
+        step(&mut silo, UiAction::NavigateLeft);
+        assert!(silo.wheel().is_some(), "left is the rail's way in");
+        assert_eq!(
+            silo.selected_id(),
+            before,
+            "opening the rail does not move the game selection"
+        );
     }
 
     #[test]
