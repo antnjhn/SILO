@@ -543,6 +543,12 @@ pub enum Message {
     },
     /// One message from the statistics page or its reader.
     Stats(StatsMessage),
+    /// The titlebar was pressed away from a control: drag the window.
+    TitlebarDrag,
+    TitlebarMinimise,
+    TitlebarMaximise,
+    /// The titlebar's ✕, which follows the same close policy as the system's.
+    TitlebarClose,
     /// The window manager asked to close the window.
     CloseRequested,
     LibraryLoaded(LoadedLibrary),
@@ -1048,6 +1054,19 @@ impl Silo {
             // dialog: adding one game by hand is a page screen like Statistics
             // and Settings.
             Message::OpenImport => self.open_add_game(),
+            Message::TitlebarDrag => match self.window {
+                Some(id) => iced::window::drag(id),
+                None => Task::none(),
+            },
+            Message::TitlebarMinimise => match self.window {
+                Some(id) => iced::window::minimize(id, true),
+                None => Task::none(),
+            },
+            Message::TitlebarMaximise => match self.window {
+                Some(id) => iced::window::toggle_maximize(id),
+                None => Task::none(),
+            },
+            Message::TitlebarClose => self.close_requested(),
             Message::OpenArtPicker => self.open_art_picker(),
             Message::ArtRole(role) => self.choose_art_role(role),
             Message::ArtBrowsed(path) => self.accept_art(path),

@@ -49,6 +49,10 @@ const ACCENT: Color = Color::from_rgb(0.910, 0.910, 0.933);
 const ACCENT_INK: Color = Color::from_rgb(0.0, 0.0, 0.0);
 
 const PADDING: f32 = 40.0;
+
+/// `--titlebar-h`: the in-window drag bar the reference draws itself, because
+/// the window has no system decoration (`decorations: false`).
+const TITLEBAR_HEIGHT: f32 = 36.0;
 const HEADER_HEIGHT: f32 = 18.0;
 const FOOTER_HEIGHT: f32 = 16.0;
 const LOGO_WIDTH: f32 = 340.0;
@@ -106,6 +110,123 @@ impl Metrics {
     }
 }
 
+/// `#titlebar`: the 36px in-window drag bar. The window is undecorated, so the
+/// shell draws the bar, its wordmark and the three window controls itself.
+///
+/// Measurements are the reference's own: 36px tall, 12px side padding, the
+/// wordmark centred on the window at 9px/900 with 6px letter spacing, a hairline
+/// leaving each side of it, and 28x24 controls in a 2px-spaced row 12px from the
+/// right edge. The reference's hairlines are gradients; they are drawn solid
+/// here, because a gradient this thin reads as a line at these sizes anyway.
+fn titlebar(viewport: iced::Size) -> Element<'static, Message> {
+    let centre = viewport.width / 2.0;
+    let left_rule = (centre - 64.0 - 12.0).max(0.0);
+    let right_rule = (viewport.width - 108.0 - (centre + 64.0)).max(0.0);
+
+    // The drag surface sits under everything else, so a press anywhere on the bar
+    // that is not a control moves the window. It has to be a `mouse_area`: the OS
+    // starts a window drag while the button is still held, and a `button` reports
+    // its press only on release, which is too late.
+    let surface = iced::widget::mouse_area(
+        container(Space::new())
+            .width(Length::Fixed(viewport.width))
+            .height(Length::Fixed(TITLEBAR_HEIGHT)),
+    )
+    .on_press(Message::TitlebarDrag);
+
+    let label = container(
+        text("SILO")
+            .size(9.0)
+            .font(crate::ui_font(iced::font::Weight::Bold))
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.40)),
+    )
+    .width(Length::Fixed(128.0))
+    .align_x(Alignment::Center);
+
+    let row = row![
+        Space::new().width(Length::Fixed(12.0)),
+        titlebar_rule(left_rule),
+        label,
+        titlebar_rule(right_rule),
+        Space::new().width(Length::Fixed(8.0)),
+        row![
+            titlebar_control("─", false, Message::TitlebarMinimise),
+            titlebar_control("⛶", false, Message::TitlebarMaximise),
+            titlebar_control("✕", true, Message::TitlebarClose),
+        ]
+        .spacing(2.0),
+        Space::new().width(Length::Fixed(12.0)),
+    ]
+    .height(Length::Fixed(TITLEBAR_HEIGHT))
+    .align_y(Alignment::Center);
+
+    container(
+        Stack::new()
+            .push(surface)
+            .push(container(row).width(Length::Fixed(viewport.width)))
+            .width(Length::Fixed(viewport.width))
+            .height(Length::Fixed(TITLEBAR_HEIGHT)),
+    )
+    .width(Length::Fixed(viewport.width))
+    .height(Length::Fixed(TITLEBAR_HEIGHT))
+    .into()
+}
+
+/// One of the reference's titlebar hairlines: 1px, 25% white.
+fn titlebar_rule(width: f32) -> Element<'static, Message> {
+    container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(1.0))
+        .style(|_theme: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.25))),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// `#titlebar-controls button`: 28x24, 6px radius, the faint surface fill and a
+/// 15% white border. The close control reddens on hover, as the reference does.
+fn titlebar_control(
+    glyph: &'static str,
+    close: bool,
+    message: Message,
+) -> Element<'static, Message> {
+    button(
+        text(glyph)
+            .size(10.0)
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.50)),
+    )
+    .width(Length::Fixed(28.0))
+    .height(Length::Fixed(24.0))
+    .padding(0)
+    .on_press(message)
+    .style(move |_theme: &Theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hovered && close {
+                Color::from_rgba(1.0, 70.0 / 255.0, 70.0 / 255.0, 0.5)
+            } else if hovered {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.12)
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.04)
+            })),
+            text_color: if hovered {
+                Color::WHITE
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.50)
+            },
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.15),
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    })
+    .into()
+}
+
 pub fn view(state: &Silo) -> Element<'_, Message> {
     let viewport = state.viewport();
     let metrics = Metrics::for_viewport(viewport);
@@ -151,6 +272,10 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
     if state.nav_fade() > 0.0 {
         base = base.push(topnav(state, viewport));
     }
+
+    // `#titlebar` is the topmost layer of the shell: a 36px drag surface with the
+    // wordmark and the three window controls over it.
+    base = base.push(titlebar(viewport));
 
     let base: Element<'_, Message> = base.width(Length::Fill).height(Length::Fill).into();
 
@@ -1409,6 +1534,9 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
             container(row)
                 .width(Length::Fixed(viewport.width))
                 .padding(Padding {
+                    // `#app` carries `padding-top: var(--titlebar-h)`, so the nav
+                    // row starts below the titlebar in the reference.
+                    top: TITLEBAR_HEIGHT,
                     right: edge,
                     left: edge,
                     ..Padding::ZERO
