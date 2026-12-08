@@ -37,6 +37,7 @@ use silo_platform::window::{self as platform_window, Surface, WindowAction};
 
 use crate::action::{LibraryMode, UiAction, action_for_key};
 use crate::app_paths;
+use crate::artpicker::{self, ArtPicker, GifPolicy, Role};
 use crate::artwork::{self, ArtworkCache, DecodedArtwork, Fingerprint};
 use crate::controller::{self, ControllerOutput};
 use crate::format;
@@ -180,6 +181,11 @@ pub struct EditDraft {
     pub tags: String,
     pub backup_count: String,
     pub launch_target: LaunchTargetChoice,
+    /// Artwork chosen with the picker, waiting for the record to exist. The file
+    /// is filed beside the other artwork under the conventional name when the
+    /// game is saved, exactly as the Tauri adapter files a pick.
+    pub logo_pick: Option<std::path::PathBuf>,
+    pub wallpaper_pick: Option<std::path::PathBuf>,
     /// True between the save request and its result: the dialog refuses a second
     /// save and nothing is reported as stored until the result arrives.
     pub saving: bool,
@@ -505,6 +511,18 @@ pub enum Message {
     OpenStats,
     /// Open the Add game page (header Import button).
     OpenImport,
+    /// Open the artwork picker on the Add game page: the role first.
+    OpenArtPicker,
+    /// The role an image is being chosen for; the OS browser opens next.
+    ArtRole(Role),
+    /// The OS browser closed, with a file or with nothing.
+    ArtBrowsed(Option<std::path::PathBuf>),
+    /// The animated-logo question was answered.
+    ArtGifPolicy(GifPolicy),
+    /// The artwork picker was dismissed.
+    ArtPickerCancel,
+    /// Picked artwork was filed beside the library; the reason if it was not.
+    ArtworkFiled(Option<String>),
     /// The pointer moved; the top navigation reveals near the top edge.
     PointerMoved(f32),
     /// The library sort mode changed.
@@ -698,6 +716,8 @@ pub struct Silo {
     removal: Option<RemovalState>,
     /// The settings screen's draft and the values last confirmed by the store.
     settings: SettingsState,
+    /// The Add game page's artwork picker (role choice, then the OS browser).
+    art_picker: ArtPicker,
     /// The statistics page's history and its view state.
     stats: StatsState,
 }
@@ -778,6 +798,7 @@ impl Silo {
             transfer: None,
             removal: None,
             settings: SettingsState::new(),
+            art_picker: ArtPicker::new(),
             stats: StatsState::new(),
         }
     }
@@ -943,6 +964,11 @@ impl Silo {
         &self.settings
     }
 
+    /// The artwork picker's state, drawn inside the Add game page.
+    pub fn art_picker(&self) -> &ArtPicker {
+        &self.art_picker
+    }
+
     /// The statistics page's state and its loaded history.
     pub fn stats(&self) -> &StatsState {
         &self.stats
@@ -1022,6 +1048,20 @@ impl Silo {
             // dialog: adding one game by hand is a page screen like Statistics
             // and Settings.
             Message::OpenImport => self.open_add_game(),
+            Message::OpenArtPicker => self.open_art_picker(),
+            Message::ArtRole(role) => self.choose_art_role(role),
+            Message::ArtBrowsed(path) => self.accept_art(path),
+            Message::ArtGifPolicy(policy) => self.answer_art_policy(policy),
+            Message::ArtPickerCancel => {
+                self.art_picker.cancel();
+                Task::none()
+            }
+            Message::ArtworkFiled(problem) => {
+                if let Some(problem) = problem {
+                    self.notice = problem;
+                }
+                self.refresh_artwork()
+            }
             Message::AddLaunchTarget(choice) => {
                 if let Some(draft) = self.add.as_mut() {
                     draft.launch_target = choice;
@@ -2457,6 +2497,8 @@ impl Silo {
             tags: game.tags.join(", "),
             backup_count: game.backup_count.unwrap_or(5).to_string(),
             launch_target: LaunchTargetChoice::from_stored(game.launch_target.as_deref()),
+            logo_pick: None,
+            wallpaper_pick: None,
             saving: false,
         });
     }
@@ -2475,6 +2517,8 @@ impl Silo {
             tags: String::new(),
             backup_count: "5".to_string(),
             launch_target: LaunchTargetChoice::Auto,
+            logo_pick: None,
+            wallpaper_pick: None,
             saving: false,
         });
         self.topnav.reveal(std::time::Instant::now());
@@ -2539,12 +2583,95 @@ impl Silo {
 
     fn add_saved(&mut self, game: Game) -> Task<Message> {
         let name = game.name.clone();
+        // The picks were made before the record existed; the record's id is what
+        // the conventional artwork name is built from, so they are filed now.
+        let picks = self
+            .add
+            .take()
+            .map(|draft| (draft.logo_pick, draft.wallpaper_pick))
+            .unwrap_or_default();
         self.games.push(game.clone());
         self.focus = self.games.iter().position(|stored| stored.id == game.id);
-        self.add = None;
         self.nav.go_route(Route::Library);
         self.notice = format!("{name} added.");
-        self.refresh_artwork()
+        let filing = self.file_picked_artwork(&game.id, picks);
+        Task::batch([filing, self.refresh_artwork()])
+    }
+
+    /// Start the artwork picker. It asks for the role first, like the reference's
+    /// asset pickers, then opens the platform's own file browser.
+    fn open_art_picker(&mut self) -> Task<Message> {
+        if self.nav.route() != Route::AddGame {
+            return Task::none();
+        }
+        self.art_picker.open();
+        Task::none()
+    }
+
+    /// The role was chosen: open the OS browser for it. The dialog blocks until
+    /// it is answered, so it runs off the UI thread.
+    fn choose_art_role(&mut self, role: Role) -> Task<Message> {
+        self.art_picker.choose_role(role);
+        Task::perform(
+            async move { artpicker::browse_for(role) },
+            Message::ArtBrowsed,
+        )
+    }
+
+    fn accept_art(&mut self, path: Option<std::path::PathBuf>) -> Task<Message> {
+        self.art_picker.accept(path);
+        self.apply_chosen_art()
+    }
+
+    fn answer_art_policy(&mut self, policy: GifPolicy) -> Task<Message> {
+        self.art_picker.answer_gif(policy);
+        self.apply_chosen_art()
+    }
+
+    /// Hold the accepted file on the draft. On the Add page the record does not
+    /// exist yet, so nothing is written until the game is saved.
+    fn apply_chosen_art(&mut self) -> Task<Message> {
+        let Some((role, path)) = self.art_picker.take_chosen() else {
+            return Task::none();
+        };
+        let Some(draft) = self.add.as_mut() else {
+            return Task::none();
+        };
+        match role {
+            Role::Logo => draft.logo_pick = Some(path),
+            Role::Wallpaper => draft.wallpaper_pick = Some(path),
+        }
+        Task::none()
+    }
+
+    /// Copy the picks into the artwork folder under the conventional names the
+    /// repository probes for, exactly as the Tauri adapter files them.
+    fn file_picked_artwork(
+        &self,
+        game_id: &str,
+        picks: (Option<std::path::PathBuf>, Option<std::path::PathBuf>),
+    ) -> Task<Message> {
+        if picks.0.is_none() && picks.1.is_none() {
+            return Task::none();
+        }
+        let dir = self.repository.artwork_dir();
+        let game_id = game_id.to_string();
+        Task::perform(
+            async move {
+                let mut problem = None;
+                for (role, source) in [(Role::Logo, picks.0), (Role::Wallpaper, picks.1)] {
+                    let Some(source) = source else { continue };
+                    let target = dir.join(artpicker::artwork_file_name(role, &game_id, &source));
+                    let copied = std::fs::create_dir_all(&dir)
+                        .and_then(|()| std::fs::copy(&source, &target).map(|_| ()));
+                    if let Err(error) = copied {
+                        problem = Some(format!("{} could not be saved: {error}", role.label()));
+                    }
+                }
+                problem
+            },
+            Message::ArtworkFiled,
+        )
     }
 
     fn edit_field(&mut self, field: EditField, value: String) {

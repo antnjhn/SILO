@@ -33,6 +33,11 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # gamepad for every controller, so exactly one backend is used.
 gilrs = "0.11"
 
+# The platform's own file browser, for the artwork pickers. The Tauri build asks
+# the same OS dialog (pickLogo / pickWallpaper); the filters below keep the offer
+# to formats SILO can actually decode.
+rfd = { version = "0.15", default-features = false }
+
 # The platform application-data directory, so the native frontend opens the same
 # library the Tauri application writes.
 dirs = "6"

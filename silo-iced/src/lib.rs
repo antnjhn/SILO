@@ -12,6 +12,7 @@
 pub mod action;
 pub mod app;
 pub mod app_paths;
+pub mod artpicker;
 pub mod artwork;
 pub mod controller;
 pub mod format;

@@ -20,7 +20,10 @@ use silo_core::saveguard::BackupSnapshot;
 use std::sync::OnceLock;
 
 use crate::action::LibraryMode;
-use crate::app::{DockAction, EditField, LaunchTargetChoice, LibraryStatus, Message, Silo};
+use crate::app::{
+    DockAction, EditDraft, EditField, LaunchTargetChoice, LibraryStatus, Message, Silo,
+};
+use crate::artpicker::{ArtPicker, GifPolicy, Role, Step};
 use crate::format;
 use crate::navigation::{Modal, ModalChoice, ModalState, Route};
 use crate::rail::{self, RailGeometry, RailItem};
@@ -1974,11 +1977,11 @@ const CARD_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.03);
 const TRACK_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
 const PLOT_HEIGHT: f32 = 140.0;
 
-// ── Add game ──────────────────────────────────────────────────────────────────
+// ── Add game ────────────────────────────────────────────────────────
 // The reference's `page-import` screen and `.add-game-panel`: the same shell as
-// Statistics and Settings. Its artwork pickers and file browsers are not part of
-// this build, so the page carries the fields the library stores: name,
-// executable, save folder, tags, the backup count and the launch target.
+// Statistics and Settings, with its `.ag-grid` split — the fields the library
+// stores on the left, and the `Logo` / `Background wallpaper` asset slots on the
+// right, each opening the artwork picker (`src/renderer/js/modals.js`).
 
 fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Message> {
     let Some(draft) = state.add_draft() else {
@@ -2058,6 +2061,23 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
     .spacing(14.0 * scale)
     .width(Length::Fill);
 
+    // `.ag-grid`: the fields on the left, the artwork slots in a side column on
+    // the right, exactly as the reference lays the add panel out.
+    let side = iced::widget::column![artwork_section(draft, scale)]
+        .spacing(12.0 * scale)
+        .width(Length::Fixed(300.0 * scale));
+
+    // The picker takes the body while it is open: the reference's asset pickers
+    // are a role choice, then the platform's own file browser.
+    let body: Element<'_, Message> = if state.art_picker().is_open() {
+        artwork_picker(state.art_picker(), scale)
+    } else {
+        row![body, side]
+            .spacing(24.0 * scale)
+            .align_y(Alignment::Start)
+            .into()
+    };
+
     let panel = PageFrame {
         scale,
         width: page_width(viewport),
@@ -2065,7 +2085,7 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
         sub: "Add it by hand, or let SILO find it.",
         trailing: None,
         close: Some(Message::AddCancel),
-        body: body.into(),
+        body,
         footer_left: Space::new()
             .width(Length::Shrink)
             .height(Length::Shrink)
@@ -2085,6 +2105,158 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
     };
 
     page_area(panel.into_element(), viewport, scale)
+}
+
+/// The reference's `.asset-picker` pair: a preview box per artwork role and the
+/// control that opens the picker for it.
+fn artwork_section(draft: &EditDraft, scale: f32) -> Element<'_, Message> {
+    let cards: Vec<Element<'_, Message>> = [
+        (Role::Logo, draft.logo_pick.as_deref()),
+        (Role::Wallpaper, draft.wallpaper_pick.as_deref()),
+    ]
+    .into_iter()
+    .map(|(role, pick)| asset_card(role, pick, scale))
+    .collect();
+
+    iced::widget::column![
+        row![
+            text("ARTWORK").size(10.0 * scale).color(FAINT),
+            Space::new().width(Length::Fill),
+            button(text("Choose artwork…").size(11.0 * scale).color(TEXT))
+                .padding([4, 10])
+                .on_press(Message::OpenArtPicker)
+                .style(move |_theme: &Theme, status| dock_style(false, status, TEXT)),
+        ]
+        .align_y(Alignment::Center),
+        row(cards).spacing(12.0 * scale),
+    ]
+    .spacing(6.0 * scale)
+    .width(Length::Fill)
+    .into()
+}
+
+/// One artwork slot: the preview box, the role's name and either the chosen
+/// file's name or the role's requirement.
+fn asset_card(role: Role, pick: Option<&std::path::Path>, scale: f32) -> Element<'_, Message> {
+    let width = 110.0 * scale;
+    let height = 62.0 * scale;
+    let preview: Element<'_, Message> = match pick {
+        Some(path) => iced::widget::image(iced::widget::image::Handle::from_path(path))
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height))
+            .into(),
+        None => container(text("+").size(20.0 * scale).color(FAINT))
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(|_theme: &Theme| container::Style {
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.03))),
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..container::Style::default()
+            })
+            .into(),
+    };
+
+    let name = pick
+        .and_then(std::path::Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| role.requirement().to_string());
+
+    iced::widget::column![
+        preview,
+        text(role.label()).size(11.0 * scale).color(TEXT),
+        text(name).size(10.0 * scale).color(FAINT),
+    ]
+    .spacing(3.0 * scale)
+    .width(Length::Fixed(width))
+    .into()
+}
+
+/// The open picker: the role choice first, the animated-logo question second.
+fn artwork_picker(picker: &ArtPicker, scale: f32) -> Element<'_, Message> {
+    match picker.step {
+        Step::ChooseRole => {
+            let rows: Vec<Element<'_, Message>> = Role::ALL
+                .into_iter()
+                .map(|role| {
+                    button(
+                        iced::widget::column![
+                            row![
+                                text(role.label()).size(13.0 * scale).color(TEXT),
+                                Space::new().width(Length::Fill),
+                                text(role.requirement()).size(10.0 * scale).color(FAINT),
+                            ],
+                            text(role.detail()).size(11.0 * scale).color(FAINT),
+                        ]
+                        .spacing(2.0 * scale),
+                    )
+                    .width(Length::Fill)
+                    .padding([8, 10])
+                    .on_press(Message::ArtRole(role))
+                    .style(move |_theme: &Theme, status| dock_style(false, status, TEXT))
+                    .into()
+                })
+                .collect();
+
+            iced::widget::column![
+                text("What is the image for?")
+                    .size(14.0 * scale)
+                    .color(TEXT),
+                iced::widget::column(rows).spacing(6.0 * scale),
+                button(text("Cancel").size(11.0 * scale).color(TEXT))
+                    .padding([4, 10])
+                    .on_press(Message::ArtPickerCancel)
+                    .style(move |_theme: &Theme, status| dock_style(false, status, TEXT)),
+            ]
+            .spacing(8.0 * scale)
+            .into()
+        }
+        Step::GifPolicy => iced::widget::column![
+            text("Animated logo").size(14.0 * scale).color(TEXT),
+            text("This logo is a GIF. Should it play once or keep looping?")
+                .size(11.0 * scale)
+                .color(FAINT),
+            row![
+                button(text("Play once").size(12.0 * scale).color(ACCENT_INK))
+                    .padding([6, 14])
+                    .on_press(Message::ArtGifPolicy(GifPolicy::PlayOnce))
+                    .style(move |_theme: &Theme, status| dock_style(true, status, ACCENT_INK)),
+                button(
+                    text("Loop indefinitely")
+                        .size(12.0 * scale)
+                        .color(ACCENT_INK)
+                )
+                .padding([6, 14])
+                .on_press(Message::ArtGifPolicy(GifPolicy::Loop))
+                .style(move |_theme: &Theme, status| dock_style(true, status, ACCENT_INK)),
+                button(text("Cancel").size(11.0 * scale).color(TEXT))
+                    .padding([6, 10])
+                    .on_press(Message::ArtPickerCancel)
+                    .style(move |_theme: &Theme, status| dock_style(false, status, TEXT)),
+            ]
+            .spacing(8.0 * scale),
+        ]
+        .spacing(8.0 * scale)
+        .into(),
+        Step::Browsing => iced::widget::column![
+            text("Choosing a file…").size(14.0 * scale).color(TEXT),
+            button(text("Cancel").size(11.0 * scale).color(TEXT))
+                .padding([4, 10])
+                .on_press(Message::ArtPickerCancel)
+                .style(move |_theme: &Theme, status| dock_style(false, status, TEXT)),
+        ]
+        .spacing(8.0 * scale)
+        .into(),
+        Step::Closed => Space::new()
+            .width(Length::Shrink)
+            .height(Length::Shrink)
+            .into(),
+    }
 }
 
 /// The Add game panel when its draft is missing, so the shell still draws.
