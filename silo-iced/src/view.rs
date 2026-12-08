@@ -1193,7 +1193,12 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
 
     let choices = modal.modal().choices();
     let buttons = choices.len() as f32 * (MODAL_BUTTON_HEIGHT + MODAL_BUTTON_GAP);
-    let body = (max_height - MODAL_CHROME - buttons).max(40.0);
+    let mut body = (max_height - MODAL_CHROME - buttons).max(40.0);
+    // The Backup Manager is as tall as its list: its panel is not one of the
+    // fixed-size dialogs, so an empty library does not leave a tall empty card.
+    if modal.modal() == Modal::BackupManager {
+        body = manager_list_height(state).min(body);
+    }
     let card_height = MODAL_CHROME + buttons + body;
 
     let card = container(
@@ -1985,6 +1990,16 @@ fn snapshot_body<'a>(state: &'a Silo) -> Element<'a, Message> {
     iced::widget::column(rows).spacing(4).into()
 }
 
+/// How tall the Backup Manager's list wants to be: one header per game, one row
+/// per archive, capped at the reference's `max-height: 380px`.
+fn manager_list_height(state: &Silo) -> f32 {
+    let Some(manager) = state.manager() else {
+        return 0.0;
+    };
+    let rows: usize = manager.groups().iter().map(|(_, _, list)| list.len()).sum();
+    (manager.groups().len() as f32 * 40.0 + rows as f32 * 52.0).min(380.0)
+}
+
 /// A small bordered button, the reference's `.glass-btn.small`.
 fn manager_button(label: &'static str, ink: Color, message: Message) -> Element<'static, Message> {
     button(text(label).size(10).color(ink))
@@ -2131,8 +2146,7 @@ fn manager_body<'a>(state: &'a Silo) -> Element<'a, Message> {
 
     // The reference caps the list at 380px rather than giving it that height, so
     // a short library has no scrollbar at all.
-    let rows: usize = manager.groups().iter().map(|(_, _, list)| list.len()).sum();
-    let wanted = manager.groups().len() as f32 * 40.0 + rows as f32 * 52.0;
+    let wanted = manager_list_height(state);
     let list = iced::widget::scrollable(
         iced::widget::column(groups)
             .spacing(12)
