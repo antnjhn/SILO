@@ -41,6 +41,8 @@ pub enum Modal {
     /// `#backup-name-overlay`: an optional name for the backup about to be
     /// written. Nested inside [`Modal::Backup`].
     BackupName,
+    /// `#scan-results-overlay`: the checklist of games a folder scan found.
+    ScanResults,
     /// The whole-library ZIP export.
     ExportLibrary,
     /// Reviewing and importing a whole-library ZIP.
@@ -78,6 +80,7 @@ impl Modal {
             Modal::Restore => "Restore a backup",
             Modal::Backup => "Back up saves",
             Modal::BackupName => "Name your backup",
+            Modal::ScanResults => "Scan results",
             Modal::ExportLibrary => "Export library",
             Modal::ImportLibrary => "Import a library",
             Modal::RestoreConfirmation => "Confirm restore",
@@ -110,6 +113,7 @@ impl Modal {
                  writes only inside SILO's backup directory."
             }
             Modal::BackupName => "Optional. Leave blank to use the timestamp.",
+            Modal::ScanResults => "Select the games you want to add.",
             Modal::ExportLibrary => {
                 "Export every game, its SaveGuard backups and artwork as one ZIP. The \
                  archive is verified before it is written to the destination."
@@ -170,6 +174,7 @@ impl Modal {
                 ModalChoice::Cancel,
             ],
             Modal::BackupName => &[ModalChoice::ConfirmBackup, ModalChoice::Cancel],
+            Modal::ScanResults => &[ModalChoice::AddScanned, ModalChoice::Cancel],
             Modal::ExportLibrary => &[ModalChoice::WriteArchive, ModalChoice::Cancel],
             Modal::ImportLibrary => &[
                 ModalChoice::InspectImport,
@@ -220,6 +225,8 @@ pub enum ModalChoice {
     CreateBackup,
     /// Writes the backup with the name typed in [`Modal::BackupName`].
     ConfirmBackup,
+    /// Adds the ticked rows of [`Modal::ScanResults`] to the library.
+    AddScanned,
     WriteArchive,
     InspectImport,
     ImportLibrary,
@@ -246,6 +253,7 @@ impl ModalChoice {
             ModalChoice::RestoreNow => "Restore now",
             ModalChoice::CreateBackup => "Create backup",
             ModalChoice::ConfirmBackup => "Backup",
+            ModalChoice::AddScanned => "Add selected",
             ModalChoice::WriteArchive => "Write archive",
             ModalChoice::InspectImport => "Inspect archive",
             ModalChoice::ImportLibrary => "Import library",

@@ -371,6 +371,8 @@ pub enum Message {
     Controller(ControllerOutput),
     /// `#input-backup-name` changed.
     BackupNameChanged(String),
+    /// One row of the scan checklist was clicked.
+    ScanToggle(usize),
     /// A dock button was clicked, which also focuses it.
     Dock(usize),
     /// A dialog button was clicked. The dialog still owns the state change.
@@ -884,6 +886,9 @@ pub struct Silo {
     popover: Option<StatPopover>,
     /// `#input-backup-name`: the optional name for the backup about to be made.
     backup_name: String,
+    /// A scan started from Settings opens its checklist when it lands; the boot
+    /// scan keeps the one-at-a-time prompt instead.
+    scan_modal: bool,
     /// `body::before`'s opacity: 1 when no artwork covers the window, 0 when a
     /// wallpaper does. The change crosses over 400ms rather than cutting.
     halo: f32,
@@ -999,6 +1004,7 @@ impl Silo {
             prompt: None,
             popover: None,
             backup_name: String::new(),
+            scan_modal: false,
             halo: 1.0,
             category: crate::categories::Category::AllGames,
             wheel: None,
@@ -1785,6 +1791,11 @@ impl Silo {
                 self.backup_name = name;
                 Task::none()
             }
+            // `#scan-results-list`: a tick only changes the pending selection.
+            Message::ScanToggle(index) => {
+                self.settings.toggle_candidate(index);
+                Task::none()
+            }
             Message::Tick => {
                 // The top navigation fades over 350ms and hides itself when
                 // its idle window passes.
@@ -2525,6 +2536,10 @@ impl Silo {
                 if let Some(state) = self.onboarding.as_mut() {
                     state.found = Some(found);
                     state.busy = false;
+                } else if self.scan_modal {
+                    // `#scan-results-overlay`: the whole scan as one checklist.
+                    self.scan_modal = false;
+                    self.open_scan_results();
                 } else {
                     self.offer_prompt(offered);
                 }
@@ -2672,6 +2687,7 @@ impl Silo {
             return Task::none();
         }
         self.settings.discovery.scanning = true;
+        self.scan_modal = true;
         self.settings.discovery.error = None;
         self.settings.discovery.status = None;
         settings_screen::scan(
@@ -3041,6 +3057,7 @@ impl Silo {
             ModalChoice::SaveChanges => self.commit_edit(),
             ModalChoice::CreateBackup => self.open_backup_name(),
             ModalChoice::ConfirmBackup => self.commit_backup_name(),
+            ModalChoice::AddScanned => self.add_scanned(),
             ModalChoice::WriteArchive => self.commit_transfer(),
             ModalChoice::InspectImport => self.inspect_transfer(),
             ModalChoice::ImportLibrary => self.commit_transfer(),
@@ -3947,6 +3964,27 @@ impl Silo {
         if index < state.snapshots.len() {
             state.selected = index;
         }
+    }
+
+    /// Show the scan's checklist. The rows are ticked already, as they are in
+    /// the reference, so Add selected works without another click.
+    fn open_scan_results(&mut self) {
+        if self.settings.discovery.candidates.is_empty() || self.nav.is_modal_open() {
+            return;
+        }
+        self.nav
+            .push_modal(Modal::ScanResults, FocusOrigin::ModalButton(0));
+        self.notice.clear();
+    }
+
+    /// Add every ticked row through the shared import, then close the checklist.
+    fn add_scanned(&mut self) -> Task<Message> {
+        if self.settings.selected_candidates().is_empty() {
+            self.notice = "Tick at least one game first.".to_string();
+            return Task::none();
+        }
+        self.nav.close_modal();
+        self.import_discovered()
     }
 
     /// `#backup-name-overlay`: ask for the optional name before anything is
@@ -6694,6 +6732,37 @@ mod tests {
             game_id: "one".into(),
             result: Ok(overview),
         }));
+    }
+
+    #[test]
+    fn the_scan_checklist_opens_ticked_and_a_click_takes_one_out() {
+        let mut silo = settings_silo();
+        let candidate = |name: &str, exe: &str| silo_core::discovery::DiscoveryCandidate {
+            key: name.to_lowercase(),
+            name: name.to_string(),
+            exe_path: exe.to_string(),
+            install_dir: String::new(),
+            folder: String::new(),
+        };
+        silo.settings.absorb_scan(
+            silo_core::discovery::DiscoveryStore::default(),
+            vec![
+                candidate("Tunic", "/games/Tunic/tunic.exe"),
+                candidate("Braid", "/games/Braid/braid.exe"),
+            ],
+        );
+        silo.open_scan_results();
+        assert_eq!(
+            silo.nav.modal().map(|state| state.modal()),
+            Some(crate::navigation::Modal::ScanResults)
+        );
+        assert_eq!(silo.settings.selected_candidates().len(), 2, "all ticked");
+        std::mem::drop(silo.update(Message::ScanToggle(0)));
+        assert_eq!(
+            silo.settings.selected_candidates().len(),
+            1,
+            "a click takes that row out of the import"
+        );
     }
 
     #[test]

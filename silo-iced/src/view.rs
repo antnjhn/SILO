@@ -1192,6 +1192,9 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
     // window allows.
     let card_width = if modal.modal() == Modal::BackupName {
         (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 350.0)
+    } else if modal.modal() == Modal::ScanResults {
+        // `#scan-results-modal` is 450px wide.
+        (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 450.0)
     } else {
         (size.width - 96.0).clamp(MODAL_MIN_WIDTH, MODAL_MAX_WIDTH)
     };
@@ -1209,6 +1212,11 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
     // the reference's panel is 350px wide and ends under the input.
     if modal.modal() == Modal::BackupName {
         body = 68.0;
+    }
+    // The checklist is as tall as its rows, capped at the reference's 300px list.
+    if modal.modal() == Modal::ScanResults {
+        let rows = state.settings().discovery.candidates.len() as f32;
+        body = (24.0 + rows * 56.0).min(300.0);
     }
     let card_height = MODAL_CHROME + buttons + body;
 
@@ -1750,6 +1758,78 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
                 .into(),
         };
     }
+    if modal.modal() == Modal::ScanResults {
+        // `#scan-results-overlay`: every candidate in one checklist, ticked to
+        // start with, and a count of what is ticked now.
+        let discovery = &state.settings().discovery;
+        let total = discovery.candidates.len();
+        let ticked = discovery.selected.len();
+        let mut rows: Vec<Element<'a, Message>> = vec![
+            text(format!("{ticked} of {total} selected"))
+                .size(12)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.5))
+                .into(),
+        ];
+        for (index, candidate) in discovery.candidates.iter().enumerate() {
+            let on = discovery.selected.contains(&candidate.key);
+            let file_name = candidate
+                .exe_path
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(&candidate.exe_path)
+                .to_string();
+            rows.push(
+                iced::widget::mouse_area(
+                    container(
+                        row![
+                            // The 18px box: accent when ticked, a hairline when
+                            // not, like the reference's checkbox.
+                            container(Space::new())
+                                .width(Length::Fixed(18.0))
+                                .height(Length::Fixed(18.0))
+                                .style(move |_: &Theme| container::Style {
+                                    background: if on {
+                                        Some(Background::Color(ACCENT))
+                                    } else {
+                                        Some(Background::Color(Color::TRANSPARENT))
+                                    },
+                                    border: Border {
+                                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.35),
+                                        width: 1.0,
+                                        radius: 4.0.into(),
+                                    },
+                                    ..container::Style::default()
+                                }),
+                            iced::widget::column![
+                                text(candidate.name.clone()).size(14).color(Color::WHITE),
+                                text(file_name)
+                                    .size(11)
+                                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.4)),
+                            ]
+                            .spacing(2)
+                            .width(Length::Fill),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding(10)
+                    .style(|_: &Theme| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.2))),
+                        border: Border {
+                            color: Color::TRANSPARENT,
+                            width: 0.0,
+                            radius: 8.0.into(),
+                        },
+                        ..container::Style::default()
+                    }),
+                )
+                .on_press(Message::ScanToggle(index))
+                .into(),
+            );
+        }
+        return iced::widget::column(rows).spacing(8).into();
+    }
     if modal.modal() == Modal::BackupName {
         // `#backup-name-modal`: one optional field. The timestamp is used when
         // it is left blank, so nothing here can fail.
@@ -1826,7 +1906,8 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
         | Modal::SnapshotRestore
         | Modal::UpdateAvailable
         | Modal::BackupManager
-        | Modal::BackupName => {}
+        | Modal::BackupName
+        | Modal::ScanResults => {}
     }
 
     iced::widget::column(rows).spacing(10).into()
