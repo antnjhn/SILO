@@ -24,6 +24,7 @@ pub mod rail;
 pub mod removal;
 pub mod settings;
 pub mod stats;
+pub mod storeimport;
 pub mod topnav;
 pub mod view;
 pub mod wallpaper;

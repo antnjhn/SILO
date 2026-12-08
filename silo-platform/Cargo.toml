@@ -48,3 +48,6 @@ windows = { version = "0.58", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The store readers ask the registry where Steam and GOG are installed. winreg
+# is the same crate the Tauri command layer used, so both read the same keys.
+winreg = "0.55"

@@ -274,6 +274,8 @@ pub struct SettingsState {
     pub update: Option<UpdateInfo>,
     /// True while the release check is in flight.
     pub checking_updates: bool,
+    /// The store whose import is running, if any.
+    pub importing_store: Option<silo_platform::stores::Store>,
 }
 
 impl Default for SettingsState {
@@ -300,6 +302,7 @@ impl SettingsState {
             snapshot: 0,
             update: None,
             checking_updates: false,
+            importing_store: None,
         }
     }
 

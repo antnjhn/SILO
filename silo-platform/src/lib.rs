@@ -19,6 +19,7 @@
 //! what is on screen. A service that needs application data is given it; it does
 //! not fetch it.
 
+pub mod autoart;
 pub mod discovery;
 pub mod executable;
 pub mod launch;
@@ -31,6 +32,7 @@ pub mod saveguard;
 pub mod session;
 pub mod shell;
 pub mod storage;
+pub mod stores;
 pub mod update;
 pub mod window;
 
@@ -39,4 +41,5 @@ pub use process::{ProcessIdentity, ProcessStatus, TrackedProcess};
 pub use removal::{DeletionReport, UninstallerOffer, UninstallerProcess, UninstallerReport};
 pub use session::{Session, SessionLedger, SessionObservation, SessionReport};
 pub use storage::{write_atomic, DirectoryBackend};
+pub use stores::{fresh_candidates, Store, StoreCandidate};
 pub use update::{UpdateInfo, APP_VERSION};

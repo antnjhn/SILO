@@ -490,6 +490,8 @@ pub enum Message {
     UpdateChecked(Result<Option<silo_platform::update::UpdateInfo>, String>),
     /// An About row asked the shell to open something.
     ShellOpened(Result<(), String>),
+    /// A Settings → Store import finished.
+    StoreImported(crate::storeimport::Outcome),
     /// One uninstaller row was clicked.
     RemovalOffer(usize),
     /// The deletion plan was built, or refused.
@@ -1077,6 +1079,7 @@ impl Silo {
                 None => Task::none(),
             },
             Message::TitlebarClose => self.close_requested(),
+            Message::StoreImported(outcome) => self.store_imported(outcome),
             Message::SnapshotsListed(snapshots) => {
                 self.settings.install_snapshots(snapshots);
                 Task::none()
@@ -1781,13 +1784,7 @@ impl Silo {
         match row {
             Row::BackupExport => self.open_transfer(Modal::ExportLibrary),
             Row::BackupImport => self.open_transfer(Modal::ImportLibrary),
-            // The store readers live in the Tauri adapter; there is no native
-            // implementation to call yet, so the row says so instead of doing
-            // nothing on press.
-            Row::StoreSteam | Row::StoreEpic | Row::StoreGog => {
-                self.settings.status = Some("Store imports are not part of this build yet.".into());
-                Task::none()
-            }
+            Row::StoreSteam | Row::StoreEpic | Row::StoreGog => self.import_store(row),
             Row::ApiKey => iced::widget::operation::focus(iced::widget::Id::new("settings-key")),
             Row::RevealKey => {
                 self.settings.reveal_key = !self.settings.reveal_key;
@@ -1918,6 +1915,44 @@ impl Silo {
         self.nav.go_route(Route::Settings);
         self.notice.clear();
         task
+    }
+
+    /// Settings → Store: read one store's installed games and add the new ones.
+    /// The reference showed "Looking through your X library..." while it ran.
+    fn import_store(&mut self, row: Row) -> Task<Message> {
+        let Some(store) = crate::storeimport::store_for(row) else {
+            return Task::none();
+        };
+        if self.settings.importing_store.is_some() {
+            return Task::none();
+        }
+        self.settings.importing_store = Some(store);
+        self.settings.error = None;
+        self.settings.status = Some(format!("Looking through your {} library…", store.label()));
+        let backend = Arc::clone(&self.backend);
+        let root = self.repository.root().to_path_buf();
+        let key = self
+            .settings
+            .values
+            .sgdb_api_key
+            .clone()
+            .unwrap_or_default();
+        Task::perform(
+            async move { crate::storeimport::import(store, &*backend, &root, &key) },
+            Message::StoreImported,
+        )
+    }
+
+    /// The import finished: one status line, and the library reloaded so the new
+    /// games are on the shelf without a restart.
+    fn store_imported(&mut self, outcome: crate::storeimport::Outcome) -> Task<Message> {
+        self.settings.importing_store = None;
+        self.settings.status = Some(outcome.status());
+        if outcome.added == 0 && outcome.failed == 0 {
+            return Task::none();
+        }
+        let loaded = LoadedLibrary::from(self.repository.load_with_recovery());
+        self.absorb(loaded)
     }
 
     /// Advanced → Library snapshots. The list is read off-thread and the dialog
@@ -6009,6 +6044,74 @@ mod tests {
 
         std::mem::drop(silo.update(Message::ShellOpened(Ok(()))));
         assert!(silo.settings().error.is_none(), "a success clears it");
+    }
+
+    #[test]
+    fn a_store_row_starts_an_import_and_says_which_library_it_is_reading() {
+        use crate::settings::Row;
+        let mut silo = settings_silo();
+        std::mem::drop(silo.update(Message::OpenSettings));
+        let index = silo
+            .settings()
+            .rows()
+            .iter()
+            .position(|row| *row == Row::StoreSteam)
+            .expect("the Steam row is on the page");
+        std::mem::drop(silo.update(Message::Settings(
+            crate::settings::SettingsMessage::ActivateRow(index),
+        )));
+        assert_eq!(
+            silo.settings().status.as_deref(),
+            Some("Looking through your Steam library…")
+        );
+        assert_eq!(
+            silo.settings().importing_store,
+            Some(silo_platform::stores::Store::Steam)
+        );
+    }
+
+    #[test]
+    fn a_second_store_press_while_one_is_importing_is_ignored() {
+        use crate::settings::Row;
+        let mut silo = settings_silo();
+        std::mem::drop(silo.update(Message::OpenSettings));
+        silo.settings.importing_store = Some(silo_platform::stores::Store::Gog);
+        let index = silo
+            .settings()
+            .rows()
+            .iter()
+            .position(|row| *row == Row::StoreEpic)
+            .expect("the Epic row is on the page");
+        std::mem::drop(silo.update(Message::Settings(
+            crate::settings::SettingsMessage::ActivateRow(index),
+        )));
+        assert_eq!(
+            silo.settings().importing_store,
+            Some(silo_platform::stores::Store::Gog),
+            "the running import is not replaced"
+        );
+    }
+
+    #[test]
+    fn a_store_import_reports_its_result_and_stops_running() {
+        use crate::settings::Row;
+        let mut silo = settings_silo();
+        std::mem::drop(silo.update(Message::OpenSettings));
+        silo.settings.importing_store = Some(silo_platform::stores::Store::Gog);
+        let outcome = crate::storeimport::Outcome {
+            store: silo_platform::stores::Store::Gog,
+            found: 2,
+            added: 0,
+            already: 2,
+            failed: 0,
+        };
+        std::mem::drop(silo.update(Message::StoreImported(outcome)));
+        assert_eq!(
+            silo.settings().status.as_deref(),
+            Some("Every game in your GOG library is already here.")
+        );
+        assert!(silo.settings().importing_store.is_none());
+        let _ = Row::StoreSteam;
     }
 
     #[test]
