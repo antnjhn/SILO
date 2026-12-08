@@ -1829,6 +1829,103 @@ fn page_button_opt(
         .into()
 }
 
+/// The reference draws its Back control as a 16px SVG chevron
+/// (`<path d="M10 3 5 8l5 5" />`, 1.6px round stroke) beside the word, not as a
+/// text glyph, so the angle and weight hold at every scale. This draws the same
+/// three points on the same 16-unit grid.
+fn back_button(scale: f32, message: Message) -> Element<'static, Message> {
+    button(
+        row![
+            back_chevron(scale),
+            text("Back")
+                .size(13.0 * scale)
+                .font(crate::ui_font(iced::font::Weight::Semibold))
+                .color(PAGE_GHOST),
+        ]
+        .spacing(8.0 * scale)
+        .align_y(Alignment::Center),
+    )
+    .height(Length::Fixed(44.0 * scale))
+    .padding(Padding {
+        right: 16.0 * scale,
+        left: 12.0 * scale,
+        ..Padding::ZERO
+    })
+    .on_press(message)
+    .style(move |_theme: &Theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hovered {
+                Color::from_rgb(0.0627, 0.0627, 0.0784)
+            } else {
+                Color::TRANSPARENT
+            })),
+            text_color: PAGE_GHOST,
+            border: Border {
+                color: PAGE_GHOST_LINE,
+                width: 1.0,
+                radius: (10.0 * scale).into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    })
+    .into()
+}
+
+fn back_chevron(scale: f32) -> Element<'static, Message> {
+    iced::widget::canvas::Canvas::new(BackChevron { scale })
+        .width(Length::Fixed(16.0 * scale))
+        .height(Length::Fixed(16.0 * scale))
+        .into()
+}
+
+struct BackChevron {
+    scale: f32,
+}
+
+impl<Message> iced::widget::canvas::Program<Message> for BackChevron {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
+        let [start, elbow, end] = chevron_points(bounds.width, bounds.height);
+        let path = iced::widget::canvas::Path::new(|builder| {
+            builder.move_to(start);
+            builder.line_to(elbow);
+            builder.line_to(end);
+        });
+        frame.stroke(
+            &path,
+            iced::widget::canvas::Stroke {
+                width: 1.6 * self.scale,
+                ..iced::widget::canvas::Stroke::default().with_color(PAGE_GHOST)
+            },
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
+/// The reference's chevron on a 16-unit grid: `M10 3 L5 8 L10 13`, scaled to the
+/// given box. Kept separate from the drawing so the geometry can be tested
+/// without a window.
+fn chevron_points(width: f32, height: f32) -> [iced::Point; 3] {
+    let x = |unit: f32| width * unit / 16.0;
+    let y = |unit: f32| height * unit / 16.0;
+    [
+        iced::Point::new(x(10.0), y(3.0)),
+        iced::Point::new(x(5.0), y(8.0)),
+        iced::Point::new(x(10.0), y(13.0)),
+    ]
+}
+
 /// `.page-seg`: one segmented control. Each item is a label, whether it is the
 /// selected one, and the message it sends.
 fn seg_control(scale: f32, items: Vec<(&str, bool, Message)>) -> Element<'static, Message> {
@@ -2341,12 +2438,7 @@ fn stats_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Mes
             .width(Length::Fill)
             .into(),
         footer_left: hint,
-        footer_right: page_button(
-            scale,
-            "‹  Back",
-            false,
-            Message::Action(crate::action::UiAction::Back),
-        ),
+        footer_right: back_button(scale, Message::Action(crate::action::UiAction::Back)),
     };
 
     page_area(panel.into_element(), viewport, scale)
@@ -2923,12 +3015,7 @@ fn settings_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, 
         )
     };
 
-    let back = page_button(
-        scale,
-        "Back",
-        false,
-        Message::Settings(SettingsMessage::Close),
-    );
+    let back = back_button(scale, Message::Settings(SettingsMessage::Close));
 
     let panel = PageFrame {
         scale,
@@ -3928,5 +4015,19 @@ mod tests {
         let metrics = Metrics::for_viewport(iced::Size::new(800.0, 600.0));
         assert!(metrics.details_width >= 360.0);
         assert!(metrics.row_top >= 0.0);
+    }
+    #[test]
+    fn the_back_chevron_uses_the_reference_path() {
+        let [start, elbow, end] = chevron_points(16.0, 16.0);
+        assert_eq!((start.x, start.y), (10.0, 3.0));
+        assert_eq!((elbow.x, elbow.y), (5.0, 8.0));
+        assert_eq!((end.x, end.y), (10.0, 13.0));
+
+        // A left-pointing chevron: the elbow is the leftmost point and the two
+        // tips share a column, which is what makes it read as a left arrow.
+        let [start, elbow, end] = chevron_points(32.0, 32.0);
+        assert!(elbow.x < start.x && elbow.x < end.x);
+        assert_eq!(start.x, end.x);
+        assert!(start.y < elbow.y && elbow.y < end.y);
     }
 }

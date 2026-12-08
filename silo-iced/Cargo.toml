@@ -12,7 +12,14 @@ publish = false
 # minimum supported version. Only the GPU renderer and the thread-pool executor
 # are enabled: the software renderer and the web-compat colour path are not part
 # of SILO's target. `image` provides the widget that draws decoded artwork.
-iced = { version = "0.14", default-features = false, features = ["wgpu", "thread-pool", "image"] }
+iced = { version = "0.14", default-features = false, features = [
+    "wgpu",
+    "thread-pool",
+    "image",
+    # The Back control's chevron is drawn as the reference's SVG path rather
+    # than a text glyph, which needs the canvas widget.
+    "canvas",
+] }
 
 # The library domain and its on-disk JSON, shared with the Tauri application.
 silo-core = { path = "../silo-core" }
