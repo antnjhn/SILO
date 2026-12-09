@@ -6266,6 +6266,11 @@ fn online_art_body<'a>(state: &'a Silo) -> Element<'a, Message> {
                 rows.push(iced::widget::column(lines).spacing(8).into());
             }
 
+            // The reference's "Show more": one more page, appended to the grid.
+            if picker.more {
+                rows.push(small_button("Show more", Message::OnlineArtMore));
+            }
+
             // The chosen card, and the button that downloads it.
             let preview = picker
                 .selected_art()

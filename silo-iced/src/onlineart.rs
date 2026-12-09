@@ -75,6 +75,10 @@ pub struct Picker {
     pub notice: Option<String>,
     /// The title the gallery is showing, for the stage line.
     pub gallery_title: String,
+    /// The SteamGridDB page the grid currently holds (0-based).
+    pub page: u32,
+    /// Whether SteamGridDB has more pages after [`Self::page`].
+    pub more: bool,
 }
 
 impl Picker {
@@ -148,6 +152,23 @@ impl Picker {
         }
     }
 
+    /// A page of art with its place in the catalogue, replacing the grid.
+    pub fn show_page(&mut self, arts: Vec<SgdbArt>, page: u32, more: bool) {
+        self.show_arts(arts);
+        self.page = page;
+        self.more = more;
+    }
+
+    /// The next page, appended to the grid. The selection does not move, so the
+    /// card under the cursor stays where it is.
+    pub fn append_page(&mut self, arts: Vec<SgdbArt>, page: u32, more: bool) {
+        self.thumbs.extend(arts.iter().map(|_| None));
+        self.arts.extend(arts);
+        self.page = page;
+        self.more = more;
+        self.busy = false;
+    }
+
     pub fn thumb(&mut self, index: usize, bytes: Vec<u8>) {
         if let Some(slot) = self.thumbs.get_mut(index) {
             *slot = Some(bytes);
@@ -177,8 +198,8 @@ impl Picker {
     }
 }
 
-/// One page of art and its thumbnails, as the worker hands them back.
-pub type Gallery = (Vec<SgdbArt>, Vec<Option<Vec<u8>>>);
+/// One page of art, its thumbnails and the catalogue's position after it.
+pub type Gallery = (Vec<SgdbArt>, Vec<Option<Vec<u8>>>, u32, bool);
 
 /// Cards per row in the gallery, as `.online-art-grid` uses four.
 pub const COLUMNS: usize = 4;
@@ -186,6 +207,20 @@ pub const COLUMNS: usize = 4;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_page_appends_and_keeps_the_selection() {
+        let mut picker = Picker::new();
+        picker.show_page(vec![art(1, 1920, 620), art(2, 3840, 1240)], 0, true);
+        picker.step(1);
+        assert_eq!(picker.selected, 1);
+        picker.append_page(vec![art(3, 1920, 620), art(4, 3840, 1240)], 1, false);
+        assert_eq!(picker.arts.len(), 4);
+        assert_eq!(picker.thumbs.len(), 4);
+        assert_eq!(picker.selected, 1, "the card under the cursor stays put");
+        assert_eq!(picker.page, 1);
+        assert!(!picker.more);
+    }
 
     fn game(name: &str) -> SgdbGame {
         SgdbGame {

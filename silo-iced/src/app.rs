@@ -411,6 +411,8 @@ pub enum Message {
     OnlineArtSearched(Result<Vec<silo_core::metadata::SgdbGame>, String>),
     /// One match in the search list was chosen.
     OnlineArtPickGame(usize),
+    /// Load the next page of the gallery and append it.
+    OnlineArtMore,
     /// The gallery and its thumbnails are ready.
     OnlineArtArts(Result<crate::onlineart::Gallery, String>),
     /// One card in the gallery was chosen.
@@ -2020,9 +2022,14 @@ impl Silo {
                 Task::none()
             }
             Message::OnlineArtPickGame(index) => self.online_load_arts(index),
-            Message::OnlineArtArts(Ok((arts, thumbs))) => {
+            Message::OnlineArtMore => self.online_more(),
+            Message::OnlineArtArts(Ok((arts, thumbs, page, more))) => {
                 if let Some(picker) = self.online_art.as_mut() {
-                    picker.show_arts(arts);
+                    if page == 0 {
+                        picker.show_page(arts, page, more);
+                    } else {
+                        picker.append_page(arts, page, more);
+                    }
                     for (index, bytes) in thumbs.into_iter().enumerate() {
                         if let Some(bytes) = bytes {
                             picker.thumb(index, bytes);
@@ -2891,7 +2898,52 @@ impl Silo {
                 for art in page.arts.iter() {
                     thumbs.push(client.download(&art.thumb).ok());
                 }
-                Ok((page.arts, thumbs))
+                let more = (page.arts.len() as u32) < page.total;
+                Ok((page.arts, thumbs, 0, more))
+            },
+            Message::OnlineArtArts,
+        )
+    }
+
+    /// Load the next page of the gallery the picker is showing, and append it.
+    fn online_more(&mut self) -> Task<Message> {
+        let key = match self.online_key() {
+            Ok(key) => key,
+            Err(reason) => {
+                if let Some(picker) = self.online_art.as_mut() {
+                    picker.notice = Some(reason);
+                }
+                return Task::none();
+            }
+        };
+        let Some(picker) = self.online_art.as_mut() else {
+            return Task::none();
+        };
+        if picker.busy || !picker.more {
+            return Task::none();
+        }
+        let Some(game) = picker.game.clone() else {
+            return Task::none();
+        };
+        let kind = picker.kind();
+        let page = picker.page + 1;
+        picker.busy = true;
+        picker.notice = None;
+        let game_id = game.id.clone();
+        Task::perform(
+            async move {
+                let client = silo_platform::metadata::SteamGridDb::new(key)
+                    .map_err(|error| error.message())?;
+                let page = client
+                    .art(&game_id, kind.sgdb(), page, 12)
+                    .map_err(|error| error.message())?;
+                let mut thumbs = Vec::with_capacity(page.arts.len());
+                for art in page.arts.iter() {
+                    thumbs.push(client.download(&art.thumb).ok());
+                }
+                // A short page is the last one.
+                let more = (page.arts.len() as u32) < page.total;
+                Ok((page.arts, thumbs, page.page, more))
             },
             Message::OnlineArtArts,
         )
