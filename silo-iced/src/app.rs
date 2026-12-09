@@ -401,6 +401,26 @@ pub enum Message {
     OskLine(i32),
     /// The keyboard was dismissed without typing.
     OskClose,
+    /// `#btn-find-art`: open the SteamGridDB browser for the form's game.
+    OpenOnlineArt,
+    /// `#online-art-search` changed.
+    OnlineArtQuery(String),
+    /// `#btn-online-art-go`.
+    OnlineArtSearch,
+    /// The title search finished.
+    OnlineArtSearched(Result<Vec<silo_core::metadata::SgdbGame>, String>),
+    /// One match in the search list was chosen.
+    OnlineArtPickGame(usize),
+    /// The gallery and its thumbnails are ready.
+    OnlineArtArts(Result<crate::onlineart::Gallery, String>),
+    /// One card in the gallery was chosen.
+    OnlineArtSelect(usize),
+    /// The Wallpaper/Logo segments.
+    OnlineArtKind(crate::onlineart::Kind),
+    /// `#btn-online-art-apply`: download the card and fill the form's slot.
+    OnlineArtApply,
+    /// The download finished; the file the slot should hold.
+    OnlineArtApplied(Result<(crate::artpicker::Role, std::path::PathBuf), String>),
     /// A dock button was clicked, which also focuses it.
     Dock(usize),
     /// A dialog button was clicked. The dialog still owns the state change.
@@ -934,6 +954,8 @@ pub struct Silo {
     migration: Option<MigrationState>,
     /// `#osk-overlay`: the pad's keyboard, and the field it types into.
     osk: Option<crate::osk::Session>,
+    /// `#online-art-overlay`: the SteamGridDB art browser.
+    online_art: Option<crate::onlineart::Picker>,
     /// `body::before`'s opacity: 1 when no artwork covers the window, 0 when a
     /// wallpaper does. The change crosses over 400ms rather than cutting.
     halo: f32,
@@ -1054,6 +1076,7 @@ impl Silo {
             filter_open: false,
             migration: None,
             osk: None,
+            online_art: None,
             halo: 1.0,
             category: crate::categories::Category::AllGames,
             wheel: None,
@@ -1902,6 +1925,82 @@ impl Silo {
                 self.osk = None;
                 Task::none()
             }
+            Message::OpenOnlineArt => self.open_online_art(),
+            Message::OnlineArtQuery(text) => {
+                if let Some(picker) = self.online_art.as_mut() {
+                    picker.query = text;
+                    picker.notice = None;
+                }
+                Task::none()
+            }
+            Message::OnlineArtSearch => self.online_search(),
+            Message::OnlineArtSearched(Ok(games)) => {
+                if let Some(picker) = self.online_art.as_mut() {
+                    picker.busy = false;
+                    picker.games = games;
+                    if picker.games.is_empty() {
+                        picker.notice = Some("No game matched that title.".to_string());
+                    }
+                }
+                Task::none()
+            }
+            Message::OnlineArtSearched(Err(reason)) => {
+                if let Some(picker) = self.online_art.as_mut() {
+                    picker.busy = false;
+                    picker.notice = Some(reason);
+                }
+                Task::none()
+            }
+            Message::OnlineArtPickGame(index) => self.online_load_arts(index),
+            Message::OnlineArtArts(Ok((arts, thumbs))) => {
+                if let Some(picker) = self.online_art.as_mut() {
+                    picker.show_arts(arts);
+                    for (index, bytes) in thumbs.into_iter().enumerate() {
+                        if let Some(bytes) = bytes {
+                            picker.thumb(index, bytes);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::OnlineArtArts(Err(reason)) => {
+                if let Some(picker) = self.online_art.as_mut() {
+                    picker.busy = false;
+                    picker.notice = Some(reason);
+                }
+                Task::none()
+            }
+            Message::OnlineArtSelect(index) => {
+                if let Some(picker) = self.online_art.as_mut() {
+                    picker.selected = index.min(picker.arts.len().saturating_sub(1));
+                }
+                Task::none()
+            }
+            Message::OnlineArtKind(kind) => {
+                if let Some(picker) = self.online_art.as_mut() {
+                    picker.kind = Some(kind);
+                }
+                self.online_reload_gallery()
+            }
+            Message::OnlineArtApply => self.online_apply(),
+            Message::OnlineArtApplied(Ok((role, path))) => {
+                if let Some(draft) = self.add.as_mut() {
+                    match role {
+                        crate::artpicker::Role::Logo => draft.logo_pick = Some(path),
+                        crate::artpicker::Role::Wallpaper => draft.wallpaper_pick = Some(path),
+                    }
+                }
+                self.online_art = None;
+                self.close_modal();
+                Task::none()
+            }
+            Message::OnlineArtApplied(Err(reason)) => {
+                if let Some(picker) = self.online_art.as_mut() {
+                    picker.busy = false;
+                    picker.notice = Some(reason);
+                }
+                Task::none()
+            }
             Message::MigrationRelink => {
                 let survey = crate::migrate::survey(self.games());
                 if let Some(state) = self.migration.as_mut() {
@@ -2615,6 +2714,170 @@ impl Silo {
     /// The migration dialog's state, while it is open.
     pub fn migration(&self) -> Option<&MigrationState> {
         self.migration.as_ref()
+    }
+
+    /// `#online-art-overlay`: open the browser for the form's game name.
+    fn open_online_art(&mut self) -> Task<Message> {
+        let Some(draft) = self.add.as_ref() else {
+            return Task::none();
+        };
+        let mut picker = crate::onlineart::Picker::new();
+        picker.open(draft.name.trim());
+        self.online_art = Some(picker);
+        self.nav
+            .push_modal(Modal::OnlineArt, FocusOrigin::Dock(self.nav.dock()));
+        Task::none()
+    }
+
+    /// The key both stages need, or the reason the overlay cannot ask.
+    fn online_key(&self) -> Result<String, String> {
+        let key = self
+            .settings
+            .values
+            .sgdb_api_key
+            .clone()
+            .unwrap_or_default();
+        if key.trim().is_empty() {
+            return Err("Add your free key in Settings → SteamGridDB.".to_string());
+        }
+        Ok(key.trim().to_string())
+    }
+
+    /// Stage 1: search SteamGridDB by title.
+    fn online_search(&mut self) -> Task<Message> {
+        let key = match self.online_key() {
+            Ok(key) => key,
+            Err(reason) => {
+                if let Some(picker) = self.online_art.as_mut() {
+                    picker.notice = Some(reason);
+                }
+                return Task::none();
+            }
+        };
+        let Some(picker) = self.online_art.as_mut() else {
+            return Task::none();
+        };
+        let query = picker.query.trim().to_string();
+        if query.is_empty() {
+            picker.notice = Some("Type a title to search for.".to_string());
+            return Task::none();
+        }
+        picker.busy = true;
+        picker.notice = None;
+        Task::perform(
+            async move {
+                let client = silo_platform::metadata::SteamGridDb::new(key)
+                    .map_err(|error| error.message())?;
+                client.search_games(&query).map_err(|error| error.message())
+            },
+            Message::OnlineArtSearched,
+        )
+    }
+
+    /// Stage 2: load one page of the chosen game's art, thumbnails included.
+    fn online_load_arts(&mut self, index: usize) -> Task<Message> {
+        let key = match self.online_key() {
+            Ok(key) => key,
+            Err(reason) => {
+                if let Some(picker) = self.online_art.as_mut() {
+                    picker.notice = Some(reason);
+                }
+                return Task::none();
+            }
+        };
+        let Some(picker) = self.online_art.as_mut() else {
+            return Task::none();
+        };
+        let Some(game) = picker.games.get(index).cloned() else {
+            return Task::none();
+        };
+        let kind = picker.kind();
+        picker.busy = true;
+        picker.notice = None;
+        picker.gallery_title = game.name.clone();
+        picker.game = Some(game.clone());
+        let game_id = game.id.clone();
+        Task::perform(
+            async move {
+                let client = silo_platform::metadata::SteamGridDb::new(key)
+                    .map_err(|error| error.message())?;
+                let page = client
+                    .art(&game_id, kind.sgdb(), 0, 12)
+                    .map_err(|error| error.message())?;
+                let mut thumbs = Vec::with_capacity(page.arts.len());
+                for art in page.arts.iter() {
+                    thumbs.push(client.download(&art.thumb).ok());
+                }
+                Ok((page.arts, thumbs))
+            },
+            Message::OnlineArtArts,
+        )
+    }
+
+    /// Reload the gallery after the Wallpaper/Logo segments change.
+    fn online_reload_gallery(&mut self) -> Task<Message> {
+        let Some(picker) = self.online_art.as_mut() else {
+            return Task::none();
+        };
+        let Some(index) = picker
+            .games
+            .iter()
+            .position(|game| Some(game.id.clone()) == picker.game.as_ref().map(|g| g.id.clone()))
+        else {
+            return Task::none();
+        };
+        self.online_load_arts(index)
+    }
+
+    /// Apply: download the chosen card into the temporary folder and hand the
+    /// path to the form. The existing filing path copies it into the artwork
+    /// folder when the game is saved.
+    fn online_apply(&mut self) -> Task<Message> {
+        let key = match self.online_key() {
+            Ok(key) => key,
+            Err(reason) => {
+                if let Some(picker) = self.online_art.as_mut() {
+                    picker.notice = Some(reason);
+                }
+                return Task::none();
+            }
+        };
+        let Some(picker) = self.online_art.as_mut() else {
+            return Task::none();
+        };
+        let Some(art) = picker.selected_art().cloned() else {
+            picker.notice = Some("Choose a card first.".to_string());
+            return Task::none();
+        };
+        let role = picker.kind().role();
+        picker.busy = true;
+        Task::perform(
+            async move {
+                let client = silo_platform::metadata::SteamGridDb::new(key)
+                    .map_err(|error| error.message())?;
+                let bytes = client.download(&art.url).map_err(|error| error.message())?;
+                if bytes.is_empty() {
+                    return Err("The image came back empty.".to_string());
+                }
+                let extension = art
+                    .url
+                    .rsplit('/')
+                    .next()
+                    .and_then(|name| name.rsplit_once('.'))
+                    .map(|(_, extension)| extension.to_string())
+                    .unwrap_or_else(|| "png".to_string());
+                let path =
+                    std::env::temp_dir().join(format!("silo-online-art-{}.{}", art.id, extension));
+                std::fs::write(&path, &bytes).map_err(|error| error.to_string())?;
+                Ok((role, path))
+            },
+            Message::OnlineArtApplied,
+        )
+    }
+
+    /// The online art browser, while it is open.
+    pub fn online_art(&self) -> Option<&crate::onlineart::Picker> {
+        self.online_art.as_ref()
     }
 
     /// `#osk-overlay`, while it is up.
@@ -3358,6 +3621,13 @@ impl Silo {
         };
 
         match choice {
+            // The art browser keeps its state until it is closed: reopening it
+            // then would start from the last gallery.
+            ModalChoice::CloseOnlineArt => {
+                self.online_art = None;
+                self.close_modal();
+                Task::none()
+            }
             ModalChoice::RestoreSnapshot => {
                 let Some(name) = self
                     .settings
@@ -7093,6 +7363,28 @@ mod tests {
             game_id: "one".into(),
             result: Ok(overview),
         }));
+    }
+
+    #[test]
+    fn the_online_art_browser_opens_for_the_form_and_refuses_without_a_key() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::OpenImport));
+        std::mem::drop(silo.update(Message::OpenOnlineArt));
+        assert_eq!(
+            silo.nav.modal().map(|state| state.modal()),
+            Some(crate::navigation::Modal::OnlineArt),
+            "the Find art button opens the browser over the form"
+        );
+        assert!(silo.online_art().is_some());
+        std::mem::drop(silo.update(Message::OnlineArtSearch));
+        let notice = silo
+            .online_art()
+            .and_then(|picker| picker.notice.clone())
+            .unwrap_or_default();
+        assert!(
+            notice.contains("SteamGridDB"),
+            "no key is reported: {notice}"
+        );
     }
 
     #[test]

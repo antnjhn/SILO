@@ -1354,6 +1354,9 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
     } else if modal.modal() == Modal::Migration {
         // `#migrate-modal` is 560px wide, the same as the other library dialogs.
         (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 560.0)
+    } else if modal.modal() == Modal::OnlineArt {
+        // `#online-art-modal` is wider than the rest: its gallery is a grid.
+        (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 720.0)
     } else if modal.modal() == Modal::ScanResults {
         // `#scan-results-modal` is 450px wide.
         (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 450.0)
@@ -1377,6 +1380,9 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
     }
     if modal.modal() == Modal::Migration {
         body = 168.0;
+    }
+    if modal.modal() == Modal::OnlineArt {
+        body = 300.0;
     }
     // The checklist is as tall as its rows, capped at the reference's 300px list.
     if modal.modal() == Modal::ScanResults {
@@ -2097,6 +2103,9 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
         );
         return iced::widget::column(rows).spacing(14).into();
     }
+    if modal.modal() == Modal::OnlineArt {
+        return online_art_body(state);
+    }
     if modal.modal() == Modal::BackupName {
         // `#backup-name-modal`: one optional field. The timestamp is used when
         // it is left blank, so nothing here can fail.
@@ -2180,7 +2189,8 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
         | Modal::BackupManager
         | Modal::BackupName
         | Modal::ScanResults
-        | Modal::Migration => {}
+        | Modal::Migration
+        | Modal::OnlineArt => {}
     }
 
     iced::widget::column(rows).spacing(10).into()
@@ -2574,6 +2584,11 @@ fn uninstaller_row(file_name: &str, index: usize, selected: bool) -> Element<'st
 /// One status line: the reason the focused action cannot run, a write in
 /// progress, or the result of one.
 fn modal_status<'a>(state: &'a Silo) -> Element<'a, Message> {
+    // The art browser writes nothing to the library, so the shared status line
+    // has nothing to say over it.
+    if state.modal().map(ModalState::modal) == Some(Modal::OnlineArt) {
+        return Space::new().height(Length::Fixed(0.0)).into();
+    }
     if let Some(progress) = state
         .transfer()
         .and_then(|transfer| transfer.progress.clone())
@@ -4181,11 +4196,17 @@ fn artwork_section(draft: &EditDraft, scale: f32) -> Element<'_, Message> {
         row![
             text("ARTWORK").size(10.0 * scale).color(FAINT),
             Space::new().width(Length::Fill),
+            // `#btn-find-art`: the SteamGridDB browser, beside the file picker.
+            button(text("Find art online…").size(11.0 * scale).color(TEXT))
+                .padding([4, 10])
+                .on_press(Message::OpenOnlineArt)
+                .style(move |_theme: &Theme, status| dock_style(false, status, TEXT)),
             button(text("Choose artwork…").size(11.0 * scale).color(TEXT))
                 .padding([4, 10])
                 .on_press(Message::OpenArtPicker)
                 .style(move |_theme: &Theme, status| dock_style(false, status, TEXT)),
         ]
+        .spacing(8.0 * scale)
         .align_y(Alignment::Center),
         row(cards).spacing(12.0 * scale),
     ]
@@ -5953,6 +5974,243 @@ fn footer(state: &Silo) -> Element<'_, Message> {
     row(line)
         .spacing(24)
         .height(Length::Fixed(FOOTER_HEIGHT))
+        .into()
+}
+
+/// `#online-art-overlay`: stage 1 is the title search, stage 2 the gallery of
+/// that game's art. Cards carry their own thumbnail, and Apply downloads the
+/// chosen one into the form's artwork slot.
+fn online_art_body<'a>(state: &'a Silo) -> Element<'a, Message> {
+    use crate::onlineart::{Kind, Stage};
+
+    let Some(picker) = state.online_art() else {
+        return Space::new().height(Length::Fixed(0.0)).into();
+    };
+
+    let search = row![
+        iced::widget::text_input("Search game title…", &picker.query)
+            .id(iced::widget::Id::new("online-art-search"))
+            .size(12)
+            .padding(8)
+            .width(Length::Fill)
+            .on_input(Message::OnlineArtQuery)
+            .on_submit(Message::OnlineArtSearch)
+            .style(page_input_style),
+        small_button("Search", Message::OnlineArtSearch),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let mut rows: Vec<Element<'a, Message>> = vec![search.into()];
+
+    let stage_line = match picker.stage() {
+        Stage::Search => "1 · Search".to_string(),
+        Stage::Gallery => picker.gallery_line(),
+    };
+    rows.push(text(stage_line).size(11).color(FAINT).into());
+
+    match picker.stage() {
+        Stage::Search => {
+            // The matches, best first: a row each, with the release year when
+            // SteamGridDB gives one.
+            if picker.games.is_empty() {
+                rows.push(
+                    text("Search a title to see its matches.")
+                        .size(12)
+                        .color(MUTED)
+                        .into(),
+                );
+            }
+            for (index, game) in picker.games.iter().take(7).enumerate() {
+                let label = match game.year.as_deref() {
+                    Some(year) if !year.is_empty() => format!("{}  ·  {year}", game.name),
+                    _ => game.name.clone(),
+                };
+                rows.push(
+                    button(text(label).size(12).color(TEXT))
+                        .width(Length::Fill)
+                        .padding([8, 10])
+                        .on_press(Message::OnlineArtPickGame(index))
+                        .style(|_theme: &Theme, status| {
+                            let hovered =
+                                matches!(status, button::Status::Hovered | button::Status::Pressed);
+                            button::Style {
+                                background: Some(Background::Color(Color::from_rgba(
+                                    1.0,
+                                    1.0,
+                                    1.0,
+                                    if hovered { 0.08 } else { 0.03 },
+                                ))),
+                                text_color: TEXT,
+                                border: Border {
+                                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                                    width: 1.0,
+                                    radius: 6.0.into(),
+                                },
+                                ..button::Style::default()
+                            }
+                        })
+                        .into(),
+                );
+            }
+        }
+        Stage::Gallery => {
+            // The slot segments, with the active one lit.
+            let mut segments: Vec<Element<'a, Message>> = Vec::new();
+            for kind in Kind::ALL {
+                let active = kind == picker.kind();
+                segments.push(
+                    button(text(kind.label()).size(11).color(if active {
+                        Color::WHITE
+                    } else {
+                        MUTED
+                    }))
+                    .padding([6, 12])
+                    .on_press(Message::OnlineArtKind(kind))
+                    .style(move |_theme: &Theme, _status| button::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            1.0,
+                            1.0,
+                            1.0,
+                            if active { 0.14 } else { 0.04 },
+                        ))),
+                        text_color: if active { Color::WHITE } else { MUTED },
+                        border: Border {
+                            color: Color::from_rgba(1.0, 1.0, 1.0, 0.12),
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        },
+                        ..button::Style::default()
+                    })
+                    .into(),
+                );
+            }
+            rows.push(row(segments).spacing(6).into());
+
+            // Four cards a row. Each card is the thumbnail when it has arrived,
+            // otherwise a plain plate, with the size under it.
+            let mut grid: Vec<Element<'a, Message>> = Vec::new();
+            for (index, _art) in picker.arts.iter().enumerate() {
+                let selected = index == picker.selected;
+                let thumb: Element<'a, Message> = match picker.thumbs.get(index) {
+                    Some(Some(bytes)) => {
+                        iced::widget::image(iced::widget::image::Handle::from_bytes(bytes.clone()))
+                            .width(Length::Fill)
+                            .height(Length::Fixed(56.0))
+                            .content_fit(iced::ContentFit::Cover)
+                            .into()
+                    }
+                    _ => container(Space::new().width(Length::Fill).height(Length::Fixed(56.0)))
+                        .style(|_: &Theme| container::Style {
+                            background: Some(Background::Color(Color::from_rgba(
+                                1.0, 1.0, 1.0, 0.05,
+                            ))),
+                            ..container::Style::default()
+                        })
+                        .into(),
+                };
+                let card = button(
+                    iced::widget::column![thumb, text(picker.caption(index)).size(9).color(FAINT),]
+                        .spacing(4),
+                )
+                .width(Length::Fill)
+                .padding(4)
+                .on_press(Message::OnlineArtSelect(index))
+                .style(move |_theme: &Theme, status| {
+                    let hovered =
+                        matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: Some(Background::Color(Color::from_rgba(
+                            1.0,
+                            1.0,
+                            1.0,
+                            if hovered { 0.08 } else { 0.02 },
+                        ))),
+                        text_color: TEXT,
+                        border: Border {
+                            color: if selected {
+                                Color::WHITE
+                            } else {
+                                Color::from_rgba(1.0, 1.0, 1.0, 0.1)
+                            },
+                            width: if selected { 2.0 } else { 1.0 },
+                            radius: 8.0.into(),
+                        },
+                        ..button::Style::default()
+                    }
+                });
+                grid.push(card.into());
+            }
+            let mut lines: Vec<Element<'a, Message>> = Vec::new();
+            let mut cells: Vec<Element<'a, Message>> = Vec::new();
+            for card in grid {
+                cells.push(card);
+                if cells.len() == crate::onlineart::COLUMNS {
+                    lines.push(row(std::mem::take(&mut cells)).spacing(8).into());
+                }
+            }
+            if !cells.is_empty() {
+                lines.push(row(cells).spacing(8).into());
+            }
+            if !lines.is_empty() {
+                rows.push(iced::widget::column(lines).spacing(8).into());
+            }
+
+            // The chosen card, and the button that downloads it.
+            let preview = picker
+                .selected_art()
+                .map(|_| picker.caption(picker.selected))
+                .unwrap_or_else(|| "Choose a card.".to_string());
+            rows.push(
+                row![
+                    text(preview).size(11).color(MUTED).width(Length::Fill),
+                    small_button("Apply", Message::OnlineArtApply),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+        }
+    }
+
+    if picker.busy {
+        rows.push(text("Working…").size(11).color(FAINT).into());
+    }
+    if let Some(notice) = picker.notice.as_deref() {
+        rows.push(text(notice).size(11).color(FAINT).into());
+    }
+
+    iced::widget::column(rows).spacing(10).into()
+}
+
+/// The small glass button the art overlay uses for Search and Apply.
+fn small_button<'a>(label: &'a str, message: Message) -> Element<'a, Message> {
+    button(text(label).size(11).color(Color::WHITE))
+        .padding(Padding {
+            top: 8.0,
+            right: 14.0,
+            bottom: 8.0,
+            left: 14.0,
+        })
+        .on_press(message)
+        .style(|_theme: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(Color::from_rgba(
+                    1.0,
+                    1.0,
+                    1.0,
+                    if hovered { 0.16 } else { 0.10 },
+                ))),
+                text_color: Color::WHITE,
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..button::Style::default()
+            }
+        })
         .into()
 }
 

@@ -45,6 +45,8 @@ pub enum Modal {
     ScanResults,
     /// `#migrate-overlay`: set up games from another PC.
     Migration,
+    /// `#online-art-overlay`: the SteamGridDB art browser.
+    OnlineArt,
     /// The whole-library ZIP export.
     ExportLibrary,
     /// Reviewing and importing a whole-library ZIP.
@@ -84,6 +86,7 @@ impl Modal {
             Modal::BackupName => "Name your backup",
             Modal::ScanResults => "Scan results",
             Modal::Migration => "Set up games from another PC",
+            Modal::OnlineArt => "Find art",
             Modal::ExportLibrary => "Export library",
             Modal::ImportLibrary => "Import a library",
             Modal::RestoreConfirmation => "Confirm restore",
@@ -117,6 +120,10 @@ impl Modal {
             }
             Modal::BackupName => "Optional. Leave blank to use the timestamp.",
             Modal::ScanResults => "Select the games you want to add.",
+            Modal::OnlineArt => {
+                "Search SteamGridDB for a game, then choose its wallpaper or logo. The \
+                 downloaded image fills the form's artwork slot."
+            }
             Modal::Migration => {
                 "This library was recorded on another machine, so its save folders still point \n                 at paths that do not exist here. Nothing is moved or deleted — each step only \n                 points a game at where its saves live on this PC."
             }
@@ -182,6 +189,7 @@ impl Modal {
             Modal::BackupName => &[ModalChoice::ConfirmBackup, ModalChoice::Cancel],
             Modal::ScanResults => &[ModalChoice::AddScanned, ModalChoice::Cancel],
             Modal::Migration => &[ModalChoice::CloseMigration],
+            Modal::OnlineArt => &[ModalChoice::CloseOnlineArt],
             Modal::ExportLibrary => &[ModalChoice::WriteArchive, ModalChoice::Cancel],
             Modal::ImportLibrary => &[
                 ModalChoice::InspectImport,
@@ -236,6 +244,8 @@ pub enum ModalChoice {
     AddScanned,
     /// `#btn-migrate-close`.
     CloseMigration,
+    /// `#btn-online-art-close`.
+    CloseOnlineArt,
     WriteArchive,
     InspectImport,
     ImportLibrary,
@@ -264,6 +274,7 @@ impl ModalChoice {
             ModalChoice::ConfirmBackup => "Backup",
             ModalChoice::AddScanned => "Add selected",
             ModalChoice::CloseMigration => "Close",
+            ModalChoice::CloseOnlineArt => "Close",
             ModalChoice::WriteArchive => "Write archive",
             ModalChoice::InspectImport => "Inspect archive",
             ModalChoice::ImportLibrary => "Import library",
