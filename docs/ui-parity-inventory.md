@@ -16,6 +16,17 @@ Scope: `silo-iced` against the Tauri/WebView shell at reference commit
 - Travelling dock accent (`dockfill.js` spring) instead of a per-button fill.
 - Right shoulder walks the top bar (`moveNavFocus(1)`); A opens the item.
 
+## Third pass, after the dock and the focus work
+
+Checked on screen at 1280x720 this pass: the dock's 44px auto-width parts, the
+delete tile, the 44px bar's tint gradient, the travel frame at 60ms, E revealing
+the bar and stepping the focus, and the focus mark without a ring. Checked by
+test only: the gallery's next page, whose button needs a SteamGridDB key.
+
+Open after this pass: display settings (item 1 of the request), migration scope
+(item 3), the caret in the on-screen keyboard, the wallpaper breathe, the
+accent-coloured icon on a focused bar item, and art sorting by monitor fit.
+
 ## Remaining differences
 
 ### Rendering limits of Iced (labelled in code)
@@ -67,15 +78,22 @@ Scope: `silo-iced` against the Tauri/WebView shell at reference commit
 6. **Display settings.** The reference has a display page (monitor fit, sorting
    wallpapers by fit) and the art picker previews "how SILO will render this
    wallpaper". Neither exists natively, so the gallery shows size and kind only.
-7. **Art gallery depth.** One page of 12 cards; no "Show more", no pagination
-   beyond the first page, no sort by monitor fit.
+7. **Art gallery depth (mostly done).** The gallery keeps the page it holds and
+   whether more exist, and a **Show more** button fetches the next page and
+   appends it without moving the selection. SteamGridDB's default order is kept,
+   so the reference's sort by monitor fit is still missing: that needs the
+   display settings' monitor list.
 8. **Migration scope.** The native dialog surveys recorded save folders and
    brings saves across from each game's own SILO backup. The Tauri build also
    scans other machines, prefixes and Steam paths.
-9. **Right shoulder has no keyboard twin.** Tab still walks the library; no key
-   moves the bar focus.
-10. **Bar focus ring is our own.** The reference uses `:focus-visible`; the
-    native bar draws a 2px white ring at 55% alpha.
+9. **Right shoulder keyboard twin (done).** E sends the same FocusNextNav the
+   shoulder sends: it reveals the bar, puts the ring on Home and wraps. Tab still
+   walks the library, which is a different move.
+10. **Bar focus mark (done).** The 2px white ring is gone. Focus now brightens
+    the icon to full opacity, draws it 1.06 times larger, and shows the 26px
+    underline at 55% (100% when the item is the page on screen). The reference
+    also colours the icon with the accent, but the icons are opaque PNGs rather
+    than CSS masks, so the colour cannot follow without alpha masks.
 
 ## Unverified — how to close them
 
