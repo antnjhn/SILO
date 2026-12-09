@@ -20,11 +20,25 @@ Scope: `silo-iced` against the Tauri/WebView shell at reference commit
 
 ### Rendering limits of Iced (labelled in code)
 
-1. **No backdrop blur.** Every glass surface (top bar, dialogs, dock) uses the
-   reference's dark tint without the 20px blur behind it.
+1. **No backdrop blur.** Every glass surface (dialogs, the dock bar) uses the
+   reference's dark tint without the 20px blur behind it. The dock bar now uses
+   a vertical tint gradient instead: a 26% white sheen at its top fading through
+   the tint to 60% dark, so the bar picks up the light a blur would spread. This
+   is an approximation and is labelled as one in `glass_gradient`.
 2. **No 24s wallpaper breathe.** `siloBackgroundBreathe` is not in the native
    shell; the wallpaper is static apart from the cross-fade between games.
-3. **Dock parts are 100px wide, not the design's 130px.** The reference's real
+3. **Dock parts follow the reference's real rule (done).** Measured with a
+   resize probe: the layout Iced is handed is 1280×720, and a window capture is
+   1280×720, so the capture is 1:1 with the logical layout. The earlier "2×"
+   reading was wrong: that file was a downscaled 1024×576 copy. At 1280×720 the
+   details column is 636px wide and the bar with auto-width 44px parts is 478px,
+   so it fits without scrolling. The parts are `width: auto; height: 44px`, the
+   delete tile sits 22px past the star inside the bar's own width, and the
+   accent layer's goal comes from the same width array the tiles are built from.
+   The capture at 1280×720 shows the 44px parts, the layer on Launch and the
+   delete tile present at the bar's right end.
+
+   Superseded note: **dock parts were 100px wide, not the design's 130px.** The reference's real
    cascade is narrower than its base rule: `.action-dock-btn` is 130px wide and
    58px tall, but `#details-actions .action-bar .action-dock-btn` overrides both
    to `width: auto; height: 44px`, and `#details-actions` is
@@ -37,11 +51,10 @@ Scope: `silo-iced` against the Tauri/WebView shell at reference commit
    reverted: the accent layer's goal no longer matched the tiles' boxes.
    The reference rule itself was then built and reverted too: auto-width 44px
    parts, a horizontally scrolling bar and a pinned delete tile, with the layer's
-   goal computed from the same width array the tiles get (tests pass). On screen
-   the bar came out about twice the width the maths assumes, which points at the
-   window laying out at a smaller logical size than the 1280×720 the layout is
-   written for. Until that scale is understood, the parts stay at 100px, which
-   was seen to fit with the delete tile inside the window.
+   goal computed from the same width array the tiles get (tests pass).    That attempt failed for one reason, found later: the delete tile was drawn
+   as a sibling of the bar and the row clipped it, so both captures showed a bar
+   with no delete tile. With the tile inside the bar's own width the rule works
+   at 1280×720.
 4. **No text caret in the on-screen keyboard.** `text_input` owns its caret, so
    keys append and Delete removes the last character; the reference inserts at
    the caret and deletes the selection.
@@ -97,7 +110,9 @@ Not covered by a key: the pad, so the keyboard button is the only way in.
 
 ### The accent spring, on the record
 
-`dockfill.rs` tests pin the geometry and the settle time, but no capture of the
-layer mid-travel exists. To take one: open Details, press Right, and grab the
+`dockfill.rs` tests pin the geometry and the settle time, and two captures were
+taken with `keys-app.ps1 -Delay`: at 60ms after the key the layer straddles
+Launch and Edit, and at 500ms it rests on Edit. The 60ms frame is the travel on
+the record. To take one: open Details, press Right, and grab the
 window about 150ms later. A frame between two parts shows the layer straddling
 the 2px gap; that is the travelling accent, not a per-button fill.
