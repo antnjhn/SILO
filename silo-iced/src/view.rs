@@ -5691,10 +5691,12 @@ fn dock_bar(state: &Silo) -> Element<'_, Message> {
         .width(Length::Fixed(width))
         .height(Length::Fixed(height))
         .style(|_: &Theme| container::Style {
-            // `.action-bar::before`: rgba(14, 14, 16, 0.55).
-            background: Some(Background::Color(Color::from_rgba(
-                0.055, 0.055, 0.063, 0.55,
-            ))),
+            // `.action-bar::before`: rgba(14, 14, 16, 0.55) with a 20px backdrop
+            // blur. Iced has no backdrop blur, so a vertical tint gradient stands
+            // in for it: the blur pools the wallpaper's light at the bar's top
+            // edge, and the gradient keeps that light before darkening down. This
+            // is an approximation, not the reference's filter.
+            background: Some(Background::Gradient(glass_gradient())),
             border: Border {
                 color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
                 width: 1.0,
@@ -5851,6 +5853,18 @@ fn dock_button(action: DockAction, state: &Silo) -> Element<'static, Message> {
         .on_press(Message::Dock(index))
         .style(move |_theme: &Theme, status| dock_style(focused, status, color))
         .into()
+}
+
+/// The stand-in for `backdrop-filter: blur(20px)`, which Iced cannot do: a 10%
+/// white sheen at the top fading into the reference's 55% dark tint by two
+/// thirds down, so the bar picks up the light the blur would spread.
+fn glass_gradient() -> Gradient {
+    Gradient::Linear(
+        iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
+            .add_stop(0.0, Color::from_rgba(0.78, 0.82, 0.88, 0.26))
+            .add_stop(0.45, Color::from_rgba(0.20, 0.21, 0.24, 0.42))
+            .add_stop(1.0, Color::from_rgba(0.055, 0.055, 0.063, 0.60)),
+    )
 }
 
 /// The dock's part widths, for the accent layer's geometry in `app`.
