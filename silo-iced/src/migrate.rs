@@ -38,9 +38,162 @@ pub struct Survey {
     pub usable: usize,
     /// Games whose folder cannot be used on this machine.
     pub unresolved: Vec<Issue>,
+    /// Games whose folder was found on this machine by the Steam scan, with the
+    /// Steam game and the path it was found at.
+    pub found: Vec<Found>,
+}
+
+/// One folder the Steam and prefix scan tied to a game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub game_name: String,
+    /// The Steam game the manifest names, when the scan could name it.
+    pub steam_game: Option<String>,
+    pub app_id: Option<String>,
+    /// Where the saves really are on this machine.
+    pub folder: PathBuf,
+    /// True when the prefix belongs to the game's own app id.
+    pub own_prefix: bool,
+}
+
+impl Found {
+    /// `Hollow Knight · Steam: Hollow Knight (app 367520) · <folder> · <trust>`.
+    pub fn line(&self) -> String {
+        let steam = match (&self.steam_game, &self.app_id) {
+            (Some(name), Some(id)) => format!("Steam: {name} (app {id})"),
+            (None, Some(id)) => format!("app {id}"),
+            (Some(name), None) => format!("Steam: {name}"),
+            _ => "a Wine prefix".to_string(),
+        };
+        let trust = if self.own_prefix {
+            "the game's own prefix"
+        } else {
+            "another game's prefix, so it is reported, not applied"
+        };
+        format!(
+            "{} · {steam} · {} · {trust}",
+            self.game_name,
+            self.folder.display()
+        )
+    }
+}
+
+/// This machine's Steam libraries and Proton/Wine prefixes, read once per survey.
+struct Scan {
+    libraries: Vec<silo_platform::steam::Library>,
+    prefixes: Vec<silo_platform::steam::Prefix>,
+}
+
+impl Scan {
+    /// The scan from this machine's home directory, or an empty scan when there
+    /// is no home directory to read.
+    fn here() -> Self {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        let Some(home) = home else {
+            return Self {
+                libraries: Vec::new(),
+                prefixes: Vec::new(),
+            };
+        };
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local/share"));
+        Self::in_home(&home, &data)
+    }
+
+    /// The scan for a home directory, so a fake tree can be scanned in a test.
+    fn in_home(home: &Path, data: &Path) -> Self {
+        let dirs = silo_platform::steam::steamapps_dirs(home, data);
+        Self {
+            prefixes: silo_platform::steam::prefixes(home, &dirs),
+            libraries: silo_platform::steam::libraries(&dirs),
+        }
+    }
+
+    /// The game's Steam identity: its own prefix names an app id outright,
+    /// otherwise the install directory in the recorded path is matched against
+    /// this machine's manifests.
+    fn app_id(&self, game: &Game, recorded: &str) -> Option<String> {
+        use silo_core::relink::{steam_app_id_in, steam_install_dir_in};
+        let paths = [Some(recorded), game.exe_path.as_deref()];
+        if let Some(id) = paths
+            .iter()
+            .flatten()
+            .find_map(|path| steam_app_id_in(path))
+        {
+            return Some(id);
+        }
+        let install_dir = paths
+            .iter()
+            .flatten()
+            .find_map(|path| steam_install_dir_in(path));
+        if let Some(id) = install_dir
+            .as_deref()
+            .and_then(|dir| silo_platform::steam::app_id_for_install_dir(&self.libraries, dir))
+        {
+            return Some(id);
+        }
+        // Last resort: the library's own name against the manifests, which names
+        // the prefix when the recorded paths say nothing about Steam.
+        self.libraries
+            .iter()
+            .flat_map(|library| library.games.iter())
+            .find(|steam| steam.name.eq_ignore_ascii_case(&game.name))
+            .map(|steam| steam.app_id.clone())
+    }
+
+    /// The folder on this machine the recorded path translates onto.
+    fn find(&self, game: &Game, recorded: &str) -> Option<Found> {
+        use silo_platform::steam::{Confidence, find_in_prefixes, game_for_install_dir};
+        let app_id = self.app_id(game, recorded);
+        let (folder, confidence) = find_in_prefixes(&self.prefixes, recorded, app_id.as_deref())?;
+        let steam_game = app_id.as_ref().and_then(|id| {
+            self.libraries
+                .iter()
+                .flat_map(|library| library.games.iter())
+                .find(|game| &game.app_id == id)
+                .map(|game| game.name.clone())
+        });
+        // A name straight from the install directory, when the app id is unknown.
+        let steam_game = steam_game.or_else(|| {
+            let install_dir = game
+                .exe_path
+                .as_deref()
+                .and_then(silo_core::relink::steam_install_dir_in)
+                .or_else(|| silo_core::relink::steam_install_dir_in(recorded))?;
+            game_for_install_dir(&self.libraries, &install_dir).map(|game| game.name.clone())
+        });
+        Some(Found {
+            game_name: game.name.clone(),
+            steam_game,
+            app_id,
+            folder,
+            own_prefix: confidence == Confidence::Confirmed,
+        })
+    }
 }
 
 impl Survey {
+    /// The lines the dialog shows for folders the Steam scan named.
+    pub fn found_lines(&self) -> String {
+        if self.found.is_empty() {
+            return String::new();
+        }
+        let lines: Vec<String> = self.found.iter().take(8).map(Found::line).collect();
+        format!(
+            "Found through Steam:
+
+{}",
+            lines.join(
+                "
+
+"
+            )
+        )
+    }
+
     /// The line the dialog shows when a relink has nothing it can apply.
     pub fn summary(&self) -> String {
         if self.with_folder == 0 {
@@ -167,6 +320,11 @@ fn profile_dir() -> Option<PathBuf> {
 
 /// Classify every game's recorded save folder against this machine.
 pub fn survey(games: &[Game]) -> Survey {
+    survey_in(games, &Scan::here())
+}
+
+/// The same survey against an explicit scan, so a fake Steam tree can be used.
+fn survey_in(games: &[Game], scan: &Scan) -> Survey {
     let mut result = Survey::default();
     for game in games {
         let Some(recorded) = recorded_folder(game) else {
@@ -175,12 +333,33 @@ pub fn survey(games: &[Game]) -> Survey {
         result.with_folder += 1;
         match resolve_here(recorded) {
             Ok(_) => result.usable += 1,
-            Err(reason) => result.unresolved.push(Issue {
-                game_id: game.id.clone(),
-                game_name: game.name.clone(),
-                recorded: recorded.to_string(),
-                reason,
-            }),
+            Err(reason) => match scan.find(game, recorded) {
+                Some(found) if found.own_prefix => {
+                    // The game's own prefix: the folder is here, so it counts as
+                    // usable and the dialog names both the game and the path.
+                    result.usable += 1;
+                    result.found.push(found);
+                }
+                Some(found) => {
+                    result.unresolved.push(Issue {
+                        game_id: game.id.clone(),
+                        game_name: game.name.clone(),
+                        recorded: recorded.to_string(),
+                        reason: format!(
+                            "{}\n    The folder is inside another game's prefix, so SILO will not \
+                             point the game at it on its own.",
+                            found.line()
+                        ),
+                    });
+                    result.found.push(found);
+                }
+                None => result.unresolved.push(Issue {
+                    game_id: game.id.clone(),
+                    game_name: game.name.clone(),
+                    recorded: recorded.to_string(),
+                    reason,
+                }),
+            },
         }
     }
     result
@@ -380,5 +559,85 @@ mod tests {
         assert!(text.starts_with("Lead:"));
         assert_eq!(text.matches("• ").count(), 8);
         assert!(text.contains("…and 2 more."));
+    }
+    /// A fake Steam install on disk: one library with a manifest for Hollow Knight
+    /// and the game's own Proton prefix holding the save folder.
+    fn steam_tree(stamp: &str) -> PathBuf {
+        let home =
+            std::env::temp_dir().join(format!("silo-migrate-{stamp}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let steamapps = home.join(".steam/steam/steamapps");
+        std::fs::create_dir_all(&steamapps).unwrap();
+        std::fs::write(
+            steamapps.join("appmanifest_367520.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"367520\"\n\t\"name\"\t\t\"Hollow Knight\"\n\t\"installdir\"\t\t\"Hollow Knight\"\n}\n",
+        )
+        .unwrap();
+        let saves = steamapps
+            .join("compatdata/367520/pfx/drive_c/users/steamuser/Documents/My Games/Hollow Knight");
+        std::fs::create_dir_all(&saves).unwrap();
+        home
+    }
+
+    #[test]
+    fn the_scan_names_the_steam_game_for_a_folder_from_another_machine() {
+        let home = steam_tree("own");
+        let scan = Scan::in_home(&home, &home.join(".local/share"));
+        let games = [game(
+            "g1",
+            "Hollow Knight",
+            Some("C:\\Users\\Old\\Documents\\My Games\\Hollow Knight"),
+        )];
+        let survey = survey_in(&games, &scan);
+        std::fs::remove_dir_all(&home).ok();
+
+        assert_eq!(survey.usable, 1, "the game's own prefix is evidence");
+        assert_eq!(survey.found.len(), 1);
+        let found = &survey.found[0];
+        assert_eq!(found.steam_game.as_deref(), Some("Hollow Knight"));
+        assert_eq!(found.app_id.as_deref(), Some("367520"));
+        assert!(found.own_prefix);
+        assert!(found.line().contains("app 367520"));
+        assert!(survey.found[0].line().contains("Hollow Knight"));
+    }
+
+    #[test]
+    fn a_folder_in_another_games_prefix_is_reported_not_counted() {
+        let home = steam_tree("other-prefix");
+        let scan = Scan::in_home(&home, &home.join(".local/share"));
+        let games = [game(
+            "g2",
+            "Celeste",
+            Some("C:\\Users\\Old\\Documents\\My Games\\Hollow Knight"),
+        )];
+        let survey = survey_in(&games, &scan);
+        std::fs::remove_dir_all(&home).ok();
+
+        assert_eq!(survey.usable, 0, "another game's prefix is not evidence");
+        assert_eq!(survey.unresolved.len(), 1);
+        assert_eq!(survey.found.len(), 1);
+        assert!(!survey.found[0].own_prefix);
+        assert!(
+            survey.unresolved[0]
+                .reason
+                .contains("another game's prefix")
+        );
+    }
+
+    #[test]
+    fn a_folder_that_is_nowhere_is_still_left_to_edit() {
+        let home = steam_tree("nowhere");
+        let scan = Scan::in_home(&home, &home.join(".local/share"));
+        let games = [game(
+            "g3",
+            "Hades",
+            Some("C:\\Users\\Old\\Documents\\My Games\\Not There"),
+        )];
+        let survey = survey_in(&games, &scan);
+        std::fs::remove_dir_all(&home).ok();
+
+        assert!(survey.found.is_empty());
+        assert_eq!(survey.unresolved.len(), 1);
+        assert!(survey.unresolved[0].reason.contains("Edit"));
     }
 }

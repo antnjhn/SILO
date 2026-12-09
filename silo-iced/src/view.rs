@@ -2078,6 +2078,22 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
                         .into(),
                 );
             }
+            if !state.found.is_empty() {
+                rows.push(
+                    text("Found through Steam:")
+                        .size(11)
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.6))
+                        .into(),
+                );
+                for line in state.found_rows() {
+                    rows.push(
+                        text(line)
+                            .size(10.5)
+                            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.6))
+                            .into(),
+                    );
+                }
+            }
             if !state.unresolved.is_empty() {
                 rows.push(
                     text(crate::migrate::report(

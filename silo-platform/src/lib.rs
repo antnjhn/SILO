@@ -33,6 +33,7 @@ pub mod removal;
 pub mod saveguard;
 pub mod session;
 pub mod shell;
+pub mod steam;
 pub mod storage;
 pub mod stores;
 pub mod update;

@@ -803,7 +803,20 @@ pub struct MigrationState {
     pub busy: bool,
     pub status: String,
     pub unresolved: Vec<crate::migrate::Issue>,
+    pub found: Vec<crate::migrate::Found>,
     pub plan: Option<crate::migrate::BringPlan>,
+}
+
+impl MigrationState {
+    /// One line per game the Steam scan placed on this machine, drawn as its own
+    /// label so a fixed-height row cannot clip the rest.
+    pub fn found_rows(&self) -> Vec<String> {
+        self.found
+            .iter()
+            .take(8)
+            .map(crate::migrate::Found::line)
+            .collect()
+    }
 }
 
 /// The SteamGridDB page where a free personal key is created.
@@ -2104,7 +2117,8 @@ impl Silo {
                 if let Some(state) = self.migration.as_mut() {
                     state.busy = false;
                     state.status = survey.summary();
-                    state.unresolved = survey.unresolved;
+                    state.unresolved = survey.unresolved.clone();
+                    state.found = survey.found.clone();
                 }
                 Task::none()
             }
@@ -2147,6 +2161,7 @@ impl Silo {
                     state.busy = false;
                     state.status = status;
                     state.unresolved = plan.missing.clone();
+                    state.found.clear();
                     state.plan = Some(plan);
                 }
                 Task::none()
@@ -2775,7 +2790,8 @@ impl Silo {
         self.migration = Some(MigrationState {
             busy: false,
             status: survey.summary(),
-            unresolved: survey.unresolved,
+            unresolved: survey.unresolved.clone(),
+            found: survey.found.clone(),
             plan: None,
         });
         self.nav
