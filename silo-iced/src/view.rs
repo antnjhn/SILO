@@ -6118,6 +6118,11 @@ fn online_art_body<'a>(state: &'a Silo) -> Element<'a, Message> {
         Stage::Gallery => picker.gallery_line(),
     };
     rows.push(text(stage_line).size(11).color(FAINT).into());
+    // `#online-art-monitor`: the screen the fit labels are measured against.
+    if picker.stage() == Stage::Gallery {
+        let monitor = picker.monitor.as_deref().unwrap_or("Monitor unknown");
+        rows.push(text(monitor).size(10).color(FAINT).into());
+    }
 
     match picker.stage() {
         Stage::Search => {
@@ -6219,9 +6224,21 @@ fn online_art_body<'a>(state: &'a Silo) -> Element<'a, Message> {
                         })
                         .into(),
                 };
+                // `describeWallpaper`'s label, after the size and kind.
+                let fit = state
+                    .display()
+                    .map(|display| {
+                        silo_core::metadata::describe_wallpaper(
+                            picker.arts[index].width,
+                            picker.arts[index].height,
+                            Some(display.screen()),
+                        )
+                        .label
+                    })
+                    .unwrap_or("Size unknown");
+                let caption = format!("{} · {fit}", picker.caption(index));
                 let card = button(
-                    iced::widget::column![thumb, text(picker.caption(index)).size(9).color(FAINT),]
-                        .spacing(4),
+                    iced::widget::column![thumb, text(caption).size(9).color(FAINT),].spacing(4),
                 )
                 .width(Length::Fill)
                 .padding(4)

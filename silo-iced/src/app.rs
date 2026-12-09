@@ -444,6 +444,8 @@ pub enum Message {
     /// One periodic observation of the running session.
     PollLaunch,
     /// The library loaded after startup recovery ran.
+    /// The primary monitor, read at boot.
+    DisplayDetected(Option<silo_platform::display::Display>),
     Booted {
         load: LoadedLibrary,
         recovery: RecoveryOutcome,
@@ -960,6 +962,8 @@ pub struct Silo {
     online_art: Option<crate::onlineart::Picker>,
     /// `dockfill.js`: the dock's one travelling accent layer.
     dock_fill: crate::dockfill::Fill,
+    /// The primary monitor, for the art gallery's fit labels and sort order.
+    display: Option<silo_platform::display::Display>,
     /// `moveNavFocus`: which bar item the right shoulder has reached.
     nav_focus: Option<usize>,
     /// `body::before`'s opacity: 1 when no artwork covers the window, 0 when a
@@ -1028,9 +1032,14 @@ impl Silo {
         // The statistic preview needs the session history before the statistics
         // page is ever opened, so it is read at boot as well.
         let history = crate::stats::load(Arc::clone(&state.backend));
+        // The art gallery labels each wallpaper by how it fits this monitor.
+        let display = Task::perform(
+            async { silo_platform::display::primary() },
+            Message::DisplayDetected,
+        );
         (
             state,
-            Task::batch([library, window, settings, discovery, history]),
+            Task::batch([library, window, settings, discovery, history, display]),
         )
     }
 
@@ -1084,6 +1093,7 @@ impl Silo {
             osk: None,
             online_art: None,
             dock_fill: crate::dockfill::Fill::new(),
+            display: None,
             nav_focus: None,
             halo: 1.0,
             category: crate::categories::Category::AllGames,
@@ -1486,6 +1496,11 @@ impl Silo {
     }
 
     /// The accent layer's state, for the view.
+    /// The primary monitor, once the platform has reported it.
+    pub fn display(&self) -> Option<silo_platform::display::Display> {
+        self.display
+    }
+
     pub fn dock_fill(&self) -> crate::dockfill::Fill {
         self.dock_fill
     }
@@ -2001,6 +2016,10 @@ impl Silo {
                     picker.query = text;
                     picker.notice = None;
                 }
+                Task::none()
+            }
+            Message::DisplayDetected(display) => {
+                self.display = display;
                 Task::none()
             }
             Message::OnlineArtSearch => self.online_search(),
@@ -2885,6 +2904,7 @@ impl Silo {
         picker.busy = true;
         picker.notice = None;
         picker.gallery_title = game.name.clone();
+        picker.monitor = self.display.map(|display| display.summary());
         picker.game = Some(game.clone());
         let game_id = game.id.clone();
         Task::perform(

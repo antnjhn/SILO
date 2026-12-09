@@ -22,6 +22,7 @@
 pub mod autoart;
 pub mod backup_manager;
 pub mod discovery;
+pub mod display;
 pub mod executable;
 pub mod launch;
 pub mod library_archive;

@@ -79,6 +79,8 @@ pub struct Picker {
     pub page: u32,
     /// Whether SteamGridDB has more pages after [`Self::page`].
     pub more: bool,
+    /// `#online-art-monitor`: `1920 × 1080`, or nothing when unknown.
+    pub monitor: Option<String>,
 }
 
 impl Picker {
