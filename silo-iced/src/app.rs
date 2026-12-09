@@ -814,7 +814,7 @@ impl MigrationState {
         self.found
             .iter()
             .take(8)
-            .map(crate::migrate::Found::line)
+            .flat_map(|found| [found.line(), found.detail()])
             .collect()
     }
 }
@@ -1830,7 +1830,15 @@ impl Silo {
             Message::PollLaunch => self.poll_launch(),
             Message::Booted { load, recovery } => {
                 let load_task = self.absorb(load);
-                Task::batch([load_task, self.recovered(recovery)])
+                // `SILO_PROBE=migration` opens the migration dialog once the
+                // library is in, so a capture always sees the same screen. It is
+                // read from the environment and does nothing in normal use.
+                let probe = if std::env::var("SILO_PROBE").as_deref() == Ok("migration") {
+                    self.open_migration()
+                } else {
+                    Task::none()
+                };
+                Task::batch([load_task, self.recovered(recovery), probe])
             }
             Message::SessionJournalWritten { launch, written } => {
                 self.session_journal_written(launch, written)
@@ -2787,9 +2795,49 @@ impl Silo {
     fn open_migration(&mut self) -> Task<Message> {
         let leaving = self.leave_settings();
         let survey = crate::migrate::survey(self.games());
+        if std::env::var("SILO_PROBE").as_deref() == Ok("migration") {
+            let dump = format!(
+                "usable={} unresolved={} found={}
+{}
+{}",
+                survey.usable,
+                survey.unresolved.len(),
+                survey.found.len(),
+                survey
+                    .found
+                    .iter()
+                    .map(crate::migrate::Found::line)
+                    .collect::<Vec<_>>()
+                    .join(
+                        "
+"
+                    ),
+                survey
+                    .unresolved
+                    .iter()
+                    .map(|issue| issue.reason.clone())
+                    .collect::<Vec<_>>()
+                    .join(
+                        "
+"
+                    )
+            );
+            let _ = std::fs::write(std::env::temp_dir().join("silo-probe-dialog.txt"), dump);
+        }
+        // The found entries go in the status line: the dialog already draws that
+        // one multi-line text, and a separate block was clipped by a fixed row.
+        let status = match survey.found_lines() {
+            found if found.is_empty() => survey.summary(),
+            found => format!(
+                "{}
+
+{found}",
+                survey.summary()
+            ),
+        };
         self.migration = Some(MigrationState {
             busy: false,
-            status: survey.summary(),
+            status,
             unresolved: survey.unresolved.clone(),
             found: survey.found.clone(),
             plan: None,

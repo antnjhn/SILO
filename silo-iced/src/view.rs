@@ -2090,6 +2090,7 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
                         text(line)
                             .size(10.5)
                             .color(Color::from_rgba(1.0, 1.0, 1.0, 0.6))
+                            .width(Length::Fill)
                             .into(),
                     );
                 }

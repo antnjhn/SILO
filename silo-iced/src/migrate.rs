@@ -57,7 +57,7 @@ pub struct Found {
 }
 
 impl Found {
-    /// `Hollow Knight · Steam: Hollow Knight (app 367520) · <folder> · <trust>`.
+    /// One short line: `• Assassin's Creed · Steam: Assassin's Creed (app 1451)`.
     pub fn line(&self) -> String {
         let steam = match (&self.steam_game, &self.app_id) {
             (Some(name), Some(id)) => format!("Steam: {name} (app {id})"),
@@ -65,15 +65,26 @@ impl Found {
             (Some(name), None) => format!("Steam: {name}"),
             _ => "a Wine prefix".to_string(),
         };
+        format!("• {} · {steam}", self.game_name)
+    }
+
+    /// Where the folder really is, and whether the prefix is the game's own.
+    pub fn detail(&self) -> String {
         let trust = if self.own_prefix {
-            "the game's own prefix"
+            "found in the game's own prefix"
         } else {
-            "another game's prefix, so it is reported, not applied"
+            "found in another game's prefix, so it is reported, not applied"
         };
+        format!("    {trust}: {}", self.folder.display())
+    }
+
+    /// The reference's report shape, for a captured dialog or a log.
+    pub fn report(&self) -> String {
         format!(
-            "{} · {steam} · {} · {trust}",
-            self.game_name,
-            self.folder.display()
+            "{}
+{}",
+            self.line(),
+            self.detail()
         )
     }
 }
@@ -88,7 +99,10 @@ impl Scan {
     /// The scan from this machine's home directory, or an empty scan when there
     /// is no home directory to read.
     fn here() -> Self {
-        let home = std::env::var_os("HOME")
+        // `SILO_STEAM_HOME` points the scan at a fixture library tree, so a
+        // capture can prove what the dialog does with a known install.
+        let home = std::env::var_os("SILO_STEAM_HOME")
+            .or_else(|| std::env::var_os("HOME"))
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from);
         let Some(home) = home else {
@@ -176,12 +190,12 @@ impl Scan {
 }
 
 impl Survey {
-    /// The lines the dialog shows for folders the Steam scan named.
+    /// One string for the dialog, if a single label is wanted.
     pub fn found_lines(&self) -> String {
         if self.found.is_empty() {
             return String::new();
         }
-        let lines: Vec<String> = self.found.iter().take(8).map(Found::line).collect();
+        let lines: Vec<String> = self.found.iter().take(8).map(Found::report).collect();
         format!(
             "Found through Steam:
 
