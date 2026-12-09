@@ -2841,6 +2841,7 @@ fn nav_item(
     handle: image::Handle,
     message: Message,
     current: bool,
+    focused: bool,
     fade: f32,
 ) -> Element<'static, Message> {
     let icon = button(
@@ -2854,15 +2855,20 @@ fn nav_item(
     .height(Length::Fixed(60.0))
     .padding(0)
     .on_press(message)
-    .style(|_theme: &Theme, status| {
+    .style(move |_theme: &Theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
+            // The shoulder's focus is a ring, like a pad cursor: the bar has
+            // no fill of its own to light up.
             background: None,
             text_color: if hovered { ACCENT } else { MUTED },
             border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 0.0.into(),
+                color: Color {
+                    a: if focused { 0.55 * fade } else { 0.0 },
+                    ..Color::WHITE
+                },
+                width: if focused { 2.0 } else { 0.0 },
+                radius: 10.0.into(),
             },
             shadow: Shadow::default(),
             snap: false,
@@ -2943,6 +2949,7 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
         nav_home_icon(),
         Message::Action(crate::action::UiAction::Back),
         active == NavItem::Home,
+        state.nav_focus() == Some(0),
         fade,
     ));
     items.push(nav_divider(fade));
@@ -2950,6 +2957,7 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
         nav_stats_icon(),
         Message::OpenStats,
         active == NavItem::Stats,
+        state.nav_focus() == Some(1),
         fade,
     ));
     items.push(nav_divider(fade));
@@ -2957,6 +2965,7 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
         nav_import_icon(),
         Message::OpenImport,
         active == NavItem::Import,
+        state.nav_focus() == Some(2),
         fade,
     ));
     items.push(nav_divider(fade));
@@ -2964,6 +2973,7 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
         nav_settings_icon(),
         Message::OpenSettings,
         active == NavItem::Settings,
+        state.nav_focus() == Some(3),
         fade,
     ));
     if with_controller {

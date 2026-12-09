@@ -145,7 +145,9 @@ pub fn action_for_button(button: Button) -> Option<UiAction> {
         // gilrs names the bumpers "triggers": `LeftTrigger` is LB. The reference
         // binds LB to the category wheel, the same action as C and LEFT.
         Button::LeftTrigger => Some(UiAction::OpenCategories),
-        Button::RightTrigger => Some(UiAction::NextGame),
+        // The reference uses the right shoulder for `moveNavFocus(1)`: it
+        // walks the bar's four items, it does not change the game.
+        Button::RightTrigger => Some(UiAction::FocusNextNav),
         // Start opens Settings, the same destination as F1 and the header button.
         Button::Start => Some(UiAction::OpenSettings),
         _ => None,
@@ -790,7 +792,7 @@ mod tests {
         );
         assert_eq!(
             action_for_button(Button::RightTrigger),
-            Some(UiAction::NextGame)
+            Some(UiAction::FocusNextNav)
         );
 
         assert_eq!(action_for_button(Button::North), None);
@@ -828,7 +830,7 @@ mod tests {
         );
         assert_eq!(
             actions(&press(&mut model, Button::RightTrigger, 0.2)),
-            [UiAction::NextGame]
+            [UiAction::FocusNextNav]
         );
     }
 

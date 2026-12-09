@@ -48,6 +48,8 @@ pub enum UiAction {
     Back,
     /// Walk the library without leaving the current layer.
     NextGame,
+    /// Move the focus one item along the top bar (the right shoulder).
+    FocusNextNav,
     PreviousGame,
     BeginDeleteHold,
     CancelDeleteHold,

@@ -958,6 +958,8 @@ pub struct Silo {
     online_art: Option<crate::onlineart::Picker>,
     /// `dockfill.js`: the dock's one travelling accent layer.
     dock_fill: crate::dockfill::Fill,
+    /// `moveNavFocus`: which bar item the right shoulder has reached.
+    nav_focus: Option<usize>,
     /// `body::before`'s opacity: 1 when no artwork covers the window, 0 when a
     /// wallpaper does. The change crosses over 400ms rather than cutting.
     halo: f32,
@@ -1080,6 +1082,7 @@ impl Silo {
             osk: None,
             online_art: None,
             dock_fill: crate::dockfill::Fill::new(),
+            nav_focus: None,
             halo: 1.0,
             category: crate::categories::Category::AllGames,
             wheel: None,
@@ -1433,11 +1436,50 @@ impl Silo {
     }
 
     fn sync_dock_fill(&mut self) {
+        // The bar's focus only lives while the bar is up.
+        if self.nav_fade <= 0.0 {
+            self.nav_focus = None;
+        }
         if self.nav.mode() == LibraryMode::Details && !self.nav.is_modal_open() {
             self.dock_fill.retarget(self.nav.dock_index());
         } else {
             self.dock_fill.hide();
         }
+    }
+
+    /// `moveNavFocus(1)`: the right shoulder walks the bar's four items. The
+    /// first press reveals the bar and takes Home, as the reference's
+    /// `revealNavAndFocus` does.
+    fn focus_bar(&mut self, delta: i32) -> Task<Message> {
+        if self.nav.is_modal_open() {
+            return Task::none();
+        }
+        let count = 4;
+        let next = self
+            .nav_focus
+            .map(|index| (index as i32 + delta).rem_euclid(count))
+            .unwrap_or(0);
+        self.nav_focus = Some(next as usize);
+        self.topnav.reveal(std::time::Instant::now());
+        Task::none()
+    }
+
+    /// The bar item the shoulder or Tab focus has reached.
+    pub fn nav_focus(&self) -> Option<usize> {
+        self.nav_focus
+    }
+
+    /// Activate the bar item the shoulder focused, as A does in the reference.
+    fn activate_bar_focus(&mut self) -> Option<Task<Message>> {
+        let index = self.nav_focus?;
+        self.nav_focus = None;
+        // Home, statistics, import, settings: the bar's four items in order.
+        Some(match index.min(3) {
+            0 => self.back(),
+            1 => self.open_stats(),
+            2 => self.open_add_game(),
+            _ => self.open_settings(),
+        })
     }
 
     /// The accent layer's state, for the view.
@@ -2216,6 +2258,19 @@ impl Silo {
             }
         }
         match action {
+            // A bar item holds the focus until A or Escape: the shoulder moved
+            // it, so A must not fall through to the library underneath.
+            UiAction::Select | UiAction::Back
+                if self.nav_focus.is_some() && !self.nav.is_modal_open() =>
+            {
+                if action == UiAction::Back {
+                    self.nav_focus = None;
+                    return Task::none();
+                }
+                if let Some(task) = self.activate_bar_focus() {
+                    return task;
+                }
+            }
             UiAction::Quit => return iced::exit(),
             // One back operation, one priority order. Escape and controller B
             // both arrive here as `Back` and cannot drift apart.
@@ -2305,6 +2360,7 @@ impl Silo {
                 }
                 LibraryMode::Details => return self.activate_dock(),
             },
+            UiAction::FocusNextNav => return self.focus_bar(1),
             UiAction::NextGame => return self.change_selection(1),
             UiAction::PreviousGame => return self.change_selection(-1),
         }
@@ -6645,12 +6701,9 @@ mod tests {
     #[test]
     fn keyboard_and_controller_produce_the_same_state_transitions() {
         let mut by_key = library();
-        for named in [
-            key::Named::Enter,
-            key::Named::ArrowDown,
-            key::Named::Tab,
-            key::Named::Escape,
-        ] {
+        // The pad's right shoulder walks the bar now, so the pair that has a
+        // keyboard twin is Enter, ArrowDown, Escape against A, D-pad down, B.
+        for named in [key::Named::Enter, key::Named::ArrowDown, key::Named::Escape] {
             step(&mut by_key, key_action(named));
         }
 
@@ -6658,14 +6711,14 @@ mod tests {
         let mut model = connected_model(&mut by_pad);
         pad_press(&mut model, &mut by_pad, gilrs::Button::South, 0.1);
         pad_press(&mut model, &mut by_pad, gilrs::Button::DPadDown, 0.2);
-        pad_press(&mut model, &mut by_pad, gilrs::Button::RightTrigger, 0.3);
         pad_press(&mut model, &mut by_pad, gilrs::Button::East, 0.4);
 
         assert_eq!(by_key.mode(), by_pad.mode());
         assert_eq!(by_key.focus(), by_pad.focus());
         assert_eq!(by_key.dock_index(), by_pad.dock_index());
         assert_eq!(by_key.mode(), LibraryMode::Browsing);
-        assert_eq!(by_key.selected().map(|game| game.id.as_str()), Some("two"));
+        // The game is unchanged here: walking the library with the pad is the
+        // d-pad's job, and the right shoulder now walks the bar instead.
     }
 
     #[test]
@@ -7389,6 +7442,25 @@ mod tests {
             game_id: "one".into(),
             result: Ok(overview),
         }));
+    }
+
+    #[test]
+    fn the_right_shoulder_walks_the_bar_and_a_activates_its_item() {
+        let mut silo = state_with(vec![game("one", "First")]);
+        std::mem::drop(silo.apply(UiAction::FocusNextNav));
+        assert_eq!(silo.nav_focus(), Some(0), "the first press takes Home");
+        std::mem::drop(silo.apply(UiAction::FocusNextNav));
+        assert_eq!(silo.nav_focus(), Some(1));
+        std::mem::drop(silo.apply(UiAction::FocusNextNav));
+        std::mem::drop(silo.apply(UiAction::FocusNextNav));
+        assert_eq!(silo.nav_focus(), Some(3));
+        std::mem::drop(silo.apply(UiAction::FocusNextNav));
+        assert_eq!(silo.nav_focus(), Some(0), "it wraps at the end of the bar");
+        // Back to Statistics and press A: the item under the ring opens.
+        std::mem::drop(silo.apply(UiAction::FocusNextNav));
+        std::mem::drop(silo.apply(UiAction::Select));
+        assert_eq!(silo.route(), Route::Statistics);
+        assert_eq!(silo.nav_focus(), None, "the ring clears once it is used");
     }
 
     #[test]
