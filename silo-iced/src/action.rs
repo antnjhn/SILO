@@ -98,6 +98,13 @@ pub fn action_for_key(key: &Key, modifiers: Modifiers) -> Option<UiAction> {
         Key::Character(character) if modifiers.control() && character.eq_ignore_ascii_case("s") => {
             Some(UiAction::SaveSettings)
         }
+        // E is the right shoulder's twin: it reveals the top bar and moves the
+        // focus one item along it, the same move the shoulder makes.
+        Key::Character(character)
+            if !modifiers.control() && character.eq_ignore_ascii_case("e") =>
+        {
+            Some(UiAction::FocusNextNav)
+        }
         Key::Named(key::Named::Tab) => {
             if modifiers.shift() {
                 Some(UiAction::PreviousGame)
@@ -142,6 +149,14 @@ mod tests {
                 Some(UiAction::Select)
             );
         }
+    }
+
+    #[test]
+    fn e_is_the_right_shoulders_twin() {
+        assert_eq!(
+            action_for_key(&Key::Character("e".into()), Modifiers::default()),
+            Some(UiAction::FocusNextNav)
+        );
     }
 
     #[test]
