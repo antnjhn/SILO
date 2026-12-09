@@ -35,6 +35,13 @@ Scope: `silo-iced` against the Tauri/WebView shell at reference commit
    fixed details column here, so the parts give way instead. A responsive width
    (`part_width(available)`, 130px when it fits, 96px floor) was written and
    reverted: the accent layer's goal no longer matched the tiles' boxes.
+   The reference rule itself was then built and reverted too: auto-width 44px
+   parts, a horizontally scrolling bar and a pinned delete tile, with the layer's
+   goal computed from the same width array the tiles get (tests pass). On screen
+   the bar came out about twice the width the maths assumes, which points at the
+   window laying out at a smaller logical size than the 1280×720 the layout is
+   written for. Until that scale is understood, the parts stay at 100px, which
+   was seen to fit with the delete tile inside the window.
 4. **No text caret in the on-screen keyboard.** `text_input` owns its caret, so
    keys append and Delete removes the last character; the reference inserts at
    the caret and deletes the selection.
