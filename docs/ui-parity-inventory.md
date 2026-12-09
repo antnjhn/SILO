@@ -25,24 +25,30 @@ Scope: `silo-iced` against the Tauri/WebView shell at reference commit
    describe_wallpaper` (four tiers) and the monitor line plus caption in the
    picker. Nothing is saved, because nothing in the reference saves it. Seen by
    test only: the gallery needs a SteamGridDB key.
-2. **Migration scope — part closed, one part open.** `silo-core::relink` now
-   classifies a recorded folder the way the Tauri layer does (other account's
-   profile, other OS, missing drive, not absolute), remaps a foreign profile onto
-   this one when the tree exists, and the dialog reports the exact case. **Open:**
-   the scan of Steam libraries and Proton/Wine prefixes that ties a folder to a
-   game; its helpers (`windows_tail`, `steam_app_id_in`, `steam_install_dir_in`)
-   are in `relink` and tested, the scan itself is not written. Seen by test only:
-   the fixture library records local folders, so the dialog looks unchanged.
+2. **Migration scope — closed.** `silo-core::relink` classifies a recorded folder
+   the way the Tauri layer does (other account's profile, other OS, missing drive,
+   not absolute) and remaps a foreign profile onto this one. `silo-platform::steam`
+   scans `libraryfolders.vdf`, the `appmanifest_*.acf` files and the
+   `steamapps/compatdata/<appid>` and `~/.wine` prefixes. The survey ties a folder
+   to a game by app id (from the recorded paths, the install directory, or the
+   game's name) and the dialog names the Steam game, the app id, the folder and
+   whether the prefix is the game's own. Tested against a fake library tree; the
+   first capture of the dialog showed only the header, because the found line was
+   one multi-line label inside a fixed-height row. It is now one label per game;
+   that fix has not been seen on screen yet.
 3. **Art sorting by monitor fit — closed.** `sort_sgdb_arts_by_fit`: tier, then
    area, then API order; nothing filtered. Tested; not seen on screen (no key).
-4. **Keyboard caret — open.** Iced's `text_input` owns the caret, and the
+4. **Keyboard caret — open, and kept as a labelled divergence.** Iced's `text_input` owns the caret, and the
    keyboard in its current form draws keys into a text field; a hand-drawn caret
    would need the field to be painted by the shell, which is a rewrite of the
    keyboard, not a patch. The keys still insert at the end and Delete removes the
    last character.
-5. **24s wallpaper breathe — open.** The animation runs for the life of the
-   window; Iced redraws only on messages, so it needs a timed subscription that
-   re-renders every frame while a game is on screen. Not attempted.
+5. **24s wallpaper breathe — open, and the one item of this piece not started.**
+   It needs a timed subscription that ticks while a game is on screen and stops
+   when nothing is open or the window is hidden, plus a wash that moves over 24
+   seconds without reloading the wallpaper. Not attempted: the piece was spent on
+   the scan and the dialog, and a start here could not have been checked over a
+   full cycle.
 6. **Accent-coloured icon on focus — open, and labelled as the one divergence.**
    The reference colours a mask. Our icons are opaque PNGs; Iced cannot tint an
    opaque image, and converting the set to vector or drawing masks is a change to
