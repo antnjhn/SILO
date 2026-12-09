@@ -383,6 +383,14 @@ pub enum Message {
     ClearFilters,
     /// `#search-input` changed.
     SearchChanged(String),
+    /// `#btn-migrate-relink`: check every recorded save folder here.
+    MigrationRelink,
+    /// `#btn-migrate-bring`: plan what can be copied in from SILO's backups.
+    MigrationPlan,
+    /// The plan is ready; copy the saves in.
+    MigrationBring,
+    /// The copy finished.
+    MigrationApplied(Result<(usize, Vec<crate::migrate::Issue>), String>),
     /// A dock button was clicked, which also focuses it.
     Dock(usize),
     /// A dialog button was clicked. The dialog still owns the state change.
@@ -754,6 +762,16 @@ pub struct StatPopover {
     pub days: u32,
 }
 
+/// `#migrate-overlay`'s state: the last line, the survey's issues, and the
+/// bring-across plan once it has been made.
+#[derive(Debug, Clone, Default)]
+pub struct MigrationState {
+    pub busy: bool,
+    pub status: String,
+    pub unresolved: Vec<crate::migrate::Issue>,
+    pub plan: Option<crate::migrate::BringPlan>,
+}
+
 /// The SteamGridDB page where a free personal key is created.
 const SGDB_KEY_URL: &str = "https://www.steamgriddb.com/profile/preferences/api";
 
@@ -902,6 +920,8 @@ pub struct Silo {
     /// `#filter-panel` and `#search-input`.
     filter: crate::filter::LibraryFilter,
     filter_open: bool,
+    /// `#migrate-overlay`: the survey, the bring-across plan and the last line.
+    migration: Option<MigrationState>,
     /// `body::before`'s opacity: 1 when no artwork covers the window, 0 when a
     /// wallpaper does. The change crosses over 400ms rather than cutting.
     halo: f32,
@@ -1020,6 +1040,7 @@ impl Silo {
             scan_modal: false,
             filter: crate::filter::LibraryFilter::default(),
             filter_open: false,
+            migration: None,
             halo: 1.0,
             category: crate::categories::Category::AllGames,
             wheel: None,
@@ -1851,6 +1872,87 @@ impl Silo {
                 self.reconcile_selection();
                 Task::none()
             }
+            Message::MigrationRelink => {
+                let survey = crate::migrate::survey(self.games());
+                if let Some(state) = self.migration.as_mut() {
+                    state.busy = false;
+                    state.status = survey.summary();
+                    state.unresolved = survey.unresolved;
+                }
+                Task::none()
+            }
+            Message::MigrationPlan => {
+                let plan = crate::migrate::plan_bring(
+                    self.games(),
+                    &self.repository.root().join("backups"),
+                );
+                let status = if plan.ready.is_empty() {
+                    if plan.missing.is_empty() {
+                        "Every game's save folder already works on this machine.".to_string()
+                    } else {
+                        format!(
+                            "No saves could be brought across for {} {}. SILO has no backup of                              {} yet.",
+                            plan.missing.len(),
+                            if plan.missing.len() == 1 {
+                                "game"
+                            } else {
+                                "games"
+                            },
+                            if plan.missing.len() == 1 {
+                                "it"
+                            } else {
+                                "them"
+                            }
+                        )
+                    }
+                } else {
+                    format!(
+                        "{} {} can have their saves brought across. Choose Bring across again to                          copy them in.",
+                        plan.ready.len(),
+                        if plan.ready.len() == 1 {
+                            "game"
+                        } else {
+                            "games"
+                        }
+                    )
+                };
+                if let Some(state) = self.migration.as_mut() {
+                    state.busy = false;
+                    state.status = status;
+                    state.unresolved = plan.missing.clone();
+                    state.plan = Some(plan);
+                }
+                Task::none()
+            }
+            Message::MigrationBring => self.migration_bring(),
+            Message::MigrationApplied(result) => {
+                if let Some(state) = self.migration.as_mut() {
+                    state.busy = false;
+                    match result {
+                        Ok((count, missing)) => {
+                            state.status = format!(
+                                "{count} {} now save to this machine{}.",
+                                if count == 1 { "game" } else { "games" },
+                                if missing.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(
+                                        ", {} still need setting by hand in Edit",
+                                        missing.len()
+                                    )
+                                }
+                            );
+                            state.plan = None;
+                            state.unresolved = missing;
+                        }
+                        Err(reason) => {
+                            state.status = format!("Bring across failed — {reason}");
+                        }
+                    }
+                }
+                self.reconcile_selection();
+                Task::none()
+            }
             Message::Tick => {
                 // The top navigation fades over 350ms and hides itself when
                 // its idle window passes.
@@ -2401,7 +2503,72 @@ impl Silo {
             Row::ReleaseNotes => self.open_link(silo_platform::update::RELEASES_URL),
             Row::Licenses => self.open_link(silo_platform::update::LICENSES_URL),
             Row::BackupManager => self.open_backup_manager(),
+            Row::Migration => self.open_migration(),
         }
+    }
+
+    /// `#migrate-overlay`: open the two-step dialog and survey the library.
+    ///
+    /// The reference runs `showPage('home')` before opening the overlay, so the
+    /// dialog always sits over the library and never over Settings.
+    fn open_migration(&mut self) -> Task<Message> {
+        let leaving = self.leave_settings();
+        let survey = crate::migrate::survey(self.games());
+        self.migration = Some(MigrationState {
+            busy: false,
+            status: survey.summary(),
+            unresolved: survey.unresolved,
+            plan: None,
+        });
+        self.nav
+            .push_modal(Modal::Migration, FocusOrigin::Dock(self.nav.dock()));
+        leaving
+    }
+
+    /// The Bring across step: copy each planned archive into the folder the
+    /// game records. The folder is created when it is missing, and a folder
+    /// that already holds saves is left alone.
+    fn migration_bring(&mut self) -> Task<Message> {
+        let Some(state) = self.migration.as_ref() else {
+            return Task::none();
+        };
+        if state.busy {
+            return Task::none();
+        }
+        let Some(plan) = state.plan.clone() else {
+            // The first press plans; the second press copies.
+            return Task::done(Message::MigrationPlan);
+        };
+        let root = self.repository.root().to_path_buf();
+        if let Some(state) = self.migration.as_mut() {
+            state.busy = true;
+            state.status = format!("Bringing saves in for {} games…", plan.ready.len());
+        }
+        Task::perform(
+            async move {
+                let mut copied = 0usize;
+                for item in &plan.ready {
+                    if let Err(error) = std::fs::create_dir_all(&item.target) {
+                        return Err(format!("{}: {error}", item.target.display()));
+                    }
+                    let name = item
+                        .archive
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    crate::persistence::restore_backup(&root, &item.game_id, &item.target, &name)
+                        .map_err(|error| format!("{}: {error}", item.game_name))?;
+                    copied += 1;
+                }
+                Ok((copied, plan.missing))
+            },
+            Message::MigrationApplied,
+        )
+    }
+
+    /// The migration dialog's state, while it is open.
+    pub fn migration(&self) -> Option<&MigrationState> {
+        self.migration.as_ref()
     }
 
     /// Open the whole-library Backup Manager and read its archive list.
@@ -3137,6 +3304,11 @@ impl Silo {
             ModalChoice::CreateBackup => self.open_backup_name(),
             ModalChoice::ConfirmBackup => self.commit_backup_name(),
             ModalChoice::AddScanned => self.add_scanned(),
+            ModalChoice::CloseMigration => {
+                self.migration = None;
+                self.close_modal();
+                Task::none()
+            }
             ModalChoice::WriteArchive => self.commit_transfer(),
             ModalChoice::InspectImport => self.inspect_transfer(),
             ModalChoice::ImportLibrary => self.commit_transfer(),
@@ -6811,6 +6983,46 @@ mod tests {
             game_id: "one".into(),
             result: Ok(overview),
         }));
+    }
+
+    #[test]
+    fn the_migration_dialog_surveys_first_and_writes_nothing() {
+        let mut silo = library();
+        std::mem::drop(silo.open_migration());
+        assert_eq!(
+            silo.nav.modal().map(|state| state.modal()),
+            Some(crate::navigation::Modal::Migration)
+        );
+        let state = silo.migration().expect("the dialog has state");
+        assert!(
+            state
+                .status
+                .starts_with("No game has a save folder recorded"),
+            "the fixture records no save folders: {}",
+            state.status
+        );
+        assert!(state.unresolved.is_empty());
+        assert!(
+            state.plan.is_none(),
+            "nothing is planned until it is asked for"
+        );
+    }
+
+    #[test]
+    fn a_save_folder_from_another_pc_is_named_and_not_applied() {
+        let mut distant = game("one", "Distant");
+        distant.save_path = Some("/old-pc/Documents/Saves".to_string());
+        let mut silo = state_with(vec![distant]);
+        std::mem::drop(silo.open_migration());
+        let state = silo.migration().expect("the dialog has state");
+        assert_eq!(state.unresolved.len(), 1);
+        assert_eq!(state.unresolved[0].game_name, "Distant");
+        assert!(state.status.starts_with("Nothing to relink: 0 folders are"));
+        assert_eq!(
+            silo.games()[0].save_path.as_deref(),
+            Some("/old-pc/Documents/Saves"),
+            "the survey does not rewrite the library"
+        );
     }
 
     #[test]

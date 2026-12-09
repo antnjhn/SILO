@@ -1193,6 +1193,9 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
     // window allows.
     let card_width = if modal.modal() == Modal::BackupName {
         (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 350.0)
+    } else if modal.modal() == Modal::Migration {
+        // `#migrate-modal` is 560px wide, the same as the other library dialogs.
+        (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 560.0)
     } else if modal.modal() == Modal::ScanResults {
         // `#scan-results-modal` is 450px wide.
         (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 450.0)
@@ -1213,6 +1216,9 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
     // the reference's panel is 350px wide and ends under the input.
     if modal.modal() == Modal::BackupName {
         body = 68.0;
+    }
+    if modal.modal() == Modal::Migration {
+        body = 168.0;
     }
     // The checklist is as tall as its rows, capped at the reference's 300px list.
     if modal.modal() == Modal::ScanResults {
@@ -1831,6 +1837,108 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
         }
         return iced::widget::column(rows).spacing(8).into();
     }
+    if modal.modal() == Modal::Migration {
+        // `#migrate-overlay`: one numbered row per step, the status line under
+        // them, then the reminder that anything left over is set by hand.
+        let state = state.migration();
+        let step = |number: &'static str,
+                    title: &'static str,
+                    detail: &'static str,
+                    action: &'static str,
+                    message: Message|
+         -> Element<'a, Message> {
+            row![
+                iced::widget::column![
+                    text(format!("{number}. {title}"))
+                        .size(13)
+                        .color(Color::WHITE),
+                    text(detail).size(11).color(MUTED),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                button(text(action).size(11).color(Color::WHITE))
+                    .padding(Padding {
+                        top: 8.0,
+                        right: 14.0,
+                        bottom: 8.0,
+                        left: 14.0,
+                    })
+                    .on_press(message)
+                    .style(|_theme: &Theme, status| {
+                        let hovered =
+                            matches!(status, button::Status::Hovered | button::Status::Pressed);
+                        button::Style {
+                            background: Some(Background::Color(Color::from_rgba(
+                                1.0,
+                                1.0,
+                                1.0,
+                                if hovered { 0.10 } else { 0.04 },
+                            ))),
+                            text_color: Color::WHITE,
+                            border: Border {
+                                color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..button::Style::default()
+                        }
+                    }),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into()
+        };
+
+        let mut rows: Vec<Element<'a, Message>> = vec![
+            step(
+                "1",
+                "Relink save folders",
+                "Finds each game's save folder on this machine. Games SILO cannot place are \
+             named, not guessed.",
+                "Relink",
+                Message::MigrationRelink,
+            ),
+            step(
+                "2",
+                "Bring saves across",
+                "Copies save folders in for games with nowhere here to point — from that \
+             game's own SILO backup.",
+                "Bring across",
+                Message::MigrationBring,
+            ),
+        ];
+        if let Some(state) = state {
+            if !state.status.is_empty() {
+                rows.push(
+                    text(state.status.clone())
+                        .size(11)
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.55))
+                        .into(),
+                );
+            }
+            if !state.unresolved.is_empty() {
+                rows.push(
+                    text(crate::migrate::report(
+                        &state.unresolved,
+                        "Still to set by hand in Edit:",
+                    ))
+                    .size(10.5)
+                    .color(FAINT)
+                    .into(),
+                );
+            }
+        }
+        rows.push(
+            text(
+                "Anything still left over can be linked by hand: open a game, choose Edit, then \
+             set Save Folder.",
+            )
+            .size(11)
+            .color(FAINT)
+            .into(),
+        );
+        return iced::widget::column(rows).spacing(14).into();
+    }
     if modal.modal() == Modal::BackupName {
         // `#backup-name-modal`: one optional field. The timestamp is used when
         // it is left blank, so nothing here can fail.
@@ -1908,7 +2016,8 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
         | Modal::UpdateAvailable
         | Modal::BackupManager
         | Modal::BackupName
-        | Modal::ScanResults => {}
+        | Modal::ScanResults
+        | Modal::Migration => {}
     }
 
     iced::widget::column(rows).spacing(10).into()

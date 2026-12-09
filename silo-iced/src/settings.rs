@@ -77,6 +77,8 @@ pub enum Row {
     ShowTitles,
     AlwaysAnimate,
     BackupManager,
+    /// : the migration dialog.
+    Migration,
     SnapshotRestore,
     OpenLogs,
     CheckUpdates,
@@ -104,6 +106,7 @@ impl Row {
             | Row::ShowTitles
             | Row::AlwaysAnimate
             | Row::BackupManager
+            | Row::Migration
             | Row::SnapshotRestore
             | Row::OpenLogs
             | Row::CheckUpdates => Group::Advanced,
@@ -142,6 +145,7 @@ impl Row {
             Row::ShowTitles => "Show game titles",
             Row::AlwaysAnimate => "Always animate",
             Row::BackupManager => "Backup Manager",
+            Row::Migration => "Set up games from another PC",
             Row::SnapshotRestore => "Restore library snapshot",
             Row::OpenLogs => "Open Logs Folder",
             Row::CheckUpdates => "Check for Updates",
@@ -197,6 +201,11 @@ impl Row {
                  not read the system policy yet, so the switch changes nothing here."
             }
             Row::BackupManager => "Every save backup SILO has made, per game.",
+            Row::Migration => {
+                "A library made on another machine keeps save folders that cannot exist here. \
+                 Relink checks them against this PC; Bring across copies saves in from SILO's \
+                 own backups. Nothing is moved or deleted."
+            }
             Row::SnapshotRestore => {
                 "SILO keeps the ten newest hourly copies of your library, so a bad import or \
                  a broken edit can be undone."
@@ -231,6 +240,7 @@ pub const BASE_ROWS: &[Row] = &[
     Row::ShowTitles,
     Row::AlwaysAnimate,
     Row::BackupManager,
+    Row::Migration,
     Row::SnapshotRestore,
     Row::OpenLogs,
     Row::CheckUpdates,
@@ -799,8 +809,13 @@ mod tests {
         assert_eq!(rows[14], Row::ShowTitles);
         assert_eq!(rows[15], Row::AlwaysAnimate);
         assert_eq!(rows[16], Row::BackupManager);
-        assert_eq!(rows[19], Row::CheckUpdates);
-        assert_eq!(rows[20], Row::ReleaseNotes);
+        assert_eq!(
+            rows[17],
+            Row::Migration,
+            "the migration dialog sits in Advanced"
+        );
+        assert_eq!(rows[20], Row::CheckUpdates);
+        assert_eq!(rows[21], Row::ReleaseNotes);
         assert_eq!(*rows.last().unwrap(), Row::Licenses);
     }
 
@@ -912,12 +927,12 @@ mod tests {
     fn discovery_rows_follow_the_scan_and_selection() {
         let mut state = SettingsState::new();
         state.install(Settings::default());
-        assert_eq!(state.rows().len(), 22, "no folders and no candidates");
+        assert_eq!(state.rows().len(), 23, "no folders and no candidates");
         state.absorb_scan(
             DiscoveryStore::default(),
             vec![candidate("a|game.exe", "A", "C:/Games")],
         );
-        assert_eq!(state.rows().len(), 24, "one game adds two rows");
+        assert_eq!(state.rows().len(), 25, "one game adds two rows");
         assert_eq!(
             state.selected_candidates().len(),
             1,
@@ -930,7 +945,7 @@ mod tests {
         assert!(state.selected_candidates().is_empty());
 
         state.discovery.store.add_folder("C:/Games");
-        assert_eq!(state.rows().len(), 25);
+        assert_eq!(state.rows().len(), 26);
         let folder_row = state.rows().iter().position(|row| *row == Row::Folder(0));
         assert_eq!(folder_row, Some(8), "folders sit before the folder field");
         state.remove_folder(0);

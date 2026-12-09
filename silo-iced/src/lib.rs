@@ -21,6 +21,7 @@ pub mod format;
 pub mod game_actions;
 pub mod holdring;
 pub mod launch;
+pub mod migrate;
 pub mod navigation;
 pub mod onboarding;
 pub mod persistence;

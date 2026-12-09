@@ -43,6 +43,8 @@ pub enum Modal {
     BackupName,
     /// `#scan-results-overlay`: the checklist of games a folder scan found.
     ScanResults,
+    /// `#migrate-overlay`: set up games from another PC.
+    Migration,
     /// The whole-library ZIP export.
     ExportLibrary,
     /// Reviewing and importing a whole-library ZIP.
@@ -81,6 +83,7 @@ impl Modal {
             Modal::Backup => "Back up saves",
             Modal::BackupName => "Name your backup",
             Modal::ScanResults => "Scan results",
+            Modal::Migration => "Set up games from another PC",
             Modal::ExportLibrary => "Export library",
             Modal::ImportLibrary => "Import a library",
             Modal::RestoreConfirmation => "Confirm restore",
@@ -114,6 +117,9 @@ impl Modal {
             }
             Modal::BackupName => "Optional. Leave blank to use the timestamp.",
             Modal::ScanResults => "Select the games you want to add.",
+            Modal::Migration => {
+                "This library was recorded on another machine, so its save folders still point \n                 at paths that do not exist here. Nothing is moved or deleted — each step only \n                 points a game at where its saves live on this PC."
+            }
             Modal::ExportLibrary => {
                 "Export every game, its SaveGuard backups and artwork as one ZIP. The \
                  archive is verified before it is written to the destination."
@@ -175,6 +181,7 @@ impl Modal {
             ],
             Modal::BackupName => &[ModalChoice::ConfirmBackup, ModalChoice::Cancel],
             Modal::ScanResults => &[ModalChoice::AddScanned, ModalChoice::Cancel],
+            Modal::Migration => &[ModalChoice::CloseMigration],
             Modal::ExportLibrary => &[ModalChoice::WriteArchive, ModalChoice::Cancel],
             Modal::ImportLibrary => &[
                 ModalChoice::InspectImport,
@@ -227,6 +234,8 @@ pub enum ModalChoice {
     ConfirmBackup,
     /// Adds the ticked rows of [`Modal::ScanResults`] to the library.
     AddScanned,
+    /// `#btn-migrate-close`.
+    CloseMigration,
     WriteArchive,
     InspectImport,
     ImportLibrary,
@@ -254,6 +263,7 @@ impl ModalChoice {
             ModalChoice::CreateBackup => "Create backup",
             ModalChoice::ConfirmBackup => "Backup",
             ModalChoice::AddScanned => "Add selected",
+            ModalChoice::CloseMigration => "Close",
             ModalChoice::WriteArchive => "Write archive",
             ModalChoice::InspectImport => "Inspect archive",
             ModalChoice::ImportLibrary => "Import library",
