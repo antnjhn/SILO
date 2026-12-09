@@ -5671,33 +5671,27 @@ fn details_scrim_gradient() -> Gradient {
 }
 
 fn dock(state: &Silo, _metrics: Metrics) -> Element<'_, Message> {
-    // `#details-actions`: the bar and the delete tile are two objects, 22px
-    // apart, so the shared accent layer never spans the gap.
-    row![
-        dock_bar(state),
-        Space::new().width(Length::Fixed(crate::dockfill::GAP_DELETE)),
-        delete_button(state)
-    ]
-    .align_y(Alignment::Center)
-    .into()
+    // `#details-actions` is `grid-template-columns: max-content max-content`:
+    // the bar hugs its parts, and the delete tile sits 22px past the last one.
+    // The row is drawn as one bar so no sibling can clip the tile.
+    container(dock_bar(state)).into()
 }
 
 /// `.action-bar` with its one travelling accent layer.
 ///
-/// Every part sits in a fixed-size container, so the bar's real width is exactly
-/// `dockfill::bar_width()` and the layer's offsets are derived from that same
-/// number. The order is the reference's: glass, then the accent rectangle, then
-/// the buttons' own labels and glyphs.
+/// The part widths come from `dockfill::parts`, the same array the layer's
+/// offsets are computed from, so the accent can only ever land on a part's own
+/// box.
 fn dock_bar(state: &Silo) -> Element<'_, Message> {
-    let width = crate::dockfill::bar_width();
+    let widths = dock_parts();
+    let width = crate::dockfill::bar_width(&widths);
     let height = crate::dockfill::BAR_H;
 
     let surface = container(Space::new().width(Length::Fill).height(Length::Fill))
         .width(Length::Fixed(width))
         .height(Length::Fixed(height))
         .style(|_: &Theme| container::Style {
-            // `.action-bar::before`: rgba(14, 14, 16, 0.55). Iced has no
-            // backdrop blur, so the tint stands in for it.
+            // `.action-bar::before`: rgba(14, 14, 16, 0.55).
             background: Some(Background::Color(Color::from_rgba(
                 0.055, 0.055, 0.063, 0.55,
             ))),
@@ -5719,26 +5713,27 @@ fn dock_bar(state: &Silo) -> Element<'_, Message> {
     if fill.visible() {
         let accent = container(Space::new().width(Length::Fill).height(Length::Fill))
             .width(Length::Fixed(fill.width()))
-            .height(Length::Fixed(height))
+            .height(Length::Fixed(crate::dockfill::PART_H))
             .style(|_: &Theme| container::Style {
                 background: Some(Background::Color(ACCENT)),
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
-                    radius: 12.0.into(),
+                    radius: 10.0.into(),
                 },
                 ..container::Style::default()
             });
         layers = layers.push(
             container(
-                row![Space::new().width(Length::Fixed(fill.left())), accent,]
+                row![Space::new().width(Length::Fixed(fill.left())), accent]
                     .height(Length::Fixed(height)),
             )
             .width(Length::Fixed(width))
-            .height(Length::Fixed(height)),
+            .height(Length::Fixed(height))
+            .align_y(Alignment::Center),
         );
     }
-    layers = layers.push(strip(state, width, height));
+    layers = layers.push(strip(state, width, height, &widths));
 
     container(
         layers
@@ -5750,21 +5745,28 @@ fn dock_bar(state: &Silo) -> Element<'_, Message> {
     .into()
 }
 
-/// The bar's six parts in one row, each in a fixed-size container so the sums
-/// above are the layout's own numbers and not a guess.
-fn strip(state: &Silo, width: f32, height: f32) -> Element<'_, Message> {
+/// The bar's six parts in one row, each in the fixed box the layer's maths used.
+fn strip<'a>(state: &'a Silo, width: f32, height: f32, widths: &[f32; 4]) -> Element<'a, Message> {
     let mut parts: Vec<Element<'_, Message>> = DockAction::LABELLED
         .iter()
-        .map(|action| {
-            slot(
-                dock_button(*action, state),
-                crate::dockfill::LABEL_W,
-                height,
-            )
-        })
+        .enumerate()
+        .map(|(index, action)| slot(dock_button(*action, state), widths[index], height))
         .collect();
     parts.push(slot(action_divider(), crate::dockfill::DIVIDER_W, height));
     parts.push(slot(favourite_button(state), crate::dockfill::TILE, height));
+    // The reference keeps 22px between the star and the delete tile; the row's
+    // own 2px spacing is already there, so the slot carries the other 20px.
+    let gap_before_delete = crate::dockfill::GAP_DELETE - crate::dockfill::GAP;
+    parts.push(slot(
+        container(delete_button(state)).padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: gap_before_delete,
+        }),
+        crate::dockfill::TILE + gap_before_delete,
+        height,
+    ));
 
     container(
         row(parts)
@@ -5845,10 +5847,15 @@ fn dock_button(action: DockAction, state: &Silo) -> Element<'static, Message> {
     button(content)
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding([0, 10])
+        .padding([0, 14])
         .on_press(Message::Dock(index))
         .style(move |_theme: &Theme, status| dock_style(focused, status, color))
         .into()
+}
+
+/// The dock's part widths, for the accent layer's geometry in `app`.
+pub fn dock_parts() -> [f32; 4] {
+    crate::dockfill::parts(DockAction::LABELLED.iter().map(|action| action.label()))
 }
 
 /// `.action-divider`: a 1px, 24px-tall `--hairline-strong` rule with 5px either

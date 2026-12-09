@@ -1441,6 +1441,7 @@ impl Silo {
             self.nav_focus = None;
         }
         if self.nav.mode() == LibraryMode::Details && !self.nav.is_modal_open() {
+            self.dock_fill.layout(crate::view::dock_parts());
             self.dock_fill.retarget(self.nav.dock_index());
         } else {
             self.dock_fill.hide();
