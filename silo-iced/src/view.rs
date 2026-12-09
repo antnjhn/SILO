@@ -317,11 +317,21 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
     // wordmark and the three window controls over it.
     base = base.push(titlebar(viewport));
 
-    let base: Element<'_, Message> = base.width(Length::Fill).height(Length::Fill).into();
+    let mut base: Element<'_, Message> = base.width(Length::Fill).height(Length::Fill).into();
 
     // A dialog is drawn over the whole interface, never instead of it: the
     // library stays visible behind the scrim, and every dimension of the card is
     // derived from the same viewport the rest of the layout uses.
+    // `#osk-overlay` is z-index 560: above the dialogs, below nothing.
+    if state.osk().is_some() {
+        base = Stack::new()
+            .push(base)
+            .push(osk_layer(state, viewport))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
+
     match state.modal() {
         None => base,
         Some(modal) => Stack::new()
@@ -1187,6 +1197,154 @@ const MODAL_BUTTON_GAP: f32 = 8.0;
 /// Title, description, status line and hints around the scrollable body.
 const MODAL_CHROME: f32 = 210.0;
 
+/// `#osk-overlay`: the pad's keyboard, anchored to the bottom edge over a heavy
+/// scrim. Ten square keys per row, a short last row of wide keys, and the
+/// reference's own hint under them.
+fn osk_layer<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Message> {
+    let Some(session) = state.osk() else {
+        return Space::new().width(Length::Fill).height(Length::Fill).into();
+    };
+    // The reference's panel is `min(760px, 100%)` inside a 24px frame.
+    let panel_width = 760.0_f32.min(viewport.width - 48.0);
+
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    let mut index = 0usize;
+    for keys in crate::osk::ROWS.iter() {
+        let mut cells: Vec<Element<'a, Message>> = Vec::new();
+        for key in keys.iter() {
+            let position = index;
+            index += 1;
+            // 44px keys: the same height as `.osk-key`, and wide enough that a
+            // single letter reads at 15px.
+            cells.push(osk_key(crate::osk::label(key), position, session.index));
+        }
+        rows.push(row(cells).spacing(8).into());
+    }
+    rows.push(
+        text("D-pad moves, A types, B closes.")
+            .size(11)
+            .color(FAINT)
+            .width(Length::Fill)
+            .align_x(Alignment::Center)
+            .into(),
+    );
+
+    // Five 44px rows, five 8px gaps, the 16px hint and the 14px frame: the panel
+    // is given its exact height so the hint under the last row cannot be
+    // squeezed out of it.
+    let panel = container(iced::widget::column(rows).spacing(8))
+        .width(Length::Fixed(panel_width))
+        .height(Length::Fixed(5.0 * 44.0 + 5.0 * 8.0 + 16.0 + 2.0 * 14.0))
+        .padding(14)
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgb(0.098, 0.098, 0.098))),
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.12),
+                width: 1.0,
+                radius: 12.0.into(),
+            },
+            ..container::Style::default()
+        });
+
+    Stack::new()
+        .push(
+            container(Space::new().width(Length::Fill).height(Length::Fill)).style(|_: &Theme| {
+                container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.6))),
+                    ..container::Style::default()
+                }
+            }),
+        )
+        .push(
+            container(panel)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(24)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::End),
+        )
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .into()
+}
+
+/// One `.osk-key`: focused keys get the white outline, the rest a hairline.
+fn osk_key<'a>(label: &'a str, position: usize, focused_index: usize) -> Element<'a, Message> {
+    let focused = position == focused_index;
+    let wide = crate::osk::is_wide(label) || label.chars().count() > 1;
+    button(
+        text(label)
+            .size(if wide { 11.0 } else { 15.0 })
+            .color(if focused { Color::WHITE } else { TEXT })
+            .width(Length::Fill)
+            .align_x(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(44.0))
+    .padding([0, 0])
+    .on_press(Message::OskKey(position))
+    .style(move |_theme: &Theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = if focused {
+            0.12
+        } else if hovered {
+            0.09
+        } else {
+            0.04
+        };
+        button::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                1.0, 1.0, 1.0, background,
+            ))),
+            text_color: Color::WHITE,
+            border: Border {
+                color: if focused {
+                    Color::WHITE
+                } else {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.1)
+                },
+                width: if focused { 2.0 } else { 1.0 },
+                radius: 8.0.into(),
+            },
+            ..button::Style::default()
+        }
+    })
+    .into()
+}
+
+/// The small button that opens the keyboard for one field. The reference opens
+/// it with A on a focused input; a focused Iced input is an `Id`, so the field
+/// carries a button instead (see `osk.rs`).
+fn keyboard_button<'a>(target: crate::osk::OskTarget, scale: f32) -> Element<'a, Message> {
+    button(text("Keyboard").size(10.0 * scale).color(MUTED))
+        .padding(Padding {
+            top: 6.0 * scale,
+            right: 10.0 * scale,
+            bottom: 6.0 * scale,
+            left: 10.0 * scale,
+        })
+        .on_press(Message::OskOpen(target))
+        .style(|_theme: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(Color::from_rgba(
+                    1.0,
+                    1.0,
+                    1.0,
+                    if hovered { 0.10 } else { 0.04 },
+                ))),
+                text_color: MUTED,
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.12),
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..button::Style::default()
+            }
+        })
+        .into()
+}
+
 fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Message> {
     let size = state.viewport();
     // `#backup-name-modal` is its own narrow panel: 350px, never wider than the
@@ -1943,16 +2101,21 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
         // `#backup-name-modal`: one optional field. The timestamp is used when
         // it is left blank, so nothing here can fail.
         return iced::widget::column![
-            iced::widget::text_input("e.g. Before Boss Fight", state.backup_name())
-                .id(iced::widget::Id::new("backup-name"))
-                .size(12)
-                .padding(8)
-                .width(Length::Fill)
-                .on_input(Message::BackupNameChanged)
-                // Enter is the dialog's highlighted button, as it is in the
-                // reference's form.
-                .on_submit(Message::ModalButton(0))
-                .style(page_input_style),
+            row![
+                iced::widget::text_input("e.g. Before Boss Fight", state.backup_name())
+                    .id(iced::widget::Id::new("backup-name"))
+                    .size(12)
+                    .padding(8)
+                    .width(Length::Fill)
+                    .on_input(Message::BackupNameChanged)
+                    // Enter is the dialog's highlighted button, as it is in the
+                    // reference's form.
+                    .on_submit(Message::ModalButton(0))
+                    .style(page_input_style),
+                keyboard_button(crate::osk::OskTarget::BackupName, 1.0),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
             text("The name is added to the archive's file name.")
                 .size(11)
                 .color(FAINT),
@@ -4914,28 +5077,43 @@ fn settings_row<'a>(
 
     if row == Row::ApiKey {
         items.push(
-            iced::widget::text_input("", settings.values.sgdb_api_key.as_deref().unwrap_or(""))
+            row![
+                iced::widget::text_input(
+                    "",
+                    settings.values.sgdb_api_key.as_deref().unwrap_or(""),
+                )
                 .id(iced::widget::Id::new("settings-key"))
                 .secure(!settings.reveal_key)
                 .size(12)
                 .padding(6)
                 .on_input(|value| Message::Settings(SettingsMessage::KeyChanged(value)))
                 .on_submit(Message::Settings(SettingsMessage::KeyCommitted))
-                .style(page_input_style)
-                .into(),
+                .style(page_input_style),
+                keyboard_button(crate::osk::OskTarget::ApiKey, scale),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
         );
     }
 
     if row == Row::DiscoveryFolderInput {
         items.push(
-            iced::widget::text_input("C:\\Games", &settings.discovery.folder_input)
-                .id(iced::widget::Id::new("discovery-folder"))
-                .size(12)
-                .padding(6)
-                .on_input(|value| Message::Settings(SettingsMessage::DiscoveryFolderChanged(value)))
-                .on_submit(Message::Settings(SettingsMessage::DiscoveryAddFolder))
-                .style(page_input_style)
-                .into(),
+            row![
+                iced::widget::text_input("C:\\Games", &settings.discovery.folder_input)
+                    .id(iced::widget::Id::new("discovery-folder"))
+                    .size(12)
+                    .padding(6)
+                    .on_input(|value| {
+                        Message::Settings(SettingsMessage::DiscoveryFolderChanged(value))
+                    })
+                    .on_submit(Message::Settings(SettingsMessage::DiscoveryAddFolder))
+                    .style(page_input_style),
+                keyboard_button(crate::osk::OskTarget::DiscoveryFolder, scale),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
         );
     }
 

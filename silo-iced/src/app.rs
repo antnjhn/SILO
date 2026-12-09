@@ -391,6 +391,16 @@ pub enum Message {
     MigrationBring,
     /// The copy finished.
     MigrationApplied(Result<(usize, Vec<crate::migrate::Issue>), String>),
+    /// `#osk-overlay` opens for one field.
+    OskOpen(crate::osk::OskTarget),
+    /// One key of the on-screen keyboard.
+    OskKey(usize),
+    /// The pad moved one key left or right.
+    OskStep(i32),
+    /// The pad moved one row up or down.
+    OskLine(i32),
+    /// The keyboard was dismissed without typing.
+    OskClose,
     /// A dock button was clicked, which also focuses it.
     Dock(usize),
     /// A dialog button was clicked. The dialog still owns the state change.
@@ -922,6 +932,8 @@ pub struct Silo {
     filter_open: bool,
     /// `#migrate-overlay`: the survey, the bring-across plan and the last line.
     migration: Option<MigrationState>,
+    /// `#osk-overlay`: the pad's keyboard, and the field it types into.
+    osk: Option<crate::osk::Session>,
     /// `body::before`'s opacity: 1 when no artwork covers the window, 0 when a
     /// wallpaper does. The change crosses over 400ms rather than cutting.
     halo: f32,
@@ -1041,6 +1053,7 @@ impl Silo {
             filter: crate::filter::LibraryFilter::default(),
             filter_open: false,
             migration: None,
+            osk: None,
             halo: 1.0,
             category: crate::categories::Category::AllGames,
             wheel: None,
@@ -1872,6 +1885,23 @@ impl Silo {
                 self.reconcile_selection();
                 Task::none()
             }
+            Message::OskOpen(target) => {
+                self.osk = Some(crate::osk::Session::new(target));
+                if target == crate::osk::OskTarget::ApiKey {
+                    self.settings.reveal_key = true;
+                }
+                Task::none()
+            }
+            Message::OskKey(index) => {
+                let key = crate::osk::KEYS[index.min(crate::osk::KEYS.len() - 1)];
+                self.osk_key(key)
+            }
+            Message::OskStep(delta) => self.osk_step(delta),
+            Message::OskLine(delta) => self.osk_line(delta),
+            Message::OskClose => {
+                self.osk = None;
+                Task::none()
+            }
             Message::MigrationRelink => {
                 let survey = crate::migrate::survey(self.games());
                 if let Some(state) = self.migration.as_mut() {
@@ -2044,6 +2074,22 @@ impl Silo {
     /// Apply one action. This is the only place library behaviour changes, so a
     /// controller button and a key that produce the same action cannot diverge.
     pub fn apply(&mut self, action: UiAction) -> Task<Message> {
+        // The keyboard owns the pad while it is up, wherever it was opened from:
+        // left/right walk keys, up/down walk rows, A types, B closes.
+        if self.osk.is_some() {
+            match action {
+                UiAction::NavigateLeft => return self.osk_step(-1),
+                UiAction::NavigateRight => return self.osk_step(1),
+                UiAction::NavigateUp => return self.osk_line(-1),
+                UiAction::NavigateDown => return self.osk_line(1),
+                UiAction::Select => return self.osk_press(),
+                UiAction::Back => {
+                    self.osk = None;
+                    return Task::none();
+                }
+                _ => {}
+            }
+        }
         match action {
             UiAction::Quit => return iced::exit(),
             // One back operation, one priority order. Escape and controller B
@@ -2569,6 +2615,70 @@ impl Silo {
     /// The migration dialog's state, while it is open.
     pub fn migration(&self) -> Option<&MigrationState> {
         self.migration.as_ref()
+    }
+
+    /// `#osk-overlay`, while it is up.
+    pub fn osk(&self) -> Option<crate::osk::Session> {
+        self.osk
+    }
+
+    /// Type one key into the field the keyboard was opened for. `Done` closes
+    /// the panel and keeps the field's value; the settings key commits on the way
+    /// out of the page, like a typed one does.
+    fn osk_key(&mut self, key: &str) -> Task<Message> {
+        let Some(session) = self.osk else {
+            return Task::none();
+        };
+        let effect = {
+            let Some(value) = self.osk_value_mut(session.target) else {
+                self.osk = None;
+                return Task::none();
+            };
+            crate::osk::press(key, value)
+        };
+        if effect == crate::osk::Effect::Done {
+            self.osk = None;
+        }
+        Task::none()
+    }
+
+    /// A on the keyboard's focused key.
+    fn osk_press(&mut self) -> Task<Message> {
+        let Some(session) = self.osk else {
+            return Task::none();
+        };
+        let key = crate::osk::KEYS[session.index.min(crate::osk::KEYS.len() - 1)];
+        self.osk_key(key)
+    }
+
+    fn osk_step(&mut self, delta: i32) -> Task<Message> {
+        if let Some(session) = self.osk.as_mut() {
+            session.step(delta);
+        }
+        Task::none()
+    }
+
+    fn osk_line(&mut self, delta: i32) -> Task<Message> {
+        if let Some(session) = self.osk.as_mut() {
+            session.line(delta);
+        }
+        Task::none()
+    }
+
+    /// The field the keyboard types into.
+    fn osk_value_mut(&mut self, target: crate::osk::OskTarget) -> Option<&mut String> {
+        match target {
+            crate::osk::OskTarget::ApiKey => Some(
+                self.settings
+                    .values
+                    .sgdb_api_key
+                    .get_or_insert_with(String::new),
+            ),
+            crate::osk::OskTarget::DiscoveryFolder => {
+                Some(&mut self.settings.discovery.folder_input)
+            }
+            crate::osk::OskTarget::BackupName => Some(&mut self.backup_name),
+        }
     }
 
     /// Open the whole-library Backup Manager and read its archive list.
@@ -6983,6 +7093,22 @@ mod tests {
             game_id: "one".into(),
             result: Ok(overview),
         }));
+    }
+
+    #[test]
+    fn the_on_screen_keyboard_types_into_the_field_it_was_opened_for() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::OskOpen(crate::osk::OskTarget::ApiKey)));
+        assert!(silo.osk().is_some());
+        // Keys are walked by index: 10 is the first key of the second row.
+        std::mem::drop(silo.update(Message::OskKey(10)));
+        assert_eq!(silo.settings.values.sgdb_api_key.as_deref(), Some("k"));
+        std::mem::drop(silo.update(Message::OskKey(43))); // Space
+        std::mem::drop(silo.update(Message::OskKey(42))); // Delete
+        assert_eq!(silo.settings.values.sgdb_api_key.as_deref(), Some("k"));
+        std::mem::drop(silo.update(Message::OskKey(44))); // Done
+        assert!(silo.osk().is_none(), "Done closes the panel");
+        assert_eq!(silo.settings.values.sgdb_api_key.as_deref(), Some("k"));
     }
 
     #[test]

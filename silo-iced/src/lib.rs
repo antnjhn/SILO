@@ -24,6 +24,7 @@ pub mod launch;
 pub mod migrate;
 pub mod navigation;
 pub mod onboarding;
+pub mod osk;
 pub mod persistence;
 pub mod prompt;
 pub mod rail;
