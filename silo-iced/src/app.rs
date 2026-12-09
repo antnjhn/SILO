@@ -2043,6 +2043,10 @@ impl Silo {
             Message::OnlineArtPickGame(index) => self.online_load_arts(index),
             Message::OnlineArtMore => self.online_more(),
             Message::OnlineArtArts(Ok((arts, thumbs, page, more))) => {
+                let arts = silo_core::metadata::sort_sgdb_arts_by_fit(
+                    arts,
+                    self.display.map(|display| display.screen()),
+                );
                 if let Some(picker) = self.online_art.as_mut() {
                     if page == 0 {
                         picker.show_page(arts, page, more);

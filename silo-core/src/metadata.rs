@@ -169,6 +169,30 @@ mod display_tests {
         );
     }
 
+    #[test]
+    fn the_sort_keeps_every_art_and_orders_by_fit_then_area() {
+        let art = |id, width, height| SgdbArt {
+            id,
+            url: String::new(),
+            thumb: String::new(),
+            width,
+            height,
+            mime: "image/png".into(),
+            style: None,
+            author: None,
+            animated: false,
+        };
+        let arts = vec![
+            art(1, 1280, 720),  // tier 2
+            art(2, 3840, 2160), // tier 0, bigger area
+            art(3, 1920, 1080), // tier 0, smaller area
+            art(4, 3440, 1440), // tier 1
+        ];
+        let sorted = sort_sgdb_arts_by_fit(arts, Some(screen()));
+        let ids: Vec<u32> = sorted.iter().map(|art| art.id).collect();
+        assert_eq!(ids, vec![2, 3, 4, 1]);
+        assert_eq!(sorted.len(), 4, "nothing is filtered out");
+    }
 }
 
 /// One page of a game's artwork catalogue.
