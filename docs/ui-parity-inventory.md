@@ -16,6 +16,42 @@ Scope: `silo-iced` against the Tauri/WebView shell at reference commit
 - Travelling dock accent (`dockfill.js` spring) instead of a per-button fill.
 - Right shoulder walks the top bar (`moveNavFocus(1)`); A opens the item.
 
+## Fourth pass — every item, closed, approximated or open
+
+1. **Display settings — closed as far as the reference goes.** The reference has
+   no display settings page: `display.js` reads `getDisplayInfo` and uses it for
+   the gallery's monitor line and the per-card fit note. That is what is ported:
+   `silo-platform::display::primary` (pixels and DPI), `silo-core::metadata::
+   describe_wallpaper` (four tiers) and the monitor line plus caption in the
+   picker. Nothing is saved, because nothing in the reference saves it. Seen by
+   test only: the gallery needs a SteamGridDB key.
+2. **Migration scope — part closed, one part open.** `silo-core::relink` now
+   classifies a recorded folder the way the Tauri layer does (other account's
+   profile, other OS, missing drive, not absolute), remaps a foreign profile onto
+   this one when the tree exists, and the dialog reports the exact case. **Open:**
+   the scan of Steam libraries and Proton/Wine prefixes that ties a folder to a
+   game; its helpers (`windows_tail`, `steam_app_id_in`, `steam_install_dir_in`)
+   are in `relink` and tested, the scan itself is not written. Seen by test only:
+   the fixture library records local folders, so the dialog looks unchanged.
+3. **Art sorting by monitor fit — closed.** `sort_sgdb_arts_by_fit`: tier, then
+   area, then API order; nothing filtered. Tested; not seen on screen (no key).
+4. **Keyboard caret — open.** Iced's `text_input` owns the caret, and the
+   keyboard in its current form draws keys into a text field; a hand-drawn caret
+   would need the field to be painted by the shell, which is a rewrite of the
+   keyboard, not a patch. The keys still insert at the end and Delete removes the
+   last character.
+5. **24s wallpaper breathe — open.** The animation runs for the life of the
+   window; Iced redraws only on messages, so it needs a timed subscription that
+   re-renders every frame while a game is on screen. Not attempted.
+6. **Accent-coloured icon on focus — open, and labelled as the one divergence.**
+   The reference colours a mask. Our icons are opaque PNGs; Iced cannot tint an
+   opaque image, and converting the set to vector or drawing masks is a change to
+   the artwork pipeline, not to the bar. Focus still brightens and enlarges the
+   icon and shows the underline, as the reference's other two focus cues.
+7. **On-screen keyboard opens from a button** instead of from A on a focused
+   input (a focused Iced input is an id, not an activatable widget). Open.
+8. **Dock bar blur** stays an approximation (tint gradient, labelled in code).
+
 ## Third pass, after the dock and the focus work
 
 Checked on screen at 1280x720 this pass: the dock's 44px auto-width parts, the
