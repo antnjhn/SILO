@@ -61,9 +61,7 @@ const FOOTER_HEIGHT: f32 = 16.0;
 const LOGO_WIDTH: f32 = 340.0;
 const LOGO_HEIGHT: f32 = 150.0;
 /// `#details-actions .action-bar .action-dock-btn` height.
-const DOCK_BUTTON_HEIGHT: f32 = 44.0;
 /// The bar the buttons sit in (`#details-actions > .action-bar`).
-const DOCK_BAR_HEIGHT: f32 = 56.0;
 /// `#details-stats` gap.
 const STAT_GAP: f32 = 56.0;
 /// `--ink-shadow: 0 1px 12px rgba(0, 0, 0, 0.60)`. Iced has no text shadow, so
@@ -5662,77 +5660,152 @@ fn details_scrim_gradient() -> Gradient {
     Gradient::Linear(gradient)
 }
 
-fn dock(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
-    let mut buttons: Vec<Element<'_, Message>> = DockAction::LABELLED
-        .iter()
-        .map(|action| dock_button(*action, state, metrics))
-        .collect();
-    // `.action-divider` and the icon-only favourite tile close the bar.
-    buttons.push(action_divider());
-    buttons.push(favourite_button(state));
-
-    // One bar, like `#details-actions > .action-bar`: 56px tall, 14px radius,
-    // `--surface-1`, a hairline, and 44px buttons inside it. The bar hugs its
-    // content instead of stretching across the window.
-    let bar = container(
-        row(buttons)
-            .spacing(2)
-            .align_y(Alignment::Center)
-            .height(Length::Fixed(DOCK_BUTTON_HEIGHT)),
-    )
-    .width(Length::Shrink)
-    .height(Length::Fixed(DOCK_BAR_HEIGHT))
-    .padding([0, 6])
-    .align_y(Alignment::Center)
-    .style(|_: &Theme| container::Style {
-        // `.action-bar::before`: the bar is dark glass, not an opaque panel.
-        background: Some(Background::Color(Color::from_rgba(
-            0.055, 0.055, 0.063, 0.55,
-        ))),
-        border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
-            width: 1.0,
-            radius: 14.0.into(),
-        },
-        // `box-shadow: 0 14px 34px rgba(0,0,0,0.38)`.
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.38),
-            offset: iced::Vector::new(0.0, 14.0),
-            blur_radius: 34.0,
-        },
-        ..container::Style::default()
-    });
-
-    // `#details-actions` separates the bar and the delete tile by 22px: they are
-    // two objects, so the shared focus layer never spans the gap.
+fn dock(state: &Silo, _metrics: Metrics) -> Element<'_, Message> {
+    // `#details-actions`: the bar and the delete tile are two objects, 22px
+    // apart, so the shared accent layer never spans the gap.
     row![
-        bar,
-        Space::new().width(Length::Fixed(22.0)),
+        dock_bar(state),
+        Space::new().width(Length::Fixed(crate::dockfill::GAP_DELETE)),
         delete_button(state)
     ]
     .align_y(Alignment::Center)
     .into()
 }
 
-fn dock_button(action: DockAction, state: &Silo, _metrics: Metrics) -> Element<'static, Message> {
+/// `.action-bar` with its one travelling accent layer.
+///
+/// Every part sits in a fixed-size container, so the bar's real width is exactly
+/// `dockfill::bar_width()` and the layer's offsets are derived from that same
+/// number. The order is the reference's: glass, then the accent rectangle, then
+/// the buttons' own labels and glyphs.
+fn dock_bar(state: &Silo) -> Element<'_, Message> {
+    let width = crate::dockfill::bar_width();
+    let height = crate::dockfill::BAR_H;
+
+    let surface = container(Space::new().width(Length::Fill).height(Length::Fill))
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .style(|_: &Theme| container::Style {
+            // `.action-bar::before`: rgba(14, 14, 16, 0.55). Iced has no
+            // backdrop blur, so the tint stands in for it.
+            background: Some(Background::Color(Color::from_rgba(
+                0.055, 0.055, 0.063, 0.55,
+            ))),
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.38),
+                offset: iced::Vector::new(0.0, 14.0),
+                blur_radius: 34.0,
+            },
+            ..container::Style::default()
+        });
+
+    let mut layers = Stack::new().push(surface);
+    let fill = state.dock_fill();
+    if fill.visible() {
+        let accent = container(Space::new().width(Length::Fill).height(Length::Fill))
+            .width(Length::Fixed(fill.width()))
+            .height(Length::Fixed(height))
+            .style(|_: &Theme| container::Style {
+                background: Some(Background::Color(ACCENT)),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            });
+        layers = layers.push(
+            container(
+                row![Space::new().width(Length::Fixed(fill.left())), accent,]
+                    .height(Length::Fixed(height)),
+            )
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height)),
+        );
+    }
+    layers = layers.push(strip(state, width, height));
+
+    container(
+        layers
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height)),
+    )
+    .width(Length::Fixed(width))
+    .height(Length::Fixed(height))
+    .into()
+}
+
+/// The bar's six parts in one row, each in a fixed-size container so the sums
+/// above are the layout's own numbers and not a guess.
+fn strip(state: &Silo, width: f32, height: f32) -> Element<'_, Message> {
+    let mut parts: Vec<Element<'_, Message>> = DockAction::LABELLED
+        .iter()
+        .map(|action| {
+            slot(
+                dock_button(*action, state),
+                crate::dockfill::LABEL_W,
+                height,
+            )
+        })
+        .collect();
+    parts.push(slot(action_divider(), crate::dockfill::DIVIDER_W, height));
+    parts.push(slot(favourite_button(state), crate::dockfill::TILE, height));
+
+    container(
+        row(parts)
+            .spacing(crate::dockfill::GAP)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fixed(width))
+    .height(Length::Fixed(height))
+    .padding(Padding {
+        top: 0.0,
+        right: crate::dockfill::PAD,
+        bottom: 0.0,
+        left: crate::dockfill::PAD,
+    })
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// One part's fixed box. The button fills it; the box decides the width.
+fn slot<'a>(
+    child: impl Into<Element<'a, Message>>,
+    width: f32,
+    height: f32,
+) -> Element<'a, Message> {
+    container(child)
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn dock_button(action: DockAction, state: &Silo) -> Element<'static, Message> {
     let index = DockAction::ALL
         .iter()
         .position(|candidate| *candidate == action)
         .unwrap_or(0);
     let focused = state.dock_index() == index;
     let availability = state.dock_availability(action);
-    // The wrapper owns the exact dock dimensions; the button fills it. Without
-    // the wrapper a button's intrinsic size leaks into the row and pushes the
-    // dock past the window's right edge.
     let label = action.label();
-    let color = if availability.is_available() {
+    let color = if focused {
+        // Over the accent layer the label rides `--accent-ink`.
+        ACCENT_INK
+    } else if availability.is_available() {
         TEXT
     } else if availability.is_focusable() {
         MUTED
     } else {
         FAINT
     };
-    // `.action-dock-btn`: icon tile then label, 18px icon, 8px gap.
+    // `.action-dock-btn`: an 18px glyph, then the label.
     let glyph = if focused {
         dock_icon_ink(action).or_else(|| dock_icon(action))
     } else {
@@ -5749,7 +5822,6 @@ fn dock_button(action: DockAction, state: &Silo, _metrics: Metrics) -> Element<'
                 .font(crate::ui_font(iced::font::Weight::Semibold))
                 .color(color),
         ]
-        // `#details-actions .action-bar .action-dock-btn` gap: 9px.
         .spacing(9)
         .align_y(Alignment::Center)
         .into(),
@@ -5761,8 +5833,9 @@ fn dock_button(action: DockAction, state: &Silo, _metrics: Metrics) -> Element<'
     };
 
     button(content)
-        .height(Length::Fixed(DOCK_BUTTON_HEIGHT))
-        .padding([0, 14])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding([0, 10])
         .on_press(Message::Dock(index))
         .style(move |_theme: &Theme, status| dock_style(focused, status, color))
         .into()
@@ -5783,7 +5856,7 @@ fn action_divider() -> Element<'static, Message> {
     container(rule).padding([0, 5]).into()
 }
 
-/// The star: a 44×44 icon-only control inside the bar, 20px glyph, no label.
+/// The star: a 56×56 tile inside the bar, 20px glyph, no label.
 fn favourite_button(state: &Silo) -> Element<'static, Message> {
     let focused = state.dock_action() == DockAction::Favourite;
     let collected = state.selected().is_some_and(|game| game.favorite);
@@ -5800,8 +5873,8 @@ fn favourite_button(state: &Silo) -> Element<'static, Message> {
             .height(Length::Fixed(20.0))
             .content_fit(ContentFit::Contain),
     )
-    .width(Length::Fixed(44.0))
-    .height(Length::Fixed(44.0))
+    .width(Length::Fill)
+    .height(Length::Fill)
     .padding(0)
     .on_press(dock_message(DockAction::Favourite));
 

@@ -16,6 +16,7 @@ pub mod artpicker;
 pub mod artwork;
 pub mod categories;
 pub mod controller;
+pub mod dockfill;
 pub mod filter;
 pub mod format;
 pub mod game_actions;

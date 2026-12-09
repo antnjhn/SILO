@@ -956,6 +956,8 @@ pub struct Silo {
     osk: Option<crate::osk::Session>,
     /// `#online-art-overlay`: the SteamGridDB art browser.
     online_art: Option<crate::onlineart::Picker>,
+    /// `dockfill.js`: the dock's one travelling accent layer.
+    dock_fill: crate::dockfill::Fill,
     /// `body::before`'s opacity: 1 when no artwork covers the window, 0 when a
     /// wallpaper does. The change crosses over 400ms rather than cutting.
     halo: f32,
@@ -1077,6 +1079,7 @@ impl Silo {
             migration: None,
             osk: None,
             online_art: None,
+            dock_fill: crate::dockfill::Fill::new(),
             halo: 1.0,
             category: crate::categories::Category::AllGames,
             wheel: None,
@@ -1403,7 +1406,8 @@ impl Silo {
             || self.wheel.map(|wheel| wheel.animating()).unwrap_or(false)
             || self.keyboard_hold.is_some()
             || self.topnav.is_open()
-            || self.nav_fade > 0.0;
+            || self.nav_fade > 0.0
+            || self.dock_fill.is_animating();
 
         if animating {
             Subscription::batch([
@@ -1421,6 +1425,27 @@ impl Silo {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // The accent layer follows the dock's focus, so it is re-pointed after
+        // whatever the message did, wherever the focus moved from.
+        let task = self.update_inner(message);
+        self.sync_dock_fill();
+        task
+    }
+
+    fn sync_dock_fill(&mut self) {
+        if self.nav.mode() == LibraryMode::Details && !self.nav.is_modal_open() {
+            self.dock_fill.retarget(self.nav.dock_index());
+        } else {
+            self.dock_fill.hide();
+        }
+    }
+
+    /// The accent layer's state, for the view.
+    pub fn dock_fill(&self) -> crate::dockfill::Fill {
+        self.dock_fill
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Action(action) => self.apply(action),
             Message::OpenSettings => self.open_settings(),
@@ -2083,6 +2108,7 @@ impl Silo {
                 Task::none()
             }
             Message::Tick => {
+                self.dock_fill.advance(std::time::Instant::now());
                 // The top navigation fades over 350ms and hides itself when
                 // its idle window passes.
                 const NAV_STEP: f32 = 1.0 / 22.0;
