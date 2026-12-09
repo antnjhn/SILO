@@ -2844,12 +2844,16 @@ fn nav_item(
     focused: bool,
     fade: f32,
 ) -> Element<'static, Message> {
+    // `.topnav-item:focus-visible .topnav-icon { opacity: 1; transform: scale(1.06) }`:
+    // focus lifts the icon a little instead of ringing it. A 24->25px image is
+    // the nearest Iced has to a 1.06 scale on a 30px box.
+    let side = if focused { 30.0 * 1.06 } else { 30.0 };
     let icon = button(
         image(handle)
-            .width(Length::Fixed(30.0))
-            .height(Length::Fixed(30.0))
+            .width(Length::Fixed(side))
+            .height(Length::Fixed(side))
             .content_fit(ContentFit::Contain)
-            .opacity(0.9 * fade),
+            .opacity(if focused { fade } else { 0.9 * fade }),
     )
     .width(Length::Fixed(60.0))
     .height(Length::Fixed(60.0))
@@ -2862,14 +2866,9 @@ fn nav_item(
             // no fill of its own to light up.
             background: None,
             text_color: if hovered { ACCENT } else { MUTED },
-            border: Border {
-                color: Color {
-                    a: if focused { 0.55 * fade } else { 0.0 },
-                    ..Color::WHITE
-                },
-                width: if focused { 2.0 } else { 0.0 },
-                radius: 10.0.into(),
-            },
+            // `.topnav-item:focus-visible { outline: none }`: the reference gives the
+            // bar item no ring at all, only the brighter icon and the underline.
+            border: Border::default(),
             shadow: Shadow::default(),
             snap: false,
         }
@@ -2880,11 +2879,18 @@ fn nav_item(
     // the 60px box instead of making it 62px tall.
     // Only the 26×2 strip is painted: the box that places it stays transparent,
     // or the accent would fill the whole 60×60 hit area.
+    // `.topnav-item:focus-visible::after { width: 26px; opacity: 0.55 }` and
+    // `.active::after { opacity: 1 }`: focus shows the underline too, dimmer.
+    let marked = current || focused;
+    let strip_opacity = if current { 1.0 } else { 0.55 } * fade;
     let strip = container(Space::new())
-        .width(Length::Fixed(if current { 26.0 } else { 0.0 }))
+        .width(Length::Fixed(if marked { 26.0 } else { 0.0 }))
         .height(Length::Fixed(2.0))
         .style(move |_: &Theme| container::Style {
-            background: Some(Background::Color(Color { a: fade, ..ACCENT })),
+            background: Some(Background::Color(Color {
+                a: strip_opacity,
+                ..ACCENT
+            })),
             ..container::Style::default()
         });
     let bar = container(strip)
