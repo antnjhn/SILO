@@ -373,6 +373,16 @@ pub enum Message {
     BackupNameChanged(String),
     /// One row of the scan checklist was clicked.
     ScanToggle(usize),
+    /// The FILTER tool opens and closes `#filter-panel`.
+    ToggleFilterPanel,
+    /// One of the installation segments.
+    FilterInstallation(crate::filter::Installation),
+    /// One tag chip in the panel.
+    FilterTag(String),
+    /// `#btn-clear-filters`.
+    ClearFilters,
+    /// `#search-input` changed.
+    SearchChanged(String),
     /// A dock button was clicked, which also focuses it.
     Dock(usize),
     /// A dialog button was clicked. The dialog still owns the state change.
@@ -889,6 +899,9 @@ pub struct Silo {
     /// A scan started from Settings opens its checklist when it lands; the boot
     /// scan keeps the one-at-a-time prompt instead.
     scan_modal: bool,
+    /// `#filter-panel` and `#search-input`.
+    filter: crate::filter::LibraryFilter,
+    filter_open: bool,
     /// `body::before`'s opacity: 1 when no artwork covers the window, 0 when a
     /// wallpaper does. The change crosses over 400ms rather than cutting.
     halo: f32,
@@ -1005,6 +1018,8 @@ impl Silo {
             popover: None,
             backup_name: String::new(),
             scan_modal: false,
+            filter: crate::filter::LibraryFilter::default(),
+            filter_open: false,
             halo: 1.0,
             category: crate::categories::Category::AllGames,
             wheel: None,
@@ -1243,13 +1258,26 @@ impl Silo {
         self.wheel
     }
 
-    /// The library's order, filtered by the chosen category.
+    /// The library's order, filtered by the chosen category and then by the
+    /// filter panel and the search field.
     pub fn order(&self) -> Vec<usize> {
+        let all_games = self.category == crate::categories::Category::AllGames;
         self.sort
             .order(&self.games)
             .into_iter()
             .filter(|index| self.category.matches(&self.games[*index]))
+            .filter(|index| self.filter.matches(&self.games[*index], all_games))
             .collect()
+    }
+
+    /// The filter panel's controls, for the view.
+    pub fn filter(&self) -> &crate::filter::LibraryFilter {
+        &self.filter
+    }
+
+    /// Is `#filter-panel` open?
+    pub fn filter_open(&self) -> bool {
+        self.filter_open
     }
 
     /// The artwork picker's state, drawn inside the Add game page.
@@ -1796,6 +1824,33 @@ impl Silo {
                 self.settings.toggle_candidate(index);
                 Task::none()
             }
+            Message::ToggleFilterPanel => {
+                self.filter_open = !self.filter_open;
+                Task::none()
+            }
+            Message::FilterInstallation(choice) => {
+                self.filter.installation = choice;
+                self.reconcile_selection();
+                Task::none()
+            }
+            Message::FilterTag(tag) => {
+                let key = tag.to_lowercase();
+                if !self.filter.tags.remove(&key) {
+                    self.filter.tags.insert(key);
+                }
+                self.reconcile_selection();
+                Task::none()
+            }
+            Message::ClearFilters => {
+                self.filter.clear();
+                self.reconcile_selection();
+                Task::none()
+            }
+            Message::SearchChanged(text) => {
+                self.filter.search = text;
+                self.reconcile_selection();
+                Task::none()
+            }
             Message::Tick => {
                 // The top navigation fades over 350ms and hides itself when
                 // its idle window passes.
@@ -1896,6 +1951,12 @@ impl Silo {
             // its rows are the only focusable controls there.
             UiAction::OpenSettings => return self.open_settings(),
             UiAction::OpenCategories => return self.open_categories(),
+            UiAction::FocusSearch => {
+                // The field lives in the bar, so the bar has to be on screen.
+                self.filter_open = false;
+                self.topnav.reveal(std::time::Instant::now());
+                return iced::widget::operation::focus(iced::widget::Id::new("library-search"));
+            }
             UiAction::SaveSettings => return self.persist_settings(),
             _ if self.nav.route() == Route::Settings && !self.nav.is_modal_open() => {
                 return self.settings_action(action);
@@ -1985,6 +2046,11 @@ impl Silo {
     /// 4. any other route returns to the library.
     fn back(&mut self) -> Task<Message> {
         if self.hold.take().is_some() {
+            return Task::none();
+        }
+        // `#filter-panel` closes on Escape before anything behind it does.
+        if self.filter_open {
+            self.filter_open = false;
             return Task::none();
         }
         // Escape is "Not now" for the prompt: nothing is recorded.
@@ -2401,6 +2467,19 @@ impl Silo {
             self.focus = order.first().copied();
         }
         Task::none()
+    }
+
+    /// Keep the focused game inside the list after a filter or search change.
+    /// The reference anchors the selection by id and falls back to the first
+    /// row, which is what this does.
+    fn reconcile_selection(&mut self) {
+        let order = self.order();
+        if !self.focus.is_some_and(|focus| order.contains(&focus)) {
+            self.focus = order.first().copied();
+        }
+        if order.is_empty() {
+            self.nav.leave_details();
+        }
     }
 
     /// Show the first-run setup when the library is empty and the setup has not
@@ -6732,6 +6811,36 @@ mod tests {
             game_id: "one".into(),
             result: Ok(overview),
         }));
+    }
+
+    #[test]
+    fn the_search_and_the_tag_filter_narrow_the_library_and_move_the_focus() {
+        let mut silo = state_with(vec![
+            tagged_backend("one", "First", &["Action"], false),
+            tagged_backend("two", "Second", &["Puzzle"], false),
+        ]);
+        std::mem::drop(silo.update(Message::SearchChanged("sec".to_string())));
+        assert_eq!(silo.order().len(), 1, "only the matching name survives");
+        assert_eq!(silo.selected().map(|game| game.id.as_str()), Some("two"));
+
+        std::mem::drop(silo.update(Message::SearchChanged(String::new())));
+        assert_eq!(silo.order().len(), 2);
+        std::mem::drop(silo.update(Message::FilterTag("Action".to_string())));
+        assert_eq!(silo.order().len(), 1, "one tag chip filters by itself");
+        assert_eq!(silo.filter().active(), 1, "the badge counts it");
+        std::mem::drop(silo.update(Message::ClearFilters));
+        assert_eq!(silo.order().len(), 2);
+        assert_eq!(silo.filter().active(), 0);
+    }
+
+    #[test]
+    fn escape_closes_the_filter_panel_before_anything_else() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::ToggleFilterPanel));
+        assert!(silo.filter_open());
+        step(&mut silo, UiAction::Back);
+        assert!(!silo.filter_open());
+        assert_eq!(silo.nav.mode(), crate::action::LibraryMode::Browsing);
     }
 
     #[test]

@@ -24,6 +24,7 @@ use crate::app::{
     DockAction, EditDraft, EditField, LaunchTargetChoice, LibraryStatus, Message, Silo,
 };
 use crate::artpicker::{ArtPicker, GifPolicy, Role, Step};
+use crate::filter::Installation;
 use crate::format;
 use crate::navigation::{Modal, ModalChoice, ModalState, Route};
 use crate::rail::{self, RailGeometry, RailItem};
@@ -2703,6 +2704,19 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
             .padding([4, 9])
             .style(move |theme: &Theme, status| sort_style(theme, status, fade))
             .menu_style(sort_menu_style),
+        filter_tool(state, fade),
+        iced::widget::text_input("Search your library", state.filter().search.as_str())
+            .id(iced::widget::Id::new("library-search"))
+            .size(12.0)
+            .padding(Padding {
+                top: 4.0,
+                right: 10.0,
+                bottom: 4.0,
+                left: 10.0
+            })
+            .width(Length::Fixed(140.0))
+            .on_input(Message::SearchChanged)
+            .style(move |_: &Theme, _status| search_style(fade)),
     ]
     .spacing(12.0)
     .align_y(Alignment::Center);
@@ -2746,8 +2760,15 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
         .width(Length::Fixed(inner))
         .height(Length::Fixed(76.0));
 
-    let bar = Stack::new()
-        .push(wash)
+    let bar = Stack::new().push(wash);
+    // `#filter-panel`: 320px, 66px under the title bar, aligned to the same right
+    // edge as the tools. Drawn only while it is open, so it cannot eat clicks.
+    let bar = if state.filter_open() {
+        bar.push(filter_panel(state, viewport, edge))
+    } else {
+        bar
+    };
+    let bar = bar
         .push(
             container(row)
                 .width(Length::Fixed(viewport.width))
@@ -2766,6 +2787,329 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     container(bar)
         .width(Length::Fixed(viewport.width))
         .height(Length::Fixed(viewport.height))
+        .into()
+}
+
+/// `#btn-filter-toggle`: the FILTER tool, with the badge that counts the active
+/// controls.
+fn filter_tool(state: &Silo, fade: f32) -> Element<'static, Message> {
+    let active = state.filter().active();
+    let mut label = row![
+        text("FILTER")
+            .size(9.0)
+            .font(crate::mono_font())
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.66 * fade))
+    ]
+    .spacing(6.0)
+    .align_y(Alignment::Center);
+    if active > 0 {
+        label = label.push(
+            container(
+                text(active.to_string())
+                    .size(9.0)
+                    .font(crate::mono_font())
+                    .color(Color::WHITE),
+            )
+            .padding(Padding {
+                top: 1.0,
+                right: 4.0,
+                bottom: 1.0,
+                left: 4.0,
+            })
+            .style(|_: &Theme| container::Style {
+                background: Some(Background::Color(ACCENT)),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 7.0.into(),
+                },
+                ..container::Style::default()
+            }),
+        );
+    }
+    button(label)
+        .height(Length::Fixed(26.0))
+        .padding(Padding {
+            top: 0.0,
+            right: 9.0,
+            bottom: 0.0,
+            left: 9.0,
+        })
+        .on_press(Message::ToggleFilterPanel)
+        .style(move |_theme: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(Color::from_rgba(
+                    1.0,
+                    1.0,
+                    1.0,
+                    if hovered { 0.10 } else { 0.05 } * fade,
+                ))),
+                text_color: Color::WHITE,
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.16 * fade),
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..button::Style::default()
+            }
+        })
+        .into()
+}
+
+/// `.topnav-search`: a plain 26px field on 7% white with a 20% hairline.
+fn search_style(fade: f32) -> iced::widget::text_input::Style {
+    iced::widget::text_input::Style {
+        background: Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.07 * fade)),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.20 * fade),
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        icon: Color::from_rgba(1.0, 1.0, 1.0, 0.66 * fade),
+        placeholder: Color::from_rgba(1.0, 1.0, 1.0, 0.40 * fade),
+        value: Color::from_rgb(0.93, 0.93, 0.93),
+        selection: Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.35),
+    }
+}
+
+/// One chip in the panel: `.persona-segments button, .tag-filter`.
+fn filter_chip(label: String, active: bool, message: Message) -> Element<'static, Message> {
+    button(
+        text(label)
+            .size(9.0)
+            .font(crate::mono_font())
+            .color(if active {
+                Color::WHITE
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.72)
+            }),
+    )
+    .padding(Padding {
+        top: 6.0,
+        right: 9.0,
+        bottom: 6.0,
+        left: 9.0,
+    })
+    .on_press(message)
+    .style(move |_theme: &Theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = if active {
+            ACCENT
+        } else if hovered {
+            Color::from_rgb(0.11, 0.11, 0.12)
+        } else {
+            Color::from_rgb(0.031, 0.031, 0.031)
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color: Color::WHITE,
+            border: Border {
+                color: if active {
+                    ACCENT
+                } else {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.16)
+                },
+                width: 1.0,
+                radius: 2.0.into(),
+            },
+            ..button::Style::default()
+        }
+    })
+    .into()
+}
+
+/// `#filter-panel`, 320px wide, 66px under the title bar and flush with the
+/// tools' right edge. The reference's clipped corner and its 3px red left edge
+/// become a 3px accent strip, because Iced clips rectangles, not polygons.
+fn filter_panel(state: &Silo, viewport: iced::Size, edge: f32) -> Element<'_, Message> {
+    let filter = state.filter();
+    let group_label = |value: &'static str, count: Option<usize>| -> Element<'static, Message> {
+        let mut line = row![
+            text(value)
+                .size(9.0)
+                .font(crate::mono_font())
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.42))
+        ];
+        if let Some(count) = count {
+            line = line.push(
+                text(format!(" {count}"))
+                    .size(9.0)
+                    .font(crate::mono_font())
+                    .color(ACCENT),
+            );
+        }
+        line.spacing(4.0).into()
+    };
+
+    let segments = row(Installation::ALL
+        .iter()
+        .map(|choice| {
+            filter_chip(
+                choice.label().to_string(),
+                filter.installation == *choice,
+                Message::FilterInstallation(*choice),
+            )
+        })
+        .collect::<Vec<_>>())
+    .spacing(3.0);
+
+    let tags: Vec<String> = state
+        .categories()
+        .into_iter()
+        .filter_map(|category| match category {
+            crate::categories::Category::Tag(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    let mut chip_rows: Vec<Element<'_, Message>> = Vec::new();
+    if tags.is_empty() {
+        chip_rows.push(
+            text("NO TAGS IN YOUR LIBRARY")
+                .size(9.0)
+                .font(crate::mono_font())
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.35))
+                .into(),
+        );
+    } else {
+        // Three chips to a line: Iced does not wrap a row, so the lines are
+        // built here with the reference's 6px gaps.
+        for line in tags.chunks(3) {
+            chip_rows.push(
+                row(line
+                    .iter()
+                    .map(|tag| {
+                        let active = filter.tags.contains(&tag.to_lowercase());
+                        filter_chip(tag.clone(), active, Message::FilterTag(tag.clone()))
+                    })
+                    .collect::<Vec<_>>())
+                .spacing(6.0)
+                .into(),
+            );
+        }
+    }
+
+    let all_games = *state.category() == crate::categories::Category::AllGames;
+    let hint = if all_games {
+        "Multiple tags match ANY selected tag."
+    } else {
+        "Filters apply to ALL GAMES."
+    };
+
+    let header = row![
+        text("FILTER")
+            .size(10.0)
+            .font(crate::mono_font())
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.70)),
+        button(
+            text("CLEAR ALL")
+                .size(9.0)
+                .font(crate::mono_font())
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.70)),
+        )
+        .padding(Padding {
+            top: 4.0,
+            right: 8.0,
+            bottom: 4.0,
+            left: 8.0,
+        })
+        .on_press(Message::ClearFilters)
+        .style(|_theme: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(Color::TRANSPARENT)),
+                text_color: Color::WHITE,
+                border: Border {
+                    color: if hovered {
+                        ACCENT
+                    } else {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.24)
+                    },
+                    width: 1.0,
+                    radius: 2.0.into(),
+                },
+                ..button::Style::default()
+            }
+        }),
+    ]
+    .width(Length::Fill)
+    .align_y(Alignment::Center)
+    .spacing(8.0);
+
+    // The reference's rhythm: 14px under the header, 8px under a group label
+    // and 16px between groups. Iced does not collapse margins, so the gaps are
+    // explicit spacers.
+    let gap = |height: f32| -> Element<'static, Message> {
+        Space::new()
+            .width(Length::Fixed(0.0))
+            .height(Length::Fixed(height))
+            .into()
+    };
+    let content = container(
+        iced::widget::column![
+            header,
+            gap(14.0),
+            group_label("INSTALLATION", None),
+            gap(8.0),
+            segments,
+            gap(16.0),
+            group_label("TAGS", Some(filter.tags.len())),
+            gap(8.0),
+            iced::widget::column(chip_rows).spacing(6.0),
+            gap(8.0),
+            text(hint)
+                .size(9.5)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.35)),
+        ]
+        .spacing(0.0),
+    )
+    .padding(Padding {
+        top: 14.0,
+        right: 16.0,
+        bottom: 16.0,
+        left: 13.0,
+    });
+
+    let panel = container(row![
+        // The 3px accent edge the reference paints on the panel's left side.
+        container(Space::new())
+            .width(Length::Fixed(3.0))
+            .height(Length::Fill)
+            .style(|_: &Theme| container::Style {
+                background: Some(Background::Color(ACCENT)),
+                ..container::Style::default()
+            }),
+        content,
+    ])
+    .width(Length::Fixed(320.0))
+    .height(Length::Shrink)
+    .style(|_: &Theme| container::Style {
+        background: Some(Background::Color(Color::from_rgba(
+            0.039, 0.039, 0.047, 0.96,
+        ))),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.7),
+            offset: iced::Vector::new(0.0, 16.0),
+            blur_radius: 44.0,
+        },
+        ..container::Style::default()
+    });
+
+    container(panel)
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .padding(Padding {
+            top: TITLEBAR_HEIGHT + 66.0,
+            right: edge,
+            ..Padding::ZERO
+        })
+        .align_x(Alignment::End)
+        .align_y(Alignment::Start)
         .into()
 }
 

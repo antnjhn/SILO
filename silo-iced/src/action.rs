@@ -56,6 +56,8 @@ pub enum UiAction {
     OpenSettings,
     /// Open the category rail over the library (C, the reference's accelerator).
     OpenCategories,
+    /// Focus the library's search field (/ or Ctrl+K).
+    FocusSearch,
     /// Save the settings draft (Ctrl+S).
     SaveSettings,
     Quit,
@@ -84,6 +86,13 @@ pub fn action_for_key(key: &Key, modifiers: Modifiers) -> Option<UiAction> {
         // F1 is the settings screen's accelerator; the header button and the
         // controller's Start button reach the same action.
         Key::Named(key::Named::F1) => Some(UiAction::OpenSettings),
+        //  and Ctrl+K focus the search field, as they do in the reference.
+        Key::Character(character) if !modifiers.control() && character == "/" => {
+            Some(UiAction::FocusSearch)
+        }
+        Key::Character(character) if modifiers.control() && character.eq_ignore_ascii_case("k") => {
+            Some(UiAction::FocusSearch)
+        }
         Key::Character(character) if modifiers.control() && character.eq_ignore_ascii_case("s") => {
             Some(UiAction::SaveSettings)
         }
