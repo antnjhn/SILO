@@ -42,12 +42,7 @@ pub fn primary() -> Option<Display> {
 
     // SAFETY: both calls take no pointers and no handles; they read system
     // metrics for the primary display and cannot fail in a way that matters.
-    let (width, height) = unsafe {
-        (
-            GetSystemMetrics(SM_CXSCREEN),
-            GetSystemMetrics(SM_CYSCREEN),
-        )
-    };
+    let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     if width <= 0 || height <= 0 {
         return None;
     }
