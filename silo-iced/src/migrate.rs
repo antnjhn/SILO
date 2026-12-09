@@ -72,6 +72,99 @@ fn recorded_folder(game: &Game) -> Option<&str> {
         .filter(|path| !path.is_empty())
 }
 
+/// This machine's profile name (`%USERPROFILE%`'s last part), the value that
+/// tells a foreign profile from a second account here.
+fn current_user() -> String {
+    #[cfg(windows)]
+    let variable = "USERPROFILE";
+    #[cfg(not(windows))]
+    let variable = "HOME";
+    std::env::var_os(variable)
+        .map(std::path::PathBuf::from)
+        .and_then(|dir| {
+            dir.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default()
+}
+
+/// The root a path lives on (`C:\`, `/`, `\\server\share`).
+fn root_of(path: &Path) -> PathBuf {
+    path.components()
+        .next()
+        .map(|component| PathBuf::from(component.as_os_str()))
+        .unwrap_or_default()
+}
+
+/// Where this machine can point a recorded folder, or why it cannot.
+///
+/// This is the reference's machine survey in miniature. It cannot scan Steam
+/// libraries for a matching save (that scan is still missing), but it names the
+/// case exactly as the Tauri layer does, and it repairs the one case that needs
+/// no scan: a folder recorded under another account's profile, whose matching
+/// tree exists under this account.
+fn resolve_here(recorded: &str) -> Result<PathBuf, String> {
+    use silo_core::relink::{Verdict, classify, remap_onto_profile};
+
+    let exists = |path: &Path| path.is_dir();
+    let root_available = |path: &Path| root_of(path).exists();
+    let verdict = classify(
+        recorded,
+        silo_core::relink::Host::current(),
+        &current_user(),
+        &exists,
+        &root_available,
+    );
+    match verdict {
+        Verdict::Usable => Ok(PathBuf::from(recorded)),
+        Verdict::ForeignProfile(name) => {
+            // `C:\Users\Old\Documents\X` -> `C:\Users\New\Documents\X`, when
+            // that tree is here. Nothing is created: the folder must exist.
+            let Some(profile) = profile_dir() else {
+                return Err(format!(
+                    "{recorded} was recorded under another account's profile ({name}), and this \
+                     machine's own profile could not be read."
+                ));
+            };
+            match remap_onto_profile(recorded, &profile) {
+                Some(remapped) if remapped.is_dir() => Ok(remapped),
+                Some(remapped) => Err(format!(
+                    "{recorded} was recorded under another account's profile ({name}). The \
+                     matching folder {} is not here either, so set the save folder in Edit.",
+                    remapped.display()
+                )),
+                None => Err(format!(
+                    "{recorded} was recorded under another account's profile ({name}); set the \
+                     save folder in Edit."
+                )),
+            }
+        }
+        Verdict::ForeignOs(host) => Err(format!(
+            "{recorded} was recorded on {host}, so this machine cannot use it. The game keeps its \
+             saves somewhere else here; set the folder in Edit."
+        )),
+        Verdict::RootUnavailable => Err(format!(
+            "{recorded} is not on this machine: the drive it names is missing or the folder is \
+             gone. Set the save folder in Edit."
+        )),
+        Verdict::NotAbsolute => Err(format!(
+            "{recorded} is not an absolute path, so there is nothing to anchor it to. Set the \
+             save folder in Edit."
+        )),
+    }
+}
+
+/// This account's profile directory.
+fn profile_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let variable = "USERPROFILE";
+    #[cfg(not(windows))]
+    let variable = "HOME";
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_dir())
+}
+
 /// Classify every game's recorded save folder against this machine.
 pub fn survey(games: &[Game]) -> Survey {
     let mut result = Survey::default();
@@ -80,18 +173,14 @@ pub fn survey(games: &[Game]) -> Survey {
             continue;
         };
         result.with_folder += 1;
-        if Path::new(recorded).is_dir() {
-            result.usable += 1;
-        } else {
-            result.unresolved.push(Issue {
+        match resolve_here(recorded) {
+            Ok(_) => result.usable += 1,
+            Err(reason) => result.unresolved.push(Issue {
                 game_id: game.id.clone(),
                 game_name: game.name.clone(),
                 recorded: recorded.to_string(),
-                reason: format!(
-                    "{recorded} does not exist on this machine. SILO has no scan that can tie a \
-                     folder here to this game, so set the save folder in Edit."
-                ),
-            });
+                reason,
+            }),
         }
     }
     result
@@ -128,10 +217,11 @@ pub fn plan_bring(games: &[Game], backups_root: &Path) -> BringPlan {
         let Some(recorded) = recorded_folder(game) else {
             continue;
         };
-        if Path::new(recorded).is_dir() {
+        let target = match resolve_here(recorded) {
             // Nothing to bring in: the folder already works here.
-            continue;
-        }
+            Ok(_) => continue,
+            Err(reason) => reason,
+        };
         let newest = newest_archive(&backups_root.join(&game.id));
         match newest {
             Some(archive) => plan.ready.push(BringItem {
@@ -144,10 +234,7 @@ pub fn plan_bring(games: &[Game], backups_root: &Path) -> BringPlan {
                 game_id: game.id.clone(),
                 game_name: game.name.clone(),
                 recorded: recorded.to_string(),
-                reason: format!(
-                    "SILO has no backup of this game, so there are no saves to copy into \
-                     {recorded}."
-                ),
+                reason: format!("SILO has no backup of this game. {target}"),
             }),
         }
     }

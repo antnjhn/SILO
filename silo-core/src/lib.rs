@@ -21,6 +21,7 @@ pub mod library_write;
 pub mod metadata;
 pub mod paths;
 pub mod persistence;
+pub mod relink;
 pub mod removal;
 pub mod repository;
 pub mod saveguard;
