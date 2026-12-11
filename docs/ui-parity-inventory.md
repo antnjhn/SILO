@@ -619,3 +619,30 @@ The next attempt needs the clip first: the page body must scroll inside a
 1200px column (`scrollable` with a fixed width, or a clipping container) and the
 page content must fit that width, before the top and left edges can be matched.
 Do not move the panel without the clip; the page then draws outside its box.
+
+## Pass 15 — the clip attempt, again reverted
+
+Tried in the order asked: a fixed-width scrollable for the body
+(`page_scroll(content, width)` with `Length::Fixed(width)`), `ui_scale = 1.0`,
+and the measured box (top 141, centred, height 691). Then captured settings and
+statistics.
+
+The clip did not hold. In `i-set5.png` and `i-add5.png` the panel surface still
+reaches x=1536: the header rule runs from the panel's left edge to the window's
+right edge, and the charts still draw past 1200. So the panel's runtime width is
+not the 1200 that `page_width()` returns, or the surface is drawn by something
+outside the clipping container. The 1.0 scale makes the overflow larger, not
+smaller, so it cannot land before the width question is answered.
+
+Reverted. The tree is green at `e53469a`.
+
+### Next step, with a probe
+
+Log the real numbers from the running app before changing the layout again:
+`page_width(viewport)`, `page_area`'s available width, `PageFrame::width`, the
+scrollable's width and the body content's measured width. The screenshots say the
+panel is wider than 1200; the code says it cannot be. One of the two is wrong,
+and guessing again costs a pass each time.
+
+Only after those five numbers agree should the top (141), the centring and the
+scale be applied together.
