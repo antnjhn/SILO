@@ -58,8 +58,10 @@ const PADDING: f32 = 40.0;
 const TITLEBAR_HEIGHT: f32 = 36.0;
 const HEADER_HEIGHT: f32 = 18.0;
 const FOOTER_HEIGHT: f32 = 16.0;
-const LOGO_WIDTH: f32 = 340.0;
-const LOGO_HEIGHT: f32 = 150.0;
+/// The reference logo box measured at 1536×864 is 326×168, so the slot is that
+/// size and the art keeps its own aspect inside it.
+const LOGO_WIDTH: f32 = 326.0;
+const LOGO_HEIGHT: f32 = 168.0;
 /// `#details-actions .action-bar .action-dock-btn` height.
 /// The bar the buttons sit in (`#details-actions > .action-bar`).
 /// `#details-stats` gap.
@@ -980,14 +982,18 @@ fn wheel_wash(viewport: iced::Size, enter: f32) -> Element<'static, Message> {
 /// the accent, vertically centred down the left edge.
 fn category_strip(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     let categories = state.categories();
+    // `.categories-open .category-dot::after { opacity: 1 }`: the labels show
+    // while the category view is up.
+    let open = state.wheel().is_some();
+    // `.category-dot.active` has a two-layer `box-shadow` glow. A 22px soft
+    // accent disc behind the dot stands in for it; Iced has no shadow, so this
+    // is a drawn halo, not a blur.
+    let halo = Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.14);
     let dots = categories
         .iter()
         .enumerate()
         .map(|(index, category)| {
             let active = category == state.category();
-            // `.category-dot.active { background: var(--accent); border-color:
-            // var(--accent) }`. The reference also draws a two-layer accent
-            // glow; Iced has no box-shadow, so the glow is left out.
             let fill = if active {
                 ACCENT
             } else {
@@ -998,7 +1004,7 @@ fn category_strip(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
             } else {
                 Color::from_rgba(1.0, 1.0, 1.0, 0.25)
             };
-            button(
+            let dot: Element<'_, Message> = button(
                 Space::new()
                     .width(Length::Fixed(14.0))
                     .height(Length::Fixed(14.0)),
@@ -1024,17 +1030,52 @@ fn category_strip(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
                 },
                 ..button::Style::default()
             })
-            .into()
+            .into();
+            // A 22px slot keeps the 28px pitch the reference has, and puts the
+            // dot's centre back on `left: 10px + 7px`.
+            let mut slot = Stack::new().push(
+                container(
+                    Space::new()
+                        .width(Length::Fixed(22.0))
+                        .height(Length::Fixed(22.0)),
+                )
+                .style(move |_theme: &Theme| container::Style {
+                    background: active.then_some(Background::Color(halo)),
+                    border: Border {
+                        radius: 11.0.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }),
+            );
+            slot = slot.push(
+                container(dot)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            );
+            let mut item = row![slot.width(Length::Fixed(22.0)).height(Length::Fixed(22.0))]
+                .align_y(Alignment::Center);
+            if open {
+                item = item.push(
+                    text(category.label())
+                        .size(9.0)
+                        .font(crate::ui_font(iced::font::Weight::Bold))
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.7)),
+                );
+            }
+            item.into()
         })
         .collect::<Vec<Element<'_, Message>>>();
 
-    // 14px dots with a 14px gap, `left: 10px`, centred down the window.
-    container(iced::widget::column(dots).spacing(14))
+    // 22px slots with a 6px gap: the reference's 28px pitch and 14px dots.
+    container(iced::widget::column(dots).spacing(6))
         .width(Length::Fixed(viewport.width))
         .height(Length::Fixed(viewport.height))
         .padding(Padding {
             top: (viewport.height - (categories.len() as f32 * 28.0)).max(0.0) / 2.0,
-            left: 10.0,
+            left: 6.0,
             ..Padding::ZERO
         })
         .align_y(Alignment::Start)
@@ -5841,7 +5882,13 @@ fn details<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a,
         top: 26.0,
         ..Padding::ZERO
     });
-    iced::widget::column![stats, dock, instructions(state)]
+    // The reference hint ink is at y=758 and the dock bar ends at y=734, so a
+    // 16px top inset over the 24px gap puts the hint on the measured line.
+    let hint = container(instructions(state)).padding(Padding {
+        top: 16.0,
+        ..Padding::ZERO
+    });
+    iced::widget::column![stats, dock, hint]
         .spacing(24)
         .width(Length::Fixed(metrics.details_width))
         .align_x(Alignment::Start)

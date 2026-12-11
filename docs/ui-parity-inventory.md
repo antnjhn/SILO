@@ -461,12 +461,16 @@ library.
 - **Logo placement — fixed, with numbers.** The reference logo box is y=476..644.
   The Iced logo is drawn 102px above the row bottom (`LOGO_LIFT`), which puts
   its box at y=440..640: 4px from the reference.
-- **Category dot glow.** The active dot now uses the accent fill and border
-  like the reference, and the hover border reaches `rgba(255,255,255,0.5)`.
-  The reference's `box-shadow: 0 0 10px/20px var(--accent-soft)` has no Iced
-  equivalent, so the active dot has no glow.
-- **Category dot labels.** The reference shows `data-label` next to every dot
-  while the category view is open. The Iced strip draws no labels.
+- **Category dot glow — drawn, not blurred.** The active dot now has a 22px
+  accent disc behind it at 14% alpha, standing in for the reference's
+  `box-shadow: 0 0 10px/20px var(--accent-soft)`. Iced has no blur, so the
+  halo is a flat disc.
+- **Category dot labels — shown.** Every dot now shows `Category::label()`
+  (uppercase, 9px, 70% white) to its right while the category view is open,
+  matching `.categories-open .category-dot::after`.
+- **Hint line and logo box — fixed.** The hint gets a 16px top inset over the
+  24px gap to reach the measured y=758. The logo slot is 326×168, the measured
+  reference box, instead of 340×150.
 
 ## Pass 11 — page captures
 
