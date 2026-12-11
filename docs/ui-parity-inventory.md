@@ -31,6 +31,40 @@ titlebar still drags, minimises and restores. Seen on screen: `IsZoomed` is
    Home icon is the slightly dimmer accent white while the other three are
    pure white.
 
+## Seventh pass — motion, measured against the reference CSS
+
+All of this pass is checked at the maximised size only.
+
+1. **Top nav reveal — closed for the slide.** The reference fades the row
+   over 240ms and slides it from -10px over 260ms with
+   `cubic-bezier(0.22, 1, 0.36, 1)`; the wash fades over 280ms. The shell now
+   runs a fade clock and a slide clock, eases the fade with a smoothstep and
+   the slide with cubic-out, and moves the painted row 10px up into place with
+   `float` (its 60px hit boxes stay put). Seen at the maximised size: at 70ms
+   the icons are faint and displaced, at 600ms they are full and in place.
+2. **Wallpaper crossfade — closed for its curve.** The 600ms two-layer fade
+   was already two layers; both opacities now follow
+   `cubic-bezier(0.4, 0, 0.2, 1)` (smoothstep) instead of moving linearly.
+3. **Fallback glow — closed as a radial image.** The reference's
+   `body::before` is one radial gradient; Iced 0.14 can only draw linear ones.
+   The exact stops, 58% radii and 50% 20% centre are rasterised once into
+   `silo-iced/assets/backdrop-glow.png` by `.verify/ui-parity/glow.py` and
+   drawn at the window size under its 400ms opacity. Seen on screen on a game
+   with no wallpaper: the navy halo with dark centre, the statistics and dock
+   on top. Approximation: the breathe scales the image about the window centre
+   rather than 50% 20%, because Iced's `float` paints above every sibling.
+4. **Hold ring release — closed for the rewind.** The ring follows the hold
+   up without lag and rewinds over 200ms when the button is released early,
+   matching the reference's "releasing early rewinds the same animation".
+   Builds and is covered by the hold state tests; not seen mid-rewind on
+   screen.
+
+Still to do in this pass: the 400ms accent cross-fade (the shell has one
+fixed accent, no accent setting), the dock reveal/hide and logo exchange, the
+category rail opening and closing motion, the category wheel spin and page
+transitions, and the hover/pressed rules on nav items, tiles, list rows and
+buttons.
+
 ## Fifth pass — the page sweep, and what it found
 
 Captured with `SILO_DATA_DIR=.verify/ui-parity/data-two` at 1280×720 and at

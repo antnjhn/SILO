@@ -90,14 +90,21 @@ impl Wallpaper {
 
     /// Both layers and their opacity, back to front, ready to draw.
     pub fn layers(&self) -> [(Option<&Handle>, f32); 2] {
+        // `transition: opacity 0.6s cubic-bezier(0.4, 0, 0.2, 1)`: a smooth
+        // in-and-out curve, so both layers ease instead of moving linearly.
+        let eased = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let progress = eased(self.progress);
         let alpha = |index: usize| {
             // An empty layer paints nothing, whatever the fade says.
             if self.layers[index].is_none() {
                 return 0.0;
             }
             match self.incoming {
-                Some(next) if next == index => self.progress,
-                Some(_) if index == self.front => 1.0 - self.progress,
+                Some(next) if next == index => progress,
+                Some(_) if index == self.front => 1.0 - progress,
                 Some(_) => 0.0,
                 None if index == self.front => 1.0,
                 None => 0.0,

@@ -699,6 +699,18 @@ fn clean_optional(value: &str) -> Option<String> {
 /// What the interface can say about the launch that is in flight, or the one
 /// that just ended.
 ///
+/// Move `value` toward `target` by at most `step`, snapping on the last one.
+/// The reference's CSS transitions all work this way on the frame clock.
+fn approach_step(value: f32, target: f32, step: f32) -> f32 {
+    if (value - target).abs() <= step {
+        target
+    } else if value < target {
+        value + step
+    } else {
+        value - step
+    }
+}
+
 /// `Starting` is deliberately not success: it exists only between the request
 /// and the process-creation confirmation. `Playing` can only be reached from a
 /// real identity returned by the platform service.
@@ -946,6 +958,10 @@ pub struct Silo {
     controller: Option<String>,
     /// Progress of a hold-to-delete gesture in `0.0..=1.0`.
     hold: Option<f32>,
+    /// The ring's drawn progress. It follows the hold up immediately and
+    /// rewinds over 200ms when the hold is released, as the reference's
+    /// hover animation does.
+    hold_ring: f32,
     /// When the keyboard's Delete hold started. Frames advance it, so the hold
     /// survives at any refresh rate without a timer runtime.
     keyboard_hold: Option<std::time::Instant>,
@@ -1011,6 +1027,10 @@ pub struct Silo {
     topnav: TopNav,
     /// The bar's reveal progress, 0 hidden to 1 shown.
     nav_fade: f32,
+    /// The bar row's slide progress, 0 at -10px to 1 in place. The reference
+    /// fades the row over 240ms and slides it over 260ms, so the two run on
+    /// their own clocks.
+    nav_slide: f32,
     /// The library order chosen in the navigation's sort control.
     sort: LibrarySort,
     /// The SaveGuard dialog's data while it is open.
@@ -1101,6 +1121,7 @@ impl Silo {
             viewport: iced::Size::new(crate::WINDOW_WIDTH, crate::WINDOW_HEIGHT),
             controller: None,
             hold: None,
+            hold_ring: 0.0,
             keyboard_hold: None,
             window: None,
             pending: None,
@@ -1131,6 +1152,7 @@ impl Silo {
             add: None,
             topnav: TopNav::new(std::time::Instant::now()),
             nav_fade: 0.0,
+            nav_slide: 0.0,
             sort: LibrarySort::Name,
             backup: None,
             transfer: None,
@@ -1243,6 +1265,12 @@ impl Silo {
         self.hold
     }
 
+    /// The ring's drawn progress: the hold itself, or the released ring while
+    /// it rewinds over 200ms.
+    pub fn hold_ring_progress(&self) -> Option<f32> {
+        (self.hold.is_some() || self.hold_ring > 0.0).then_some(self.hold_ring)
+    }
+
     /// What to say about the launch that is in flight, or the last one.
     pub fn launch_status(&self) -> Option<&LaunchStatus> {
         self.launch_status.as_ref()
@@ -1267,6 +1295,11 @@ impl Silo {
     /// The top navigation's reveal progress, 0 hidden to 1 shown.
     pub fn nav_fade(&self) -> f32 {
         self.nav_fade
+    }
+
+    /// The bar row's slide progress, 0 out at -10px to 1 in place.
+    pub fn nav_slide(&self) -> f32 {
+        self.nav_slide
     }
 
     /// The selected library order.
@@ -1477,8 +1510,10 @@ impl Silo {
             || self.halo != self.halo_target()
             || self.wheel.map(|wheel| wheel.animating()).unwrap_or(false)
             || self.keyboard_hold.is_some()
+            || self.hold_ring > 0.0
             || self.topnav.is_open()
             || self.nav_fade > 0.0
+            || self.nav_slide > 0.0
             || self.dock_fill.is_animating();
 
         if animating {
@@ -2296,17 +2331,13 @@ impl Silo {
             }
             Message::Tick => {
                 self.dock_fill.advance(std::time::Instant::now());
-                // The top navigation fades over 350ms and hides itself when
-                // its idle window passes.
-                const NAV_STEP: f32 = 1.0 / 22.0;
+                // The top navigation fades over 240ms, slides over 260ms and
+                // hides itself when its idle window passes.
+                const NAV_FADE_STEP: f32 = 1.0 / 14.4;
+                const NAV_SLIDE_STEP: f32 = 1.0 / 15.6;
                 let target = if self.topnav.is_open() { 1.0 } else { 0.0 };
-                if (self.nav_fade - target).abs() <= NAV_STEP {
-                    self.nav_fade = target;
-                } else if self.nav_fade < target {
-                    self.nav_fade += NAV_STEP;
-                } else {
-                    self.nav_fade -= NAV_STEP;
-                }
+                self.nav_fade = approach_step(self.nav_fade, target, NAV_FADE_STEP);
+                self.nav_slide = approach_step(self.nav_slide, target, NAV_SLIDE_STEP);
                 self.topnav.tick(std::time::Instant::now());
                 // The category rail travels on the same frame clock, closing
                 // the reference's 480ms with a per-frame step.
@@ -2319,6 +2350,14 @@ impl Silo {
                 // `body::before`'s 400ms opacity transition: a twenty-fourth of
                 // the distance each frame, snapping on the last one.
                 self.halo = crate::wallpaper::approach(self.halo, self.halo_target(), 1.0 / 24.0);
+                // The ring follows the hold up without lag and rewinds over
+                // 200ms when it is released early.
+                let hold_target = self.hold.unwrap_or(0.0);
+                if hold_target >= self.hold_ring {
+                    self.hold_ring = hold_target;
+                } else {
+                    self.hold_ring = approach_step(self.hold_ring, hold_target, 1.0 / 12.0);
+                }
                 if let Some(started) = self.keyboard_hold {
                     if self.hold.is_none() {
                         // The gesture was cancelled elsewhere (Back, leaving

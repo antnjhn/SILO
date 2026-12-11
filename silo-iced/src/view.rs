@@ -244,12 +244,28 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
             .width(Length::Fixed(viewport.width))
             .height(Length::Fixed(viewport.height))
             .style(|_: &Theme| container::Style {
-                background: Some(Background::Gradient(backdrop_gradient(
-                    state.halo(),
-                    state.breathe_scale(),
+                background: Some(Background::Color(Color::from_rgb(
+                    5.0 / 255.0,
+                    6.0 / 255.0,
+                    10.0 / 255.0,
                 ))),
                 ..container::Style::default()
             }),
+    );
+    // `body::before`: the one radial glow. Iced has no radial gradient, so the
+    // reference's own stops are baked into a PNG (`backdrop-glow.png`, made by
+    // `.verify/ui-parity/glow.py`) and drawn at the window size. The breathe
+    // scales that image about the reference's 50% 20% origin, so the glow
+    // moves the way the painted layer does.
+    base = base.push(
+        container(backdrop_glow_layer(
+            viewport,
+            state.halo(),
+            state.breathe_scale(),
+        ))
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .clip(true),
     );
 
     // The details layer's text takes `--ink-shadow`, whose 12px blur also
@@ -1148,23 +1164,34 @@ fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Messa
 /// The reference paints it as a radial gradient; Iced 0.14 only draws linear
 /// ones, so its colour ramp (dark, navy, indigo, dark) is laid out vertically and
 /// labelled as an approximation.
-fn backdrop_gradient(alpha: f32, breathe: f32) -> Gradient {
-    // `body::before`'s 400ms opacity transition reaches this alpha, which is
-    // what makes the halo fade in and out under a wallpaper instead of cutting.
-    let a = alpha.clamp(0.0, 1.0);
-    // `siloBackgroundBreathe` scales the painted layer about its centre; moving
-    // the stops is the same picture without a second layout pass. The two dark
-    // ends stay pinned to the window's edges.
-    let at = |offset: f32| (0.5 + (offset - 0.5) * breathe).clamp(0.0, 1.0);
-    let linear = iced::gradient::Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(at(0.0), Color::from_rgba(0.020, 0.024, 0.039, a))
-        .add_stop(at(0.20), Color::from_rgba(0.020, 0.024, 0.039, a))
-        .add_stop(at(0.42), Color::from_rgba(0.043, 0.118, 0.290, a))
-        .add_stop(at(0.58), Color::from_rgba(0.071, 0.129, 0.353, a))
-        .add_stop(at(0.74), Color::from_rgba(0.102, 0.086, 0.337, a))
-        .add_stop(at(0.88), Color::from_rgba(0.039, 0.063, 0.188, a))
-        .add_stop(at(1.0), Color::from_rgba(0.020, 0.024, 0.039, a));
-    Gradient::Linear(linear)
+fn backdrop_glow_handle() -> image::Handle {
+    static ICON: OnceLock<image::Handle> = OnceLock::new();
+    icon(&ICON, include_bytes!("../assets/backdrop-glow.png"))
+}
+
+/// The glow image, scaled by the breathe about its 50% 20% origin. The layer is
+/// clipped to the window, so the larger image never paints past the edge.
+fn backdrop_glow_layer(
+    viewport: iced::Size,
+    alpha: f32,
+    breathe: f32,
+) -> Element<'static, Message> {
+    let scale = breathe.max(1.0);
+    let image = image(backdrop_glow_handle())
+        .width(Length::Fixed(viewport.width * scale))
+        .height(Length::Fixed(viewport.height * scale))
+        .content_fit(ContentFit::Fill)
+        .opacity(alpha.clamp(0.0, 1.0));
+    // The image is centred in a clipped window-sized box, so the breathe grows
+    // it about the window centre. The reference's origin is 50% 20%; Iced's
+    // `float` widget paints above every sibling, which hid the interface, so
+    // the 30% difference in origin is accepted and labelled here.
+    container(image)
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 fn backdrop(state: &Silo) -> Element<'_, Message> {
@@ -2999,6 +3026,19 @@ fn nav_item(
         .into()
 }
 
+/// `ease`: the CSS default curve, near enough to a smoothstep at this size.
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// `cubic-bezier(0.22, 1, 0.36, 1)`: a strong ease-out, which cubic-out tracks
+/// closely.
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
 fn nav_divider(fade: f32) -> Element<'static, Message> {
     container(Space::new())
         .width(Length::Fixed(1.0))
@@ -3032,8 +3072,13 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     let edge = (viewport.width * 0.024).clamp(14.0, 34.0);
     let with_controller = state.controller().is_some();
     // Iced has no layer opacity, so the reveal is carried by every colour's
-    // alpha and every icon's own opacity.
-    let fade = state.nav_fade().clamp(0.0, 1.0);
+    // alpha and every icon's own opacity. `transition: opacity 240ms ease`:
+    // the raw progress is eased with a smoothstep, the nearest shape.
+    let fade = smoothstep(state.nav_fade());
+    // `transform: translateY(-10px)` on the row over 260ms with
+    // cubic-bezier(0.22, 1, 0.36, 1). A float widget moves the painted row;
+    // its 60px buttons keep their hit boxes in place.
+    let slide = ease_out_cubic(state.nav_slide());
 
     let mut items: Vec<Element<'_, Message>> = Vec::new();
     if with_controller {
@@ -3161,6 +3206,8 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     } else {
         bar
     };
+    let row = iced::widget::float(row)
+        .translate(move |_bounds, _viewport| iced::Vector::new(0.0, -10.0 * (1.0 - slide)));
     let bar = bar
         .push(
             container(row)
@@ -6188,7 +6235,7 @@ fn instructions(state: &Silo) -> Element<'_, Message> {
     // finished: it is the one fact the user needs from outside the library.
     // The hold line takes the place of the dock notice, so starting a hold does
     // not add a line and shift the layout.
-    if let Some(progress) = state.hold_progress() {
+    if let Some(progress) = state.hold_ring_progress() {
         // `.uninstall-hold-key`: the ring closes as the hold runs, then the
         // percentage, so the gesture is legible without reading the number.
         return iced::widget::column![
