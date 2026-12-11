@@ -240,6 +240,11 @@ fn titlebar_control(
 pub fn view(state: &Silo) -> Element<'_, Message> {
     let viewport = state.viewport();
     let metrics = Metrics::for_viewport(viewport);
+    if std::env::var("SILO_PROBE").as_deref() == Ok("frame") {
+        use std::sync::atomic::Ordering;
+        PROBE_W.store(viewport.width.to_bits(), Ordering::Relaxed);
+        PROBE_H.store(viewport.height.to_bits(), Ordering::Relaxed);
+    }
 
     // Every layer is pinned to the exact viewport. A `Fill` child of a `Stack`
     // measures against unbounded space, which made `Cover` scale the wallpaper
@@ -3812,10 +3817,44 @@ struct PageFrame<'a> {
     footer_right: Element<'a, Message>,
 }
 
+/// The viewport as the probe sees it, so a `PageFrame` can print the sizes
+/// without carrying the window size through every page function.
+static PROBE_W: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static PROBE_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// `SILO_PROBE=frame`: print the widths every page layout uses. Iced has no
+/// post-layout hook, so the measured size comes from the capture; these are
+/// the numbers the view hands to the layout.
+fn frame_probe(title: &str, scale: f32, width: f32, pad: f32, viewport: iced::Size) {
+    if std::env::var("SILO_PROBE").as_deref() != Ok("frame") {
+        return;
+    }
+    let side = (viewport.width * 0.02).clamp(16.0, 32.0);
+    eprintln!(
+        "frame title={title:?} viewport={:?} ui_scale={scale} page_width={} area_inner={} panel_width={} pad={} body_width={}",
+        viewport,
+        (viewport.width - side * 2.0).min(PAGE_MAX_WIDTH),
+        viewport.width - side * 2.0,
+        width,
+        pad,
+        (width - pad * 2.0).max(0.0),
+    );
+}
+
 impl<'a> PageFrame<'a> {
     fn into_element(self) -> Element<'a, Message> {
         let scale = self.scale;
         let pad = 40.0 * scale;
+        frame_probe(
+            self.title,
+            scale,
+            self.width,
+            pad,
+            iced::Size::new(
+                f32::from_bits(PROBE_W.load(std::sync::atomic::Ordering::Relaxed)),
+                f32::from_bits(PROBE_H.load(std::sync::atomic::Ordering::Relaxed)),
+            ),
+        );
 
         let mut head_line: Vec<Element<'a, Message>> = vec![
             iced::widget::column![

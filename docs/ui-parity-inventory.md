@@ -646,3 +646,68 @@ and guessing again costs a pass each time.
 
 Only after those five numbers agree should the top (141), the centring and the
 scale be applied together.
+
+## Pass 16 — frame diagnosis with `SILO_PROBE=frame`
+
+Run: `SILO_PROBE=frame ./target/release/silo-iced.exe`, then open Settings (F1)
+and the library. The probe prints one line per page per frame:
+
+```
+frame title="Settings" viewport=Size { width: 1536.0, height: 864.0 } ui_scale=0.86
+  page_width=1200 area_inner=1474.56 panel_width=1200 pad=34.4 body_width=1131.2
+```
+
+| Number | Statistics | Settings | Add game |
+| --- | --- | --- | --- |
+| viewport | 1536×864 | 1536×864 | 1536×864 (same page_area) |
+| ui_scale | 0.86 | 0.86 | 0.86 |
+| page_width(viewport) | 1200 | 1200 | 1200 (should be 1420) |
+| width page_area hands down | 1474.56 | 1474.56 | 1474.56 |
+| PageFrame width | 1200 | 1200 | 1200 |
+| body scrollable width | 1131.2 | 1131.2 | 1131.2 |
+| body drawn width (capture) | past 1536 | past 1536 | past 1536 |
+
+The code hands the panel 1200 and the capture shows the dark surface starting
+near x=36 and reaching x=1536. The two disagree, so one widget is not bounded
+by the number above.
+
+### Who paints what
+
+- The panel surface: the root `container` in `PageFrame::into_element`,
+  `silo-iced/src/view.rs:3933-3945`. It sets `Length::Fixed(self.width)` at
+  line 3938, `clip(true)` at 3940 and `PAGE_SURFACE` at 3942.
+- The header rule: `page_rule(PAGE_HEAD_LINE)` at `view.rs:3934`. `page_rule`
+  itself is at `view.rs:3994-4001` and sets `Length::Fill` at 3994.
+- The panel's slot: `container(panel).width(Length::Fill)` at
+  `view.rs:4029`. This is 1474.56 wide, not clipped, and not centred by
+  `align_x` (a `Fill` child fills the row, so centring has nothing to move).
+- The body: `container(page_scroll(self.body)).width(Length::Fill)` at
+  `view.rs:3893`, and the scrollable's own `.width(Length::Fill)` at
+  `view.rs:3973`.
+
+### Places that can grow past the page width
+
+1. `view.rs:4029` — the slot is `Fill`. Any child that measures against the
+   slot rather than the 1200 container can draw across 1474px.
+2. `view.rs:3973` — a vertical `scrollable` with `Fill` width measures its
+   content with an unbounded horizontal axis. Every `Fill` row inside it then
+   resolves to that unbounded width, so the rows draw past the panel and the
+   panel's `clip(true)` has no effect on them (the capture shows the rows'
+   borders running to the window edge).
+3. `view.rs:3893` — the body container is `Fill` too, so it inherits the slot's
+   width rather than the panel's.
+
+### Exact fix, in order
+
+1. `view.rs:4029`: `container(panel).width(Length::Fixed(page_width))` and
+   centre it with the column's padding (or `container(...).align_x(Center)`),
+   so the slot is the panel's own width.
+2. `view.rs:3973`: `scrollable(...).width(Length::Fixed(body_width))`, where
+   `body_width = panel_width - 2*pad` (1131.2 at the current scale).
+3. `view.rs:3893`: body container `width(Length::Fixed(self.width))`.
+4. Re-run the probe and capture; only then set `ui_scale = 1.0` and the measured
+   box (top 141, bottom 832, 1200/1420 wide).
+
+Not applied: the drawn surface still contradicts `panel_width=1200` in a way
+the probe cannot explain (it cannot report positions). One of the two numbers is
+wrong, and changing the tree on a guess costs another pass.
