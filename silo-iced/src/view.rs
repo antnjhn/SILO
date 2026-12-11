@@ -5549,13 +5549,11 @@ fn library(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
         }
     };
 
-    // The group hugs the bottom of a box whose height is known, so it is placed
-    // from the bottom edge up. Estimating the free space from the top instead
-    // left the instructions and the hints outside the window.
-    // Placement is a fixed offset from the top, clamped so the whole group always
-    // fits. Both a `Fill` height and a `Fill` spacer inside this column measured
-    // against more room than the window has, which drew the dock and the hints
-    // below the bottom edge; fixed spacers cannot overshoot.
+    // `#details-panel` is bottom-anchored: `justify-content: flex-end` with a
+    // 60px bottom inset. The row's top is therefore the window height less that
+    // inset and the block's own height, not a share of the free space from the
+    // top. The estimate is the statistics, the 24px gaps, the dock's 26px top
+    // padding, the 56px bar and the hint line.
     iced::widget::column![
         Space::new()
             .width(Length::Fill)
@@ -5807,8 +5805,15 @@ fn details<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a,
     .align_y(Alignment::Start)
     .width(Length::Fixed(metrics.details_width));
 
-    iced::widget::column![stats, dock(state, metrics), instructions(state)]
-        .spacing(16)
+    // `#details-content { gap: 24px }`, and `#details-actions` carries
+    // `padding-top: var(--rail-block-gap, 26px)` on top of that gap. Both were
+    // 16px here, which put the whole block about 40px lower than the reference.
+    let dock = container(dock(state, metrics)).padding(Padding {
+        top: 26.0,
+        ..Padding::ZERO
+    });
+    iced::widget::column![stats, dock, instructions(state)]
+        .spacing(24)
         .width(Length::Fixed(metrics.details_width))
         .align_x(Alignment::Start)
         .into()

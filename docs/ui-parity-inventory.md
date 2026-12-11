@@ -422,3 +422,43 @@ Launch and Edit, and at 500ms it rests on Edit. The 60ms frame is the travel on
 the record. To take one: open Details, press Right, and grab the
 window about 150ms later. A frame between two parts shows the layer straddling
 the 2px gap; that is the travelling accent, not a per-button fill.
+
+## Pass 10 — the reference build and the page-by-page comparison
+
+The reference is now built from the commit itself, not from the working tree:
+`git worktree add .verify/ref-tauri 74984cf`, then a release build with
+`CARGO_TARGET_DIR=.verify/ref-target`. The binary is
+`.verify/ref-target/release/silo.exe`; the main checkout and its `target/` are
+untouched. Both shells run fullscreen at 1536×864, read-only on the real
+library.
+
+### Checked and matching
+
+- **Rail.** The focused logo on the left alignment line, the others faint and
+  receding, no top nav, no footer hints, the category dots at the left edge and
+  the small `c` at the bottom left are in both captures.
+- **Category dots exist in the reference.** `#categories-panel` is empty in
+  `index.html`; `app.js`/`library.js` fill it with `.category-dot` elements
+  that carry `data-index`, `data-label` and `active`. The CSS at
+  `style.css` ~904 gives the active dot the accent fill and a glow, and the
+  hover state a `rgba(255,255,255,0.35)` fill. The dots are not a leftover.
+
+### Fixed
+
+- **Details spacing.** `#details-content` uses `gap: 24px` and
+  `#details-actions` adds `padding-top: var(--rail-block-gap, 26px)`. The
+  column used 16px for both, so the dock sat too close to the statistics. The
+  column now uses 24px and the dock a 26px top inset.
+
+### Still different
+
+- **Details vertical placement.** The reference bottom-anchors
+  `#details-panel` (`justify-content: flex-end`, `padding-bottom: 60px`), so
+  the statistics sit about 560px from the top at 864px. The Iced row is placed
+  from the top with `metrics.row_top`, and the block lands about 40px lower.
+  Bottom-anchoring needs the block's measured height, which the view does not
+  have; a fixed estimate put the row off-screen in one attempt. Left as an
+  open difference rather than a guess.
+- **Category dot colour.** The reference active dot is the accent with a
+  `0 0 10px/20px var(--accent-soft)` glow and a hover fill; the Iced dot is a
+  flat light fill. Not changed in this pass.
