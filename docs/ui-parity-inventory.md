@@ -510,3 +510,49 @@ where the reference is at y=90. Not changed this pass.
 Iced captured (`i-stats2.png`): panel at x=18, y=66; title 22px; segmented
 Overall / Game stats; four cards; two bar charts. The reference page was not
 reached in this pass, so no comparison is recorded.
+
+## Pass 12 — reference pages from the renderer itself
+
+The Tauri window stayed on its Add page: the page is a modal (`#modal-overlay`)
+and the route memory is in WebView2 `localStorage` under
+`%LOCALAPPDATA%\com.silo.launcher\EBWebView`, which `SILO_DATA_DIR` does not
+move. A fresh `WEBVIEW2_USER_DATA_FOLDER` did not change it either (Tauri sets
+its own data directory).
+
+The renderer route works and is now the capture method:
+
+1. `git archive 74984cf src/renderer` into a temp folder.
+2. `stub.js` defines `window.__TAURI__` (`invoke`, `event.listen`,
+   `core.convertFileSrc`) and answers `get_games`, `get_settings`,
+   `list_sessions`, `get_discovery_state` and the quiet commands from copies of
+   the library JSON in `data/`.
+3. `python -m http.server 8766` serves the folder; Chrome headless takes the
+   capture at 1536×864 with `?page=stats|settings|import`.
+
+This is read-only: it reads copies. No file under `%APPDATA%\com.silo.launcher`
+is written. The library JSON came from `%APPDATA%\silo-ref-copy`, a copy.
+
+Reference pages captured this way: home, statistics, settings, add game.
+They render with Anton's real data (26h 58m, 23 sessions, Cyberpunk 2077).
+
+### Page panel geometry — two different numbers
+
+- Headless renderer at a 1536px CSS viewport: page panel x=82, y=72, width
+  1284, height 728.
+- The Tauri window at 1536×864 physical: add-game panel x=118, y=90.
+
+The vertical ratio is exactly 1.25 (72→90), which is the display scale on this
+machine (120 DPI). The Tauri WebView lays out in CSS pixels and scales by 1.25;
+the Iced shell lays out and draws 1:1 at 1536×864 (`state.viewport()` reports
+1536×864 with 120 DPI). That is the likely cause of the general size difference
+on every page, and it needs one decision: render Iced at the 1.25 scale, or
+accept 1:1 and compare against the renderer at a 1228.8×691.2 CSS viewport.
+Not changed in this pass.
+
+### Add-game workflows — blocked, with the reason
+
+**Browse for .exe**, **Scan folder** and **Find on this PC** are real reference
+features (`pick_exe`, `pick_save_folder`, `discover_games`). The Iced shell has
+no file dialog at all: no dialog crate is in the workspace, and `silo-platform`
+has no picker. Each needs a platform API (a native file/folder picker), a core
+rule for the result, and a test. They are not stubbed with dead buttons.
