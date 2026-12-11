@@ -282,7 +282,10 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
     // The navigation sits above the content but below a dialog: it is an
     // overlay, so revealing it never reflows the artwork. Fully hidden it is left
     // out of the tree entirely, otherwise its buttons would still take clicks.
-    if state.nav_fade() > 0.0 {
+    // A page route owns the window (`body.page-open`), so the bar is not drawn
+    // over Settings, Statistics or the Add game page; it returns with the
+    // library.
+    if state.nav_fade() > 0.0 && state.route() == Route::Library {
         base = base.push(topnav(state, viewport));
     }
 

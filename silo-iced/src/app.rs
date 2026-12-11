@@ -1532,7 +1532,9 @@ impl Silo {
     /// first press reveals the bar and takes Home, as the reference's
     /// `revealNavAndFocus` does.
     fn focus_bar(&mut self, delta: i32) -> Task<Message> {
-        if self.nav.is_modal_open() {
+        // The bar belongs to the library. A page route owns the window, so the
+        // shoulder and E do nothing there, as in the reference.
+        if self.nav.is_modal_open() || self.nav.route() != Route::Library {
             return Task::none();
         }
         let count = 4;
