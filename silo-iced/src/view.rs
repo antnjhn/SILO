@@ -3844,7 +3844,9 @@ where
         if std::env::var("SILO_PROBE").as_deref() == Ok("frame") {
             eprintln!("probe[{}] limits={:?}", self.0, limits.max());
         }
-        iced::advanced::layout::Node::new(iced::Size::new(0.0, 0.0))
+        // A 1×1 node: a zero-size widget is laid out but never drawn, and the
+        // draw line is where the real bounds come from.
+        iced::advanced::layout::Node::new(iced::Size::new(1.0, 1.0))
     }
 
     fn draw(

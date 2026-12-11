@@ -763,3 +763,38 @@ next step is outside the length model: isolate the surface — draw the settings
 page with the panel's background and border removed, one level at a time, and
 see which layer still paints to x=1536. That names the paint source without
 guessing at lengths.
+
+## Pass 19 — the probe's draw runs: the panel is the right width, in the wrong place
+
+Command (repeatable):
+
+```
+cargo build --release -p silo-iced --features iced/debug
+SILO_PROBE=frame ./target/release/silo-iced.exe
+```
+
+The probe is 1×1 now; a zero-size widget is laid out but never drawn, which is
+why pass 18 had no draw line. With the draw line, settings reports:
+
+```
+probe[panel] limits=Size { width: 1200.0, height: 707.92 }
+probe[panel] bounds=Rectangle { x: 30.72, y: 124.08, width: 1.0, height: 1.0 }
+probe[panel] position=Point { x: 30.72, y: 124.08 }
+probe[panel] clip=Rectangle { x: 30.72, y: 124.08, width: 1200.0, height: 707.92 }
+```
+
+So the panel's content box is **1200 wide at x=30.72**, not wider. It ends at
+1230.72. The dark that reaches x=1535 in the capture is the window backdrop, not
+the panel surface: the surface constant has one use, and the panel's clip is
+1200 wide at 30.72.
+
+The real fault is the **position**: the panel starts at 30.72 because
+`page_area` puts it in a `Fill` slot with side padding; the reference starts it
+at 169 (a centred 1198 panel). Centring the slot is the whole fix for the left
+edge. The earlier capture after that change (i-set7) moved the left edge to
+x≈214, which is 168 + pad 40: the panel's border is there, and the dark left of
+168 that looked like panel was backdrop.
+
+What this does not yet settle: the settings content's right edge (the scrollbar
+sits near x=1460 in the debug capture), which needs one capture with the panel
+centred and the slot fixed, plus the statistics page.
