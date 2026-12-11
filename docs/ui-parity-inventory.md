@@ -556,3 +556,40 @@ features (`pick_exe`, `pick_save_folder`, `discover_games`). The Iced shell has
 no file dialog at all: no dialog crate is in the workspace, and `silo-platform`
 has no picker. Each needs a platform API (a native file/folder picker), a core
 rule for the result, and a test. They are not stubbed with dead buttons.
+
+## Pass 13 — the scale decision
+
+The 1.25 scale was tried and reverted. Evidence, measured on the renderer at a
+1536×864 CSS viewport:
+
+- The statistics panel is x=169..1366, width 1198 (`min(1200px, 100%)`,
+  centred), starting at y=86 and ending at y=800.
+- The add-game panel is `min(1420px, 100%)`, so 1420 wide at x=58, same y=86.
+
+At a 1228.8×691.2 CSS viewport the add panel is a different shape: it is
+vertically centred (y=142..672, 530 tall) with the whole form shorter. The Tauri
+window at 1536×864 physical shows the tall form (panel from about y=90 to 800),
+so its WebView lays out at 1536×864 CSS and the 1.25 theory does not hold. The
+shell stays 1:1. `state.viewport()` reports 1536×864 and that matches the Tauri
+layout.
+
+`iced::Application::scale_factor` exists and would apply the display scale
+(`silo_platform::display::primary().scale_factor`), but it is not used.
+
+### Page boxes still to apply
+
+The Iced `page_area` still insets the panel by `PADDING + 60 + 28` from the
+top (128) and `2vw` from the sides, so the panel sits at about x=31, y=128
+against the reference's x=168, y=86 (statistics and settings) or x=58, y=86
+(add game, 1420 wide). A first attempt at the new insets was reverted before
+committing: the settings capture showed the panel at x=150 and the footer and
+right edge were clipped, so the change needs to be made with the panel width
+centred properly, not in one edit at the end of a pass.
+
+### Add-game pickers
+
+`rfd` is already a dependency and `artpicker.rs` uses `rfd::FileDialog`, so
+"Browse for .exe" can reuse it: a `pick_exe` message that runs the dialog with
+a `.exe` filter and stores the path in the draft. **Scan folder** and **Find on
+this PC** need a rule in `silo-core` (which folders to scan, how a save folder
+is matched) plus tests. Neither exists yet.

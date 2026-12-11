@@ -105,6 +105,12 @@ pub fn run() -> iced::Result {
     };
 
     iced::application(Silo::boot, Silo::update, view::view)
+        // The reference lays out at the window's own CSS size: the headless
+        // renderer at a 1536×864 viewport puts the statistics panel at x=168,
+        // 1200 wide, and the Tauri window at 1536×864 physical shows the same
+        // box. A 1.25 scale would make it 1200×1.25 wide and move it to y=177,
+        // which the Tauri capture does not show. So the shell stays 1:1 and no
+        // display scale is applied.
         .title(APP_TITLE)
         .font(include_bytes!("../assets/fonts/inter-400.ttf").as_slice())
         .font(include_bytes!("../assets/fonts/inter-500.ttf").as_slice())
