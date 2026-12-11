@@ -30,6 +30,8 @@ pub const PART_H: f32 = 44.0;
 pub const GAP_DELETE: f32 = 22.0;
 /// `OVERSCALE` in `dockfill.js`: the layer is wider than its control each side.
 pub const OVERSCALE: f32 = 4.0;
+/// The chevron that stands in for the parts the budget cannot hold.
+pub const AFFORDANCE: f32 = 26.0;
 
 /// A part's horizontal padding (`padding: 0 14px`), its glyph and the gap after it.
 const PAD_X: f32 = 14.0;
@@ -57,12 +59,39 @@ pub fn parts<'a>(labels: impl IntoIterator<Item = &'a str>) -> [f32; 4] {
 
 /// The bar's width: padding, the parts, five gaps, the divider and the star.
 pub fn bar_width(parts: &[f32; 4]) -> f32 {
-    PAD * 2.0 + parts.iter().sum::<f32>() + GAP * 5.0 + DIVIDER_W + TILE + GAP_DELETE + TILE
+    bar_width_for(parts, parts.len(), false)
+}
+
+/// The bar's width with `count` parts drawn, and the chevron when `more`.
+pub fn bar_width_for(parts: &[f32; 4], count: usize, more: bool) -> f32 {
+    let used: f32 = parts.iter().take(count).sum();
+    if more {
+        PAD * 2.0 + used + GAP * count as f32 + AFFORDANCE
+    } else {
+        PAD * 2.0 + used + GAP * 5.0 + DIVIDER_W + TILE
+    }
+}
+
+/// How many labelled parts fit in `budget`, and whether the rest are hidden.
+///
+/// The bar is laid out left to right against the budget. A part that would
+/// cross the right edge is not drawn at all: the chevron takes its place, so
+/// nothing is ever cut in half.
+pub fn fit(parts: &[f32; 4], budget: f32) -> (usize, bool) {
+    if bar_width(parts) <= budget {
+        return (parts.len(), false);
+    }
+    for count in (0..parts.len()).rev() {
+        if bar_width_for(parts, count, true) <= budget {
+            return (count, true);
+        }
+    }
+    (0, true)
 }
 
 /// The whole dock: the bar, the 22px gap and the delete tile.
 pub fn dock_width(parts: &[f32; 4]) -> f32 {
-    bar_width(parts)
+    bar_width(parts) + GAP_DELETE + TILE
 }
 
 /// Where focus `index` puts the accent layer, as `(left, width)`. The delete
@@ -236,6 +265,30 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_budget_keeps_every_part() {
+        let widths = labels();
+        assert_eq!(fit(&widths, 558.0), (4, false));
+        assert_eq!(bar_width_for(&widths, 4, false), bar_width(&widths));
+    }
+
+    #[test]
+    fn a_narrow_budget_hides_the_tail_and_shows_the_chevron() {
+        let widths = labels();
+        let (visible, more) = fit(&widths, 378.0);
+        assert!(more);
+        assert!(visible < 4);
+        assert!(bar_width_for(&widths, visible, true) <= 378.0);
+        // The next part would not fit, so it is not drawn at all.
+        assert!(bar_width_for(&widths, visible + 1, true) > 378.0);
+    }
+
+    #[test]
+    fn the_dock_adds_the_gap_and_the_tile() {
+        let widths = labels();
+        assert_eq!(dock_width(&widths), bar_width(&widths) + GAP_DELETE + TILE);
+    }
+
+    #[test]
     fn auto_width_follows_the_label() {
         assert!(auto_width("Edit") >= PART_MIN);
         assert!(auto_width("Restore") > auto_width("Edit"));
@@ -253,10 +306,13 @@ mod tests {
         }
         assert_eq!(geometry(4, &widths).map(|box_| box_.1), Some(TILE + 8.0));
         assert_eq!(geometry(5, &widths), None, "the delete tile has no box");
-        assert_eq!(dock_width(&widths), bar_width(&widths));
-        // The delete tile's own width is inside the bar, so it cannot be clipped.
+        // The delete tile sits outside the clipped bar: the bar, the 22px gap,
+        // then the tile.
+        assert_eq!(dock_width(&widths), bar_width(&widths) + GAP_DELETE + TILE);
+        // The star is the bar's last box, so it ends inside the clip.
         assert!(
-            geometry(4, &widths).expect("the star box").0 + TILE + GAP_DELETE < bar_width(&widths)
+            geometry(4, &widths).expect("the star box").0 + TILE
+                <= bar_width(&widths) - PAD + 0.001
         );
     }
 

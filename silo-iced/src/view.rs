@@ -5742,11 +5742,50 @@ fn details_scrim_gradient() -> Gradient {
     Gradient::Linear(gradient)
 }
 
-fn dock(state: &Silo, _metrics: Metrics) -> Element<'_, Message> {
-    // `#details-actions` is `grid-template-columns: max-content max-content`:
-    // the bar hugs its parts, and the delete tile sits 22px past the last one.
-    // The row is drawn as one bar so no sibling can clip the tile.
-    container(dock_bar(state)).into()
+/// What the details column has left for the bar once the 22px gap and the
+/// delete tile are taken out. The bar is clipped to this, so nothing can draw
+/// past the column.
+fn dock_budget(details_width: f32) -> f32 {
+    (details_width - crate::dockfill::GAP_DELETE - crate::dockfill::TILE).max(0.0)
+}
+
+fn dock(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
+    // `#details-actions` is `grid-template-columns: max-content max-content`
+    // with `overflow: hidden`: the bar hugs the parts that fit its budget, and
+    // the delete tile sits 22px past it, outside the clipped box. A part that
+    // would cross the right edge is not drawn at all; the chevron takes its
+    // place, so nothing is ever cut in half.
+    let budget = dock_budget(metrics.details_width);
+    let widths = dock_parts();
+    let (visible, more) = crate::dockfill::fit(&widths, budget);
+    let width = crate::dockfill::bar_width_for(&widths, visible, more).min(budget);
+    if std::env::var("SILO_PROBE").as_deref() == Ok("dock") {
+        let _ = std::fs::write(
+            std::env::temp_dir().join("silo-probe-dock.txt"),
+            format!(
+                "details={:.1} budget={:.1} parts={:?} visible={visible} more={more} width={width:.1}",
+                metrics.details_width, budget, widths
+            ),
+        );
+    }
+
+    let bar = container(dock_bar(state, &widths, visible, more, width))
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(crate::dockfill::BAR_H))
+        .clip(true);
+
+    let delete = container(delete_button(state))
+        .width(Length::Fixed(crate::dockfill::TILE))
+        .height(Length::Fixed(crate::dockfill::TILE))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center);
+
+    container(
+        row![bar, delete]
+            .spacing(crate::dockfill::GAP_DELETE)
+            .align_y(Alignment::Center),
+    )
+    .into()
 }
 
 /// `.action-bar` with its one travelling accent layer.
@@ -5754,9 +5793,13 @@ fn dock(state: &Silo, _metrics: Metrics) -> Element<'_, Message> {
 /// The part widths come from `dockfill::parts`, the same array the layer's
 /// offsets are computed from, so the accent can only ever land on a part's own
 /// box.
-fn dock_bar(state: &Silo) -> Element<'_, Message> {
-    let widths = dock_parts();
-    let width = crate::dockfill::bar_width(&widths);
+fn dock_bar<'a>(
+    state: &'a Silo,
+    widths: &[f32; 4],
+    visible: usize,
+    more: bool,
+    width: f32,
+) -> Element<'a, Message> {
     let height = crate::dockfill::BAR_H;
 
     let surface = container(Space::new().width(Length::Fill).height(Length::Fill))
@@ -5784,7 +5827,8 @@ fn dock_bar(state: &Silo) -> Element<'_, Message> {
 
     let mut layers = Stack::new().push(surface);
     let fill = state.dock_fill();
-    if fill.visible() {
+    // A hidden part has no box on screen, so its accent is not drawn either.
+    if fill.visible() && fill.left() + fill.width() <= width + 0.5 {
         let accent = container(Space::new().width(Length::Fill).height(Length::Fill))
             .width(Length::Fixed(fill.width()))
             .height(Length::Fixed(crate::dockfill::PART_H))
@@ -5807,7 +5851,7 @@ fn dock_bar(state: &Silo) -> Element<'_, Message> {
             .align_y(Alignment::Center),
         );
     }
-    layers = layers.push(strip(state, width, height, &widths));
+    layers = layers.push(strip(state, width, height, widths, visible, more));
 
     container(
         layers
@@ -5819,28 +5863,40 @@ fn dock_bar(state: &Silo) -> Element<'_, Message> {
     .into()
 }
 
-/// The bar's six parts in one row, each in the fixed box the layer's maths used.
-fn strip<'a>(state: &'a Silo, width: f32, height: f32, widths: &[f32; 4]) -> Element<'a, Message> {
+/// The chevron that stands in for the parts the budget cannot hold.
+fn dock_more() -> Element<'static, Message> {
+    container(text("\u{203a}").size(20.0).color(MUTED))
+        .width(Length::Fixed(crate::dockfill::AFFORDANCE))
+        .height(Length::Fixed(crate::dockfill::PART_H))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// The bar's parts in one row, each in the fixed box the layer's maths used.
+///
+/// Only the parts that fit the budget are drawn. When the rest are hidden the
+/// chevron closes the row instead of the divider and the star.
+fn strip<'a>(
+    state: &'a Silo,
+    width: f32,
+    height: f32,
+    widths: &[f32; 4],
+    visible: usize,
+    more: bool,
+) -> Element<'a, Message> {
     let mut parts: Vec<Element<'_, Message>> = DockAction::LABELLED
         .iter()
+        .take(visible)
         .enumerate()
         .map(|(index, action)| slot(dock_button(*action, state), widths[index], height))
         .collect();
-    parts.push(slot(action_divider(), crate::dockfill::DIVIDER_W, height));
-    parts.push(slot(favourite_button(state), crate::dockfill::TILE, height));
-    // The reference keeps 22px between the star and the delete tile; the row's
-    // own 2px spacing is already there, so the slot carries the other 20px.
-    let gap_before_delete = crate::dockfill::GAP_DELETE - crate::dockfill::GAP;
-    parts.push(slot(
-        container(delete_button(state)).padding(Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: gap_before_delete,
-        }),
-        crate::dockfill::TILE + gap_before_delete,
-        height,
-    ));
+    if more {
+        parts.push(slot(dock_more(), crate::dockfill::AFFORDANCE, height));
+    } else {
+        parts.push(slot(action_divider(), crate::dockfill::DIVIDER_W, height));
+        parts.push(slot(favourite_button(state), crate::dockfill::TILE, height));
+    }
 
     container(
         row(parts)
