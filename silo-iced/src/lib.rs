@@ -32,6 +32,7 @@ pub mod persistence;
 pub mod prompt;
 pub mod rail;
 pub mod removal;
+pub mod scrollto;
 pub mod settings;
 pub mod stats;
 pub mod storeimport;

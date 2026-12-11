@@ -1510,8 +1510,14 @@ impl Silo {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         // The accent layer follows the dock's focus, so it is re-pointed after
         // whatever the message did, wherever the focus moved from.
+        let row_before = self.settings.row;
         let task = self.update_inner(message);
         self.sync_dock_fill();
+        // `js/pagescroll.js`: the page list follows the focused row, so the pad
+        // can reach a row that is below the fold and still see it.
+        if self.nav.route() == Route::Settings && self.settings.row != row_before {
+            return Task::batch([task, crate::scrollto::into_view(self.settings.row)]);
+        }
         task
     }
 

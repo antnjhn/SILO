@@ -23,6 +23,9 @@ iced = { version = "0.14", default-features = false, features = [
     # needs a time backend. `tokio` is iced's own standard one, and it replaces
     # `thread-pool` as the executor, so both are not enabled together.
     "tokio",
+    # The page list scrolls its focused row into view, which needs the widget
+    # tree operation API.
+    "advanced",
 ] }
 
 # The library domain and its on-disk JSON, shared with the Tauri application.

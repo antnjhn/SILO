@@ -3740,6 +3740,7 @@ fn page_scroll<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
     };
 
     iced::widget::scrollable(content)
+        .id(iced::widget::Id::new(crate::scrollto::PAGE_SCROLL))
         .width(Length::Fill)
         .height(Length::Fill)
         .style(
@@ -3793,7 +3794,12 @@ fn page_area<'a>(
         Space::new()
             .width(Length::Fill)
             .height(Length::Fixed(28.0 * scale)),
-        panel,
+        // The panel gets the height the window has left. Left to `Fill` inside
+        // this column it took its content's height, so the body never became a
+        // scroll region: the list was clipped and could not move.
+        container(panel).width(Length::Fill).height(Length::Fixed(
+            (viewport.height - PADDING - 60.0 - 28.0 * scale - 32.0).max(240.0),
+        )),
     ]
     .padding(Padding {
         right: side,
@@ -5038,7 +5044,14 @@ fn settings_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, 
             column.push(settings_group_title(heading, scale));
         }
         let focused = index == settings.row;
-        column.push(settings_row(settings, index, *row, focused, scale));
+        // The row carries an id so the page can scroll it into view when the
+        // focus moves below the fold.
+        column.push(
+            container(settings_row(settings, index, *row, focused, scale))
+                .id(crate::scrollto::row_id(index))
+                .width(Length::Fill)
+                .into(),
+        );
     }
 
     // The reference keeps a status line down here; the Save row it also had is
