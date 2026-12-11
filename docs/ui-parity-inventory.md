@@ -53,12 +53,26 @@ Scope: `silo-iced` against the Tauri/WebView shell at reference commit
    would need the field to be painted by the shell, which is a rewrite of the
    keyboard, not a patch. The keys still insert at the end and Delete removes the
    last character.
-5. **24s wallpaper breathe — open, not started.**
-   It needs a timed subscription that ticks while a game is on screen and stops
-   when nothing is open or the window is hidden, plus a wash that moves over 24
-   seconds without reloading the wallpaper. Not attempted: the piece was spent on
-   the scan and the dialog, and a start here could not have been checked over a
-   full cycle.
+5. **24s wallpaper breathe — closed.** `silo-iced/src/breathe.rs` holds the
+   reference's loop: one leg is 24s, the halo grows from 1 to 1.12 and back
+   (`infinite alternate`), eased with smoothstep in place of the reference's
+   `cubic-bezier(0.45, 0, 0.55, 1)`. A timed subscription
+   (`iced::time::every`, 20 frames a second) advances the phase, and it exists
+   only while a game owns the window (the details page with a game selected) and
+   the window is in front, which is what `js/background.js` pauses for. The wash
+   moves the halo's gradient stops about the window's centre; the wallpaper
+   image layer is never re-fitted or reloaded. Seen on screen at 1280×720 with a
+   game that has no wallpaper: start `phase=2.90 scale=1.005`, 12s
+   `phase=13.80 scale=1.073`, end `phase=25.35 scale=1.119`. The start and end
+   captures differ on 94,696 pixels (max 15/255), so the move is real and slow.
+   Idle: back on the library the phase stayed at 26.55 for 10s and the process
+   used 0.03s of CPU. Hidden: minimised, the phase stayed at 2.5 for 4s, and it
+   resumed (2.55 to 4.30) when the window was focused again. Frame cost, release
+   build: 0.91s of CPU over 20s of breathing, about 2.3ms a frame and 4.5% of one
+   core; the debug build costs about 8ms a frame. Reproduce with
+   `SILO_PROBE=breathe SILO_DATA_DIR=<fixture with no wallpaper>
+   ./target/release/silo-iced.exe`, then open the game and read
+   `%TEMP%\silo-probe-breathe.txt`.
 6. **Accent-coloured icon on focus — open, and labelled as the one divergence.**
    The reference colours a mask. Our icons are opaque PNGs; Iced cannot tint an
    opaque image, and converting the set to vector or drawing masks is a change to
@@ -88,8 +102,12 @@ accent-coloured icon on a focused bar item, and art sorting by monitor fit.
    a vertical tint gradient instead: a 26% white sheen at its top fading through
    the tint to 60% dark, so the bar picks up the light a blur would spread. This
    is an approximation and is labelled as one in `glass_gradient`.
-2. **No 24s wallpaper breathe.** `siloBackgroundBreathe` is not in the native
-   shell; the wallpaper is static apart from the cross-fade between games.
+2. **The 24s wallpaper breathe is a gradient move, not a transform.** Iced has
+   only linear gradients and no composited transform for a painted layer, so the
+   halo's stops move instead of the layer being scaled. The picture is the same
+   and the wallpaper is not reloaded, but every step redraws the window: about
+   2.3ms of CPU a frame at 20 frames a second, where the reference's transform
+   costs almost nothing.
 3. **Dock parts follow the reference's real rule (done).** Measured with a
    resize probe: the layout Iced is handed is 1280×720, and a window capture is
    1280×720, so the capture is 1:1 with the logical layout. The earlier "2×"

@@ -235,12 +235,19 @@ pub fn view(state: &Silo) -> Element<'_, Message> {
     // Every layer is pinned to the exact viewport. A `Fill` child of a `Stack`
     // measures against unbounded space, which made `Cover` scale the wallpaper
     // far past the window and left the overlay larger than the visible area.
+    //
+    // `siloBackgroundBreathe` moves the halo's bands outward and back over 24
+    // seconds. The wallpaper above it keeps its own size, so a frame never
+    // re-fits or reloads the artwork.
     let mut base = Stack::new().push(
         container(backdrop(state))
             .width(Length::Fixed(viewport.width))
             .height(Length::Fixed(viewport.height))
             .style(|_: &Theme| container::Style {
-                background: Some(Background::Gradient(backdrop_gradient(state.halo()))),
+                background: Some(Background::Gradient(backdrop_gradient(
+                    state.halo(),
+                    state.breathe_scale(),
+                ))),
                 ..container::Style::default()
             }),
     );
@@ -1138,18 +1145,22 @@ fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Messa
 /// The reference paints it as a radial gradient; Iced 0.14 only draws linear
 /// ones, so its colour ramp (dark, navy, indigo, dark) is laid out vertically and
 /// labelled as an approximation.
-fn backdrop_gradient(alpha: f32) -> Gradient {
+fn backdrop_gradient(alpha: f32, breathe: f32) -> Gradient {
     // `body::before`'s 400ms opacity transition reaches this alpha, which is
     // what makes the halo fade in and out under a wallpaper instead of cutting.
     let a = alpha.clamp(0.0, 1.0);
+    // `siloBackgroundBreathe` scales the painted layer about its centre; moving
+    // the stops is the same picture without a second layout pass. The two dark
+    // ends stay pinned to the window's edges.
+    let at = |offset: f32| (0.5 + (offset - 0.5) * breathe).clamp(0.0, 1.0);
     let linear = iced::gradient::Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0.0, Color::from_rgba(0.020, 0.024, 0.039, a))
-        .add_stop(0.20, Color::from_rgba(0.020, 0.024, 0.039, a))
-        .add_stop(0.42, Color::from_rgba(0.043, 0.118, 0.290, a))
-        .add_stop(0.58, Color::from_rgba(0.071, 0.129, 0.353, a))
-        .add_stop(0.74, Color::from_rgba(0.102, 0.086, 0.337, a))
-        .add_stop(0.88, Color::from_rgba(0.039, 0.063, 0.188, a))
-        .add_stop(1.0, Color::from_rgba(0.020, 0.024, 0.039, a));
+        .add_stop(at(0.0), Color::from_rgba(0.020, 0.024, 0.039, a))
+        .add_stop(at(0.20), Color::from_rgba(0.020, 0.024, 0.039, a))
+        .add_stop(at(0.42), Color::from_rgba(0.043, 0.118, 0.290, a))
+        .add_stop(at(0.58), Color::from_rgba(0.071, 0.129, 0.353, a))
+        .add_stop(at(0.74), Color::from_rgba(0.102, 0.086, 0.337, a))
+        .add_stop(at(0.88), Color::from_rgba(0.039, 0.063, 0.188, a))
+        .add_stop(at(1.0), Color::from_rgba(0.020, 0.024, 0.039, a));
     Gradient::Linear(linear)
 }
 

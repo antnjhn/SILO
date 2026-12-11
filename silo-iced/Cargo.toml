@@ -19,6 +19,10 @@ iced = { version = "0.14", default-features = false, features = [
     # The Back control's chevron is drawn as the reference's SVG path rather
     # than a text glyph, which needs the canvas widget.
     "canvas",
+    # `siloBackgroundBreathe` is a timed subscription, and `iced::time::every`
+    # needs a time backend. `tokio` is iced's own standard one, and it replaces
+    # `thread-pool` as the executor, so both are not enabled together.
+    "tokio",
 ] }
 
 # The library domain and its on-disk JSON, shared with the Tauri application.

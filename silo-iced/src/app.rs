@@ -674,6 +674,10 @@ pub enum Message {
     },
     /// One rendering frame, used only while a wallpaper is fading in.
     Tick,
+    /// `siloBackgroundBreathe`: advance the halo's 24-second loop by one step.
+    Breathe,
+    /// The window came to the front, or went behind another window.
+    WindowFocus(bool),
 }
 
 /// Opt-in diagnostics: `SILO_INPUT_TRACE=1` logs received keys, generated
@@ -988,6 +992,11 @@ pub struct Silo {
     /// `body::before`'s opacity: 1 when no artwork covers the window, 0 when a
     /// wallpaper does. The change crosses over 400ms rather than cutting.
     halo: f32,
+    /// `siloBackgroundBreathe`'s phase in seconds, 0 to 48.
+    breathe_phase: f32,
+    /// Whether the window is in front. `background.js` pauses the breathe for a
+    /// window that is hidden or behind another one.
+    window_focused: bool,
     /// The filter the library is showing.
     category: crate::categories::Category,
     /// The category rail, while it is on screen.
@@ -1115,6 +1124,8 @@ impl Silo {
             display: None,
             nav_focus: None,
             halo: 1.0,
+            breathe_phase: 0.0,
+            window_focused: true,
             category: crate::categories::Category::AllGames,
             wheel: None,
             add: None,
@@ -1316,6 +1327,17 @@ impl Silo {
         self.halo
     }
 
+    /// `siloBackgroundBreathe`: how much the halo's layer is scaled right now.
+    pub fn breathe_scale(&self) -> f32 {
+        crate::breathe::scale(self.breathe_phase)
+    }
+
+    /// The breathe runs while a game owns the window and the window is in
+    /// front, as `background.js` pauses it for a hidden or unfocused window.
+    fn breathe_running(&self) -> bool {
+        self.window_focused && self.mode() == LibraryMode::Details && self.selected().is_some()
+    }
+
     /// The halo belongs only under a window with no artwork on it, so a game
     /// with a wallpaper fades it out; an empty shelf or a failed load fades it in.
     fn halo_target(&self) -> f32 {
@@ -1433,6 +1455,22 @@ impl Silo {
         // thread.
         let controllers = controller::subscription();
 
+        // `siloBackgroundBreathe`: a timed subscription, not a frame listener,
+        // so it ticks on its own clock and only while a game is open in front.
+        let breathe = if self.breathe_running() {
+            iced::time::every(std::time::Duration::from_secs_f32(crate::breathe::STEP))
+                .map(|_| Message::Breathe)
+        } else {
+            Subscription::none()
+        };
+        let focus = iced::window::events().filter_map(|(_id, event)| match event {
+            iced::window::Event::Focused => Some(Message::WindowFocus(true)),
+            iced::window::Event::Unfocused | iced::window::Event::Closed => {
+                Some(Message::WindowFocus(false))
+            }
+            _ => None,
+        });
+
         // Frames are only wanted while something is actually moving: the
         // wallpaper fade, a hold gesture, or the top navigation's reveal.
         let animating = self.wallpaper.is_animating()
@@ -1451,10 +1489,21 @@ impl Silo {
                 closes,
                 controllers,
                 pointer,
+                focus,
+                breathe,
                 iced::window::frames().map(|_| Message::Tick),
             ])
         } else {
-            Subscription::batch([keys, captured_escape, resizes, closes, controllers, pointer])
+            Subscription::batch([
+                keys,
+                captured_escape,
+                resizes,
+                closes,
+                controllers,
+                pointer,
+                focus,
+                breathe,
+            ])
         }
     }
 
@@ -1958,6 +2007,28 @@ impl Silo {
             }
             Message::RemovalFinished { game_id, result } => self.removal_finished(&game_id, result),
             Message::LibraryLoaded(loaded) => self.absorb(loaded),
+            Message::WindowFocus(focused) => {
+                self.window_focused = focused;
+                Task::none()
+            }
+            // One step of `siloBackgroundBreathe`. The subscription only runs
+            // while a game is open and the window is in front, so reaching here
+            // is itself the proof that the loop is live.
+            Message::Breathe => {
+                self.breathe_phase = (self.breathe_phase + crate::breathe::STEP)
+                    .rem_euclid(crate::breathe::PERIOD * 2.0);
+                if std::env::var("SILO_PROBE").as_deref() == Ok("breathe") {
+                    let _ = std::fs::write(
+                        std::env::temp_dir().join("silo-probe-breathe.txt"),
+                        format!(
+                            "phase={:.2} scale={:.3}",
+                            self.breathe_phase,
+                            self.breathe_scale()
+                        ),
+                    );
+                }
+                Task::none()
+            }
             Message::Resized(size) => {
                 if trace_input() {
                     eprintln!("[view] resized to {size:?}");
