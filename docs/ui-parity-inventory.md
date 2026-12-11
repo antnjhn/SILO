@@ -467,3 +467,38 @@ library.
   equivalent, so the active dot has no glow.
 - **Category dot labels.** The reference shows `data-label` next to every dot
   while the category view is open. The Iced strip draws no labels.
+
+## Pass 11 — page captures
+
+Capture tooling: `.verify/ui-parity/capgen.ps1` waits for a real window, waits for
+a non-black frame, sends the keys, waits until two frames match, then saves.
+`.verify/ui-parity/clicknav.ps1` reveals the reference's auto-hiding bar with the
+pointer and clicks an icon. Neither script writes to the library.
+
+The reference has no keyboard shortcut for the top bar. It reveals on the
+pointer near the top edge, on UP from the first game, or on the controller's
+START. The click route is the reliable one for scripted captures.
+
+### Add game — compared at 1536×864
+
+Reference (`src/renderer/index.html` `#page-import`): the panel starts at
+x=118, y=90. A two-column layout: the form on the left, a "Preview" column on
+the right with the game title and Logo / Background wallpaper cards. The top
+row has **Browse for exe** and **Scan folder**. The form has Game name,
+Executable, Launch target (Auto / Launcher / Game), Save folder with
+**Find on this PC** and **Clear**, and Tags. The artwork cards say
+**Find art online…** and **Choose artwork…**.
+
+Iced: the panel starts at x=36, y=156. No Preview column, no Browse for exe or
+Scan folder buttons, no Find on this PC, and the artwork cards sit in the form
+instead of a preview column. The field order differs (Save folder before Tags,
+a Keep last N backups field the reference does not show in this view).
+
+These are structural, not spacing. They need a real rework of `add_page`, not a
+value change. Not started.
+
+### Statistics
+
+Iced captured (`i-stats2.png`): panel at x=18, y=66; title 22px; segmented
+Overall / Game stats; four cards; two bar charts. The reference page was not
+reached in this pass, so no comparison is recorded.
