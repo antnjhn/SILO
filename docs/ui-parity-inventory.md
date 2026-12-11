@@ -493,13 +493,17 @@ Executable, Launch target (Auto / Launcher / Game), Save folder with
 **Find on this PC** and **Clear**, and Tags. The artwork cards say
 **Find art online…** and **Choose artwork…**.
 
-Iced: the panel starts at x=36, y=156. No Preview column, no Browse for exe or
-Scan folder buttons, no Find on this PC, and the artwork cards sit in the form
-instead of a preview column. The field order differs (Save folder before Tags,
-a Keep last N backups field the reference does not show in this view).
+Iced: the panel starts at x=36, y=156. The right column now carries the
+reference's `Preview` heading, a 150px tile that shows the chosen logo or the
+game title, and the Logo / Background wallpaper cards beneath it (commit after
+this pass). Still missing: **Browse for .exe**, **Scan folder**, and
+**Find on this PC** with **Clear**. Those are workflows, not layout: the Iced
+shell has no file dialog for an executable, no scan checklist on the add page,
+and no save-folder search. Each needs a `silo-platform` call and a decision in
+`silo-core`, so they are not stubbed with dead buttons.
 
-These are structural, not spacing. They need a real rework of `add_page`, not a
-value change. Not started.
+The panel also starts at x=36 where the reference is at x=118, and at y=156
+where the reference is at y=90. Not changed this pass.
 
 ### Statistics
 

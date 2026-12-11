@@ -4398,11 +4398,16 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
     .spacing(14.0 * scale)
     .width(Length::Fill);
 
-    // `.ag-grid`: the fields on the left, the artwork slots in a side column on
-    // the right, exactly as the reference lays the add panel out.
-    let side = iced::widget::column![artwork_section(draft, scale)]
-        .spacing(12.0 * scale)
-        .width(Length::Fixed(300.0 * scale));
+    // `.ag-grid`: the fields on the left, and the reference's `Preview` column
+    // on the right — the game itself over the Logo and Background wallpaper
+    // slots.
+    let side = iced::widget::column![
+        text("PREVIEW").size(10.0 * scale).color(FAINT),
+        add_preview(draft, scale),
+        artwork_section(draft, scale),
+    ]
+    .spacing(12.0 * scale)
+    .width(Length::Fixed(300.0 * scale));
 
     // The picker takes the body while it is open: the reference's asset pickers
     // are a role choice, then the platform's own file browser.
@@ -4442,6 +4447,50 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
     };
 
     page_area(panel.into_element(), viewport, scale)
+}
+
+/// The reference's `Preview` card: the chosen logo on a dark tile, or the game
+/// title while no logo is picked. The slot is `min(1420px, 100%)` wide there;
+/// here it takes the side column's 300px budget.
+fn add_preview(draft: &EditDraft, scale: f32) -> Element<'_, Message> {
+    let title = if draft.name.trim().is_empty() {
+        "Game Title".to_string()
+    } else {
+        draft.name.clone()
+    };
+    let face: Element<'_, Message> = match draft.logo_pick.as_deref() {
+        Some(path) => iced::widget::image(iced::widget::image::Handle::from_path(path))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .content_fit(ContentFit::Contain)
+            .into(),
+        None => container(
+            text(title)
+                .size(22.0 * scale)
+                .font(crate::ui_font(iced::font::Weight::Bold))
+                .color(TEXT),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into(),
+    };
+
+    container(container(face).padding(16.0 * scale))
+        .width(Length::Fill)
+        .height(Length::Fixed(150.0 * scale))
+        .padding(1.0)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgb(0.06, 0.06, 0.07))),
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// The reference's `.asset-picker` pair: a preview box per artwork role and the
