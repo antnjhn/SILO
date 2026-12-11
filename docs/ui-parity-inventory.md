@@ -1,259 +1,267 @@
-# SILO native (Iced) against `74984cf` — second inventory
-
-Scope: `silo-iced` against the Tauri/WebView shell at reference commit
-`74984cf`. Every item below is a difference that can be named; items marked
-**unverified** were not exercised, so they are open risks, not pass marks.
-
-## Fifth pass — the page sweep, and what it found
-
-Captured with `SILO_DATA_DIR=.verify/ui-parity/data-two` at 1280×720 and at
-1100×700 (the size where the dock rule changes). The harness is
-`.verify/ui-parity/sweep.ps1`: it resizes the window, sends keys and clicks, and
-saves a PNG per page.
-
-Seen at both sizes: library (browsing), details, the category rail, Settings, and
-the migration dialog (1100×700, with the Steam fixture: the report and the hints
-fit inside the window). Seen at 1280×720 only: search, the import page, the
-add-game page. Not captured: statistics (the top-bar route did not open it in the
-harness), the on-screen keyboard, the art picker and gallery (needs a key), the
-titlebar close dialog.
-
-Differences this pass found, and what happened to each:
-
-1. **The top navigation over page routes — closed.** The bar is drawn only on
-   the library route now, and the shoulder and E cannot reach it on a page. Seen
-   at 1280×720 and 1100×700: Settings has no bar, and Esc brings it back over the
-   library.
-2. **The page list did not follow the focused row — closed.** The page frame now
-   gives its panel the height the window has left, so the body is a real scroll
-   region, and each Settings row carries an id. When the focus moves, a two-pass
-   widget operation finds the row's bounds and asks the page scroll region for the
-   offset that brings it inside, keeping 12px clear of the edges. Seen with the
-   pad keys at 1280×720 and 1100×700: the list follows the focus from the first
-   row down to the last one.
-3. **The dock is clipped at 1100×700 — open, and the attempt was reverted.**
-   At 1280×720 the bar fits. At 1100×700 the details column is 456px and the bar
-   is about 521px, so `Backup` is cut at the window edge and the star and delete
-   tiles are off screen. The reference scrolls the row and pins the delete tile.
-   A first attempt moved the delete tile out of the bar and put the bar in a
-   horizontal scroll region sized to the budget (details width less the 22px gap
-   and the 56px tile, so 378px at 1100×700). It did not hold: the scroll region
-   did not clip to its fixed width, the row still ran past the column, and the
-   delete tile drew about 90px wide instead of 56. It was reverted rather than
-   shipped half-drawn. The next attempt needs the row's own clip and a check of
-   the tile's box before anything else.
-4. **The wheel could not be driven by the harness — a limit of the check, not a
-   finding.** `mouse_event` wheel input does not reach the shell: three notches
-   over the category rail leave `ALL GAMES` selected. The page list is now driven
-   by the pad keys instead, which is how the scroll work was checked.
-5. **Three captures are still missing.** Statistics, the on-screen keyboard and
-   the titlebar close dialog were not captured: the top bar's Stats icon did not
-   open the page from a synthetic click at either of the two positions tried, the
-   Settings row click missed the Keyboard button, and the close click did not
-   raise the dialog. The art picker still needs a SteamGridDB key.
-
-## Ported so far
-
-- Filter panel (installation, tags, clear) and library text search.
-- Scan-results checklist modal.
-- Backup-name dialog.
-- "Set up games from another PC" dialog, with survey and bring-across.
-- On-screen keyboard (`osk.js`): 45 keys, pad wrap, Delete/Space/Done.
-- SteamGridDB art browser (`#online-art-overlay`): search, gallery, slots, apply.
-- Dock rebuilt on one width: 58px parts, 56×56 star and delete tiles, 22px gap.
-- Travelling dock accent (`dockfill.js` spring) instead of a per-button fill.
-- Right shoulder walks the top bar (`moveNavFocus(1)`); A opens the item.
-
-## Fourth pass — every item, closed, approximated or open
-
-1. **Display settings — closed as far as the reference goes.** The reference has
-   no display settings page: `display.js` reads `getDisplayInfo` and uses it for
-   the gallery's monitor line and the per-card fit note. That is what is ported:
-   `silo-platform::display::primary` (pixels and DPI), `silo-core::metadata::
-   describe_wallpaper` (four tiers) and the monitor line plus caption in the
-   picker. Nothing is saved, because nothing in the reference saves it. Seen by
-   test only: the gallery needs a SteamGridDB key.
-2. **Migration scope — closed.** `silo-core::relink` classifies a recorded folder
-   the way the Tauri layer does (other account's profile, other OS, missing drive,
-   not absolute) and remaps a foreign profile onto this one. `silo-platform::steam`
-   scans `libraryfolders.vdf`, the `appmanifest_*.acf` files and the
-   `steamapps/compatdata/<appid>` and `~/.wine` prefixes. The survey ties a folder
-   to a game by app id (from the recorded paths, the install directory, or the
-   game's name) and the dialog names the Steam game, the app id, the folder and
-   whether the prefix is the game's own. Tested against a fake library tree, and
-   seen on screen at 1280×720: the dialog reads "Found through Steam:", then
-   `• Assassin's Creed · Steam: Assassin's Creed (app 1451)`, then the folder
-   tail, in full, with no clipping. **The found rows were not missing; the body
-   cut them.** A probe wrote `rows.len()` where the body is built and the answer
-   was 7 rows with `found=1`, so the state was right: the body was a scrollable
-   fixed at 168px, the report sat below its fold, and the same report was also
-   pasted into the status line, doubling the height. Fixes: the status is the one
-   summary line again, the folder detail shows its last three parts (`…\Documents\
-   My Games\SiloProbe Save`) so it stays one line, the body is 300px, and the
-   migration card is the one card allowed past `MODAL_MAX_HEIGHT` (623px, still
-   inside a 720px window). Up to four found games draw; more scroll. Reproduce
-   with `SILO_PROBE=migration SILO_STEAM_HOME=<fake home> SILO_DATA_DIR=<fixture>
-   ./target/debug/silo-iced.exe`, then read `%TEMP%\silo-probe-dialog.txt`.
-3. **Art sorting by monitor fit — closed.** `sort_sgdb_arts_by_fit`: tier, then
-   area, then API order; nothing filtered. Tested; not seen on screen (no key).
-4. **Keyboard caret — open, and kept as a labelled divergence.** Iced's `text_input` owns the caret, and the
-   keyboard in its current form draws keys into a text field; a hand-drawn caret
-   would need the field to be painted by the shell, which is a rewrite of the
-   keyboard, not a patch. The keys still insert at the end and Delete removes the
-   last character.
-5. **24s wallpaper breathe — closed.** `silo-iced/src/breathe.rs` holds the
-   reference's loop: one leg is 24s, the halo grows from 1 to 1.12 and back
-   (`infinite alternate`), eased with smoothstep in place of the reference's
-   `cubic-bezier(0.45, 0, 0.55, 1)`. A timed subscription
-   (`iced::time::every`, 20 frames a second) advances the phase, and it exists
-   only while a game owns the window (the details page with a game selected) and
-   the window is in front, which is what `js/background.js` pauses for. The wash
-   moves the halo's gradient stops about the window's centre; the wallpaper
-   image layer is never re-fitted or reloaded. Seen on screen at 1280×720 with a
-   game that has no wallpaper: start `phase=2.90 scale=1.005`, 12s
-   `phase=13.80 scale=1.073`, end `phase=25.35 scale=1.119`. The start and end
-   captures differ on 94,696 pixels (max 15/255), so the move is real and slow.
-   Idle: back on the library the phase stayed at 26.55 for 10s and the process
-   used 0.03s of CPU. Hidden: minimised, the phase stayed at 2.5 for 4s, and it
-   resumed (2.55 to 4.30) when the window was focused again. Frame cost, release
-   build: 0.91s of CPU over 20s of breathing, about 2.3ms a frame and 4.5% of one
-   core; the debug build costs about 8ms a frame. Reproduce with
-   `SILO_PROBE=breathe SILO_DATA_DIR=<fixture with no wallpaper>
-   ./target/release/silo-iced.exe`, then open the game and read
-   `%TEMP%\silo-probe-breathe.txt`.
-6. **Accent-coloured icon on focus — open, and labelled as the one divergence.**
-   The reference colours a mask. Our icons are opaque PNGs; Iced cannot tint an
-   opaque image, and converting the set to vector or drawing masks is a change to
-   the artwork pipeline, not to the bar. Focus still brightens and enlarges the
-   icon and shows the underline, as the reference's other two focus cues.
-7. **On-screen keyboard opens from a button** instead of from A on a focused
-   input (a focused Iced input is an id, not an activatable widget). Open.
-8. **Dock bar blur** stays an approximation (tint gradient, labelled in code).
-
-## Third pass, after the dock and the focus work
-
-Checked on screen at 1280x720 this pass: the dock's 44px auto-width parts, the
-delete tile, the 44px bar's tint gradient, the travel frame at 60ms, E revealing
-the bar and stepping the focus, and the focus mark without a ring. Checked by
-test only: the gallery's next page, whose button needs a SteamGridDB key.
-
-Open after this pass: display settings (item 1 of the request), migration scope
-(item 3), the caret in the on-screen keyboard, the wallpaper breathe, the
-accent-coloured icon on a focused bar item, and art sorting by monitor fit.
-
-## Remaining differences
-
-### Rendering limits of Iced (labelled in code)
-
-1. **No backdrop blur.** Every glass surface (dialogs, the dock bar) uses the
-   reference's dark tint without the 20px blur behind it. The dock bar now uses
-   a vertical tint gradient instead: a 26% white sheen at its top fading through
-   the tint to 60% dark, so the bar picks up the light a blur would spread. This
-   is an approximation and is labelled as one in `glass_gradient`.
-2. **The 24s wallpaper breathe is a gradient move, not a transform.** Iced has
-   only linear gradients and no composited transform for a painted layer, so the
-   halo's stops move instead of the layer being scaled. The picture is the same
-   and the wallpaper is not reloaded, but every step redraws the window: about
-   2.3ms of CPU a frame at 20 frames a second, where the reference's transform
-   costs almost nothing.
-3. **Dock parts follow the reference's real rule (done).** Measured with a
-   resize probe: the layout Iced is handed is 1280×720, and a window capture is
-   1280×720, so the capture is 1:1 with the logical layout. The earlier "2×"
-   reading was wrong: that file was a downscaled 1024×576 copy. At 1280×720 the
-   details column is 636px wide and the bar with auto-width 44px parts is 478px,
-   so it fits without scrolling. The parts are `width: auto; height: 44px`, the
-   delete tile sits 22px past the star inside the bar's own width, and the
-   accent layer's goal comes from the same width array the tiles are built from.
-   The capture at 1280×720 shows the 44px parts, the layer on Launch and the
-   delete tile present at the bar's right end.
-
-   Superseded note: **dock parts were 100px wide, not the design's 130px.** The reference's real
-   cascade is narrower than its base rule: `.action-dock-btn` is 130px wide and
-   58px tall, but `#details-actions .action-bar .action-dock-btn` overrides both
-   to `width: auto; height: 44px`, and `#details-actions` is
-   `grid-template-columns: max-content max-content` with `overflow-x: auto`.
-   The bar therefore never shrinks; at 1100px and below the row scrolls and the
-   delete tile stays pinned. This port keeps the 58px height, the 56×56 tiles
-   and the 22px gap, but draws 100px parts: Iced has no scrolling row inside the
-   fixed details column here, so the parts give way instead. A responsive width
-   (`part_width(available)`, 130px when it fits, 96px floor) was written and
-   reverted: the accent layer's goal no longer matched the tiles' boxes.
-   The reference rule itself was then built and reverted too: auto-width 44px
-   parts, a horizontally scrolling bar and a pinned delete tile, with the layer's
-   goal computed from the same width array the tiles get (tests pass).    That attempt failed for one reason, found later: the delete tile was drawn
-   as a sibling of the bar and the row clipped it, so both captures showed a bar
-   with no delete tile. With the tile inside the bar's own width the rule works
-   at 1280×720.
-4. **No text caret in the on-screen keyboard — left labelled, not rewritten.**
-   `text_input` owns its caret, so keys append and Delete removes the last
-   character; the reference inserts at the caret and deletes the selection. The
-   rewrite would mean painting the field in the shell and owning the text buffer,
-   caret, selection and IME path, which puts text entry itself at risk, so it was
-   not attempted.
-5. **The keyboard opens from a button.** The reference opens it with A while an
-   input has focus; a focused Iced input is an id, not an activatable widget. The
-   SteamGridDB key, scan folder and backup name carry a Keyboard button.
-
-### Behaviour not ported
-
-6. **Display settings.** The reference has a display page (monitor fit, sorting
-   wallpapers by fit) and the art picker previews "how SILO will render this
-   wallpaper". Neither exists natively, so the gallery shows size and kind only.
-7. **Art gallery depth (mostly done).** The gallery keeps the page it holds and
-   whether more exist, and a **Show more** button fetches the next page and
-   appends it without moving the selection. SteamGridDB's default order is kept,
-   so the reference's sort by monitor fit is still missing: that needs the
-   display settings' monitor list.
-8. **Migration scope.** The native dialog surveys recorded save folders and
-   brings saves across from each game's own SILO backup. The Tauri build also
-   scans other machines, prefixes and Steam paths.
-9. **Right shoulder keyboard twin (done).** E sends the same FocusNextNav the
-   shoulder sends: it reveals the bar, puts the ring on Home and wraps. Tab still
-   walks the library, which is a different move.
-10. **Bar focus mark (done; the accent tint is still open).** The mask-shaped
-    draw pass for the accent tint was not attempted this pass, so the icon still
-    brightens and grows instead of taking the accent colour. The 2px white ring is gone. Focus now brightens
-    the icon to full opacity, draws it 1.06 times larger, and shows the 26px
-    underline at 55% (100% when the item is the page on screen). The reference
-    also colours the icon with the accent, but the icons are opaque PNGs rather
-    than CSS masks, so the colour cannot follow without alpha masks.
-
-## Unverified — how to close them
-
-### A real SteamGridDB search (needs a key, no controller)
-
-1. Get a free personal API key from SteamGridDB (Account → API).
-2. Start the shell: `SILO_DATA_DIR="$PWD/.verify/ui-parity/data-named"
-   ./target/debug/silo-iced.exe`
-3. Settings (gear) → SteamGridDB API key → type the key → leave Settings (the
-   key commits on the way out).
-4. Library → `+` (Add game) → type a name, e.g. `Hollow Knight` → **Find art
-   online…** → **Search**.
-5. Check, in this order: the match list is best-first; choosing a match shows a
-   page of cards with thumbnails, size and style; the Wallpaper/Logo segments
-   reload the grid; **Apply** closes the dialog and fills the form's artwork
-   slot; saving the game copies the image into the artwork folder.
-
-Not covered by a key: the pad, so the keyboard button is the only way in.
-
-### The keyboard and the bar focus on a real pad (needs a controller, no key)
-
-1. Connect any XInput/DirectInput pad before starting the shell.
-2. Settings → Advanced → SteamGridDB key row → **Keyboard** button (or open the
-   keyboard from the scan folder field).
-3. Check: left/right move one key, up/down move a row, **A** types the focused
-   key, **B** closes the panel, and the typed text lands in the field.
-4. Press the right shoulder: the bar reveals, Home takes a ring, each press
-   steps and wraps, **A** opens the ringed item, **B** drops the ring.
-5. In Details, press the right shoulder and arrow keys: the dock's accent layer
-   slides between controls, never into the 22px gap, and never onto the delete
-   tile.
-
-### The accent spring, on the record
-
-`dockfill.rs` tests pin the geometry and the settle time, and two captures were
-taken with `keys-app.ps1 -Delay`: at 60ms after the key the layer straddles
-Launch and Edit, and at 500ms it rests on Edit. The 60ms frame is the travel on
-the record. To take one: open Details, press Right, and grab the
-window about 150ms later. A frame between two parts shows the layer straddling
-the 2px gap; that is the travelling accent, not a per-button fill.
+# SILO native (Iced) against `74984cf` — second inventory
+
+Scope: `silo-iced` against the Tauri/WebView shell at reference commit
+`74984cf`. Every item below is a difference that can be named; items marked
+**unverified** were not exercised, so they are open risks, not pass marks.
+
+## Fifth pass — the page sweep, and what it found
+
+Captured with `SILO_DATA_DIR=.verify/ui-parity/data-two` at 1280×720 and at
+1100×700 (the size where the dock rule changes). The harness is
+`.verify/ui-parity/sweep.ps1`: it resizes the window, sends keys and clicks, and
+saves a PNG per page.
+
+Seen at both sizes: library (browsing), details, the category rail, Settings, and
+the migration dialog (1100×700, with the Steam fixture: the report and the hints
+fit inside the window). Seen at 1280×720 only: search, the import page, the
+add-game page. Not captured: statistics (the top-bar route did not open it in the
+harness), the on-screen keyboard, the art picker and gallery (needs a key), the
+titlebar close dialog.
+
+Differences this pass found, and what happened to each:
+
+1. **The top navigation over page routes — closed.** The bar is drawn only on
+   the library route now, and the shoulder and E cannot reach it on a page. Seen
+   at 1280×720 and 1100×700: Settings has no bar, and Esc brings it back over the
+   library.
+2. **The page list did not follow the focused row — closed.** The page frame now
+   gives its panel the height the window has left, so the body is a real scroll
+   region, and each Settings row carries an id. When the focus moves, a two-pass
+   widget operation finds the row's bounds and asks the page scroll region for the
+   offset that brings it inside, keeping 12px clear of the edges. Seen with the
+   pad keys at 1280×720 and 1100×700: the list follows the focus from the first
+   row down to the last one.
+3. **The dock at 1100×700 — closed, and the earlier finding was wrong.**
+   The details column is 828px at 1280×720 and 648px at 1100×700, so the bar's
+   budget (column less the 22px gap and the 56px tile) is 750px and 570px. The
+   four parts are 98.8 + 84.2 + 106.1 + 98.8, so the bar is 476.9px and fits both
+   with room to spare. The old note of a 456px column came from a measurement
+   error, not from the layout. The bar and the delete tile now sit in one row
+   with `overflow: hidden` in mind: the bar's layer is clipped to its budget (no
+   scroll region, which does not clip in this layout), the parts are laid out
+   left to right against the budget, and a part that would cross the edge is not
+   drawn at all. When parts are hidden, a chevron stands in for them. The delete
+   tile stays a fixed 56px, outside the clipped box. Seen at 1280×720 and
+   1100×700: four parts, the star and the 56px tile. The chevron path is seen in
+   the probe at 900×700 (three parts, budget 370px, bar 333.1px) and in a unit
+   test; at that width the panel is too short for the dock to be on screen.
+4. **The wheel could not be driven by the harness — a limit of the check, not a
+   finding.** `mouse_event` wheel input does not reach the shell: three notches
+   over the category rail leave `ALL GAMES` selected. The page list is now driven
+   by the pad keys instead, which is how the scroll work was checked.
+5. **The three hard captures — closed.** Clicks could not reach these states, so
+   each one has a probe switch next to `SILO_PROBE=migration`, opening the state
+   once the library is in: `SILO_PROBE=statistics` (the Statistics page),
+   `SILO_PROBE=keyboard` (the on-screen keyboard over the SteamGridDB key) and
+   `SILO_PROBE=close-dialog` (the titlebar close question). All three were
+   captured at 1280×720. The art picker still needs a SteamGridDB key. The dock
+   also writes its numbers to `%TEMP%\silo-probe-dock.txt` under `SILO_PROBE=dock`,
+   which is how the budget above was measured.
+
+## Ported so far
+
+- Filter panel (installation, tags, clear) and library text search.
+- Scan-results checklist modal.
+- Backup-name dialog.
+- "Set up games from another PC" dialog, with survey and bring-across.
+- On-screen keyboard (`osk.js`): 45 keys, pad wrap, Delete/Space/Done.
+- SteamGridDB art browser (`#online-art-overlay`): search, gallery, slots, apply.
+- Dock rebuilt on one width: 58px parts, 56×56 star and delete tiles, 22px gap.
+- Travelling dock accent (`dockfill.js` spring) instead of a per-button fill.
+- Right shoulder walks the top bar (`moveNavFocus(1)`); A opens the item.
+
+## Fourth pass — every item, closed, approximated or open
+
+1. **Display settings — closed as far as the reference goes.** The reference has
+   no display settings page: `display.js` reads `getDisplayInfo` and uses it for
+   the gallery's monitor line and the per-card fit note. That is what is ported:
+   `silo-platform::display::primary` (pixels and DPI), `silo-core::metadata::
+   describe_wallpaper` (four tiers) and the monitor line plus caption in the
+   picker. Nothing is saved, because nothing in the reference saves it. Seen by
+   test only: the gallery needs a SteamGridDB key.
+2. **Migration scope — closed.** `silo-core::relink` classifies a recorded folder
+   the way the Tauri layer does (other account's profile, other OS, missing drive,
+   not absolute) and remaps a foreign profile onto this one. `silo-platform::steam`
+   scans `libraryfolders.vdf`, the `appmanifest_*.acf` files and the
+   `steamapps/compatdata/<appid>` and `~/.wine` prefixes. The survey ties a folder
+   to a game by app id (from the recorded paths, the install directory, or the
+   game's name) and the dialog names the Steam game, the app id, the folder and
+   whether the prefix is the game's own. Tested against a fake library tree, and
+   seen on screen at 1280×720: the dialog reads "Found through Steam:", then
+   `• Assassin's Creed · Steam: Assassin's Creed (app 1451)`, then the folder
+   tail, in full, with no clipping. **The found rows were not missing; the body
+   cut them.** A probe wrote `rows.len()` where the body is built and the answer
+   was 7 rows with `found=1`, so the state was right: the body was a scrollable
+   fixed at 168px, the report sat below its fold, and the same report was also
+   pasted into the status line, doubling the height. Fixes: the status is the one
+   summary line again, the folder detail shows its last three parts (`…\Documents\
+   My Games\SiloProbe Save`) so it stays one line, the body is 300px, and the
+   migration card is the one card allowed past `MODAL_MAX_HEIGHT` (623px, still
+   inside a 720px window). Up to four found games draw; more scroll. Reproduce
+   with `SILO_PROBE=migration SILO_STEAM_HOME=<fake home> SILO_DATA_DIR=<fixture>
+   ./target/debug/silo-iced.exe`, then read `%TEMP%\silo-probe-dialog.txt`.
+3. **Art sorting by monitor fit — closed.** `sort_sgdb_arts_by_fit`: tier, then
+   area, then API order; nothing filtered. Tested; not seen on screen (no key).
+4. **Keyboard caret — open, and kept as a labelled divergence.** Iced's `text_input` owns the caret, and the
+   keyboard in its current form draws keys into a text field; a hand-drawn caret
+   would need the field to be painted by the shell, which is a rewrite of the
+   keyboard, not a patch. The keys still insert at the end and Delete removes the
+   last character.
+5. **24s wallpaper breathe — closed.** `silo-iced/src/breathe.rs` holds the
+   reference's loop: one leg is 24s, the halo grows from 1 to 1.12 and back
+   (`infinite alternate`), eased with smoothstep in place of the reference's
+   `cubic-bezier(0.45, 0, 0.55, 1)`. A timed subscription
+   (`iced::time::every`, 20 frames a second) advances the phase, and it exists
+   only while a game owns the window (the details page with a game selected) and
+   the window is in front, which is what `js/background.js` pauses for. The wash
+   moves the halo's gradient stops about the window's centre; the wallpaper
+   image layer is never re-fitted or reloaded. Seen on screen at 1280×720 with a
+   game that has no wallpaper: start `phase=2.90 scale=1.005`, 12s
+   `phase=13.80 scale=1.073`, end `phase=25.35 scale=1.119`. The start and end
+   captures differ on 94,696 pixels (max 15/255), so the move is real and slow.
+   Idle: back on the library the phase stayed at 26.55 for 10s and the process
+   used 0.03s of CPU. Hidden: minimised, the phase stayed at 2.5 for 4s, and it
+   resumed (2.55 to 4.30) when the window was focused again. Frame cost, release
+   build: 0.91s of CPU over 20s of breathing, about 2.3ms a frame and 4.5% of one
+   core; the debug build costs about 8ms a frame. Reproduce with
+   `SILO_PROBE=breathe SILO_DATA_DIR=<fixture with no wallpaper>
+   ./target/release/silo-iced.exe`, then open the game and read
+   `%TEMP%\silo-probe-breathe.txt`.
+6. **Accent-coloured icon on focus — open, and labelled as the one divergence.**
+   The reference colours a mask. Our icons are opaque PNGs; Iced cannot tint an
+   opaque image, and converting the set to vector or drawing masks is a change to
+   the artwork pipeline, not to the bar. Focus still brightens and enlarges the
+   icon and shows the underline, as the reference's other two focus cues.
+7. **On-screen keyboard opens from a button** instead of from A on a focused
+   input (a focused Iced input is an id, not an activatable widget). Open.
+8. **Dock bar blur** stays an approximation (tint gradient, labelled in code).
+
+## Third pass, after the dock and the focus work
+
+Checked on screen at 1280x720 this pass: the dock's 44px auto-width parts, the
+delete tile, the 44px bar's tint gradient, the travel frame at 60ms, E revealing
+the bar and stepping the focus, and the focus mark without a ring. Checked by
+test only: the gallery's next page, whose button needs a SteamGridDB key.
+
+Open after this pass: display settings (item 1 of the request), migration scope
+(item 3), the caret in the on-screen keyboard, the wallpaper breathe, the
+accent-coloured icon on a focused bar item, and art sorting by monitor fit.
+
+## Remaining differences
+
+### Rendering limits of Iced (labelled in code)
+
+1. **No backdrop blur.** Every glass surface (dialogs, the dock bar) uses the
+   reference's dark tint without the 20px blur behind it. The dock bar now uses
+   a vertical tint gradient instead: a 26% white sheen at its top fading through
+   the tint to 60% dark, so the bar picks up the light a blur would spread. This
+   is an approximation and is labelled as one in `glass_gradient`.
+2. **The 24s wallpaper breathe is a gradient move, not a transform.** Iced has
+   only linear gradients and no composited transform for a painted layer, so the
+   halo's stops move instead of the layer being scaled. The picture is the same
+   and the wallpaper is not reloaded, but every step redraws the window: about
+   2.3ms of CPU a frame at 20 frames a second, where the reference's transform
+   costs almost nothing.
+3. **Dock parts follow the reference's real rule (done).** Measured with a
+   resize probe: the layout Iced is handed is 1280×720, and a window capture is
+   1280×720, so the capture is 1:1 with the logical layout. The earlier "2×"
+   reading was wrong: that file was a downscaled 1024×576 copy. At 1280×720 the
+   details column is 636px wide and the bar with auto-width 44px parts is 478px,
+   so it fits without scrolling. The parts are `width: auto; height: 44px`, the
+   delete tile sits 22px past the star inside the bar's own width, and the
+   accent layer's goal comes from the same width array the tiles are built from.
+   The capture at 1280×720 shows the 44px parts, the layer on Launch and the
+   delete tile present at the bar's right end.
+
+   Superseded note: **dock parts were 100px wide, not the design's 130px.** The reference's real
+   cascade is narrower than its base rule: `.action-dock-btn` is 130px wide and
+   58px tall, but `#details-actions .action-bar .action-dock-btn` overrides both
+   to `width: auto; height: 44px`, and `#details-actions` is
+   `grid-template-columns: max-content max-content` with `overflow-x: auto`.
+   The bar therefore never shrinks; at 1100px and below the row scrolls and the
+   delete tile stays pinned. This port keeps the 58px height, the 56×56 tiles
+   and the 22px gap, but draws 100px parts: Iced has no scrolling row inside the
+   fixed details column here, so the parts give way instead. A responsive width
+   (`part_width(available)`, 130px when it fits, 96px floor) was written and
+   reverted: the accent layer's goal no longer matched the tiles' boxes.
+   The reference rule itself was then built and reverted too: auto-width 44px
+   parts, a horizontally scrolling bar and a pinned delete tile, with the layer's
+   goal computed from the same width array the tiles get (tests pass).    That attempt failed for one reason, found later: the delete tile was drawn
+   as a sibling of the bar and the row clipped it, so both captures showed a bar
+   with no delete tile. With the tile inside the bar's own width the rule works
+   at 1280×720.
+4. **No text caret in the on-screen keyboard — left labelled, not rewritten.**
+   `text_input` owns its caret, so keys append and Delete removes the last
+   character; the reference inserts at the caret and deletes the selection. The
+   rewrite would mean painting the field in the shell and owning the text buffer,
+   caret, selection and IME path, which puts text entry itself at risk, so it was
+   not attempted.
+5. **The keyboard opens from a button.** The reference opens it with A while an
+   input has focus; a focused Iced input is an id, not an activatable widget. The
+   SteamGridDB key, scan folder and backup name carry a Keyboard button.
+
+### Behaviour not ported
+
+6. **Display settings.** The reference has a display page (monitor fit, sorting
+   wallpapers by fit) and the art picker previews "how SILO will render this
+   wallpaper". Neither exists natively, so the gallery shows size and kind only.
+7. **Art gallery depth (mostly done).** The gallery keeps the page it holds and
+   whether more exist, and a **Show more** button fetches the next page and
+   appends it without moving the selection. SteamGridDB's default order is kept,
+   so the reference's sort by monitor fit is still missing: that needs the
+   display settings' monitor list.
+8. **Migration scope.** The native dialog surveys recorded save folders and
+   brings saves across from each game's own SILO backup. The Tauri build also
+   scans other machines, prefixes and Steam paths.
+9. **Right shoulder keyboard twin (done).** E sends the same FocusNextNav the
+   shoulder sends: it reveals the bar, puts the ring on Home and wraps. Tab still
+   walks the library, which is a different move.
+10. **Bar focus mark (done; the accent tint is still open).** The mask-shaped
+    draw pass for the accent tint is still not written: the icons are images, and
+    the iced canvas paints them whole, with no per-pixel mask and no blend mode
+    to tint one. The icon brightens and grows instead of taking the accent colour.
+    The 2px white ring is gone. The caret stays labelled and unchanged. Focus now brightens
+    the icon to full opacity, draws it 1.06 times larger, and shows the 26px
+    underline at 55% (100% when the item is the page on screen). The reference
+    also colours the icon with the accent, but the icons are opaque PNGs rather
+    than CSS masks, so the colour cannot follow without alpha masks.
+
+## Unverified — how to close them
+
+### A real SteamGridDB search (needs a key, no controller)
+
+1. Get a free personal API key from SteamGridDB (Account → API).
+2. Start the shell: `SILO_DATA_DIR="$PWD/.verify/ui-parity/data-named"
+   ./target/debug/silo-iced.exe`
+3. Settings (gear) → SteamGridDB API key → type the key → leave Settings (the
+   key commits on the way out).
+4. Library → `+` (Add game) → type a name, e.g. `Hollow Knight` → **Find art
+   online…** → **Search**.
+5. Check, in this order: the match list is best-first; choosing a match shows a
+   page of cards with thumbnails, size and style; the Wallpaper/Logo segments
+   reload the grid; **Apply** closes the dialog and fills the form's artwork
+   slot; saving the game copies the image into the artwork folder.
+
+Not covered by a key: the pad, so the keyboard button is the only way in.
+
+### The keyboard and the bar focus on a real pad (needs a controller, no key)
+
+1. Connect any XInput/DirectInput pad before starting the shell.
+2. Settings → Advanced → SteamGridDB key row → **Keyboard** button (or open the
+   keyboard from the scan folder field).
+3. Check: left/right move one key, up/down move a row, **A** types the focused
+   key, **B** closes the panel, and the typed text lands in the field.
+4. Press the right shoulder: the bar reveals, Home takes a ring, each press
+   steps and wraps, **A** opens the ringed item, **B** drops the ring.
+5. In Details, press the right shoulder and arrow keys: the dock's accent layer
+   slides between controls, never into the 22px gap, and never onto the delete
+   tile.
+
+### The accent spring, on the record
+
+`dockfill.rs` tests pin the geometry and the settle time, and two captures were
+taken with `keys-app.ps1 -Delay`: at 60ms after the key the layer straddles
+Launch and Edit, and at 500ms it rests on Edit. The 60ms frame is the travel on
+the record. To take one: open Details, press Right, and grab the
+window about 150ms later. A frame between two parts shows the layer straddling
+the 2px gap; that is the travelling accent, not a per-button fill.

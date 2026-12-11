@@ -1896,10 +1896,16 @@ impl Silo {
                 // `SILO_PROBE=migration` opens the migration dialog once the
                 // library is in, so a capture always sees the same screen. It is
                 // read from the environment and does nothing in normal use.
-                let probe = if std::env::var("SILO_PROBE").as_deref() == Ok("migration") {
-                    self.open_migration()
-                } else {
-                    Task::none()
+                // `SILO_PROBE=statistics|keyboard|close-dialog` opens one of the
+                // states the capture harness cannot reach with a click, so a
+                // screenshot always sees the same screen. Like `migration`, it
+                // is read from the environment and does nothing in normal use.
+                let probe = match std::env::var("SILO_PROBE").as_deref() {
+                    Ok("migration") => self.open_migration(),
+                    Ok("statistics") => self.open_stats(),
+                    Ok("keyboard") => self.update(Message::OskOpen(crate::osk::OskTarget::ApiKey)),
+                    Ok("close-dialog") => self.close_requested(),
+                    _ => Task::none(),
                 };
                 Task::batch([load_task, self.recovered(recovery), probe])
             }
