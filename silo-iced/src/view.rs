@@ -5727,29 +5727,41 @@ fn rail_slot<'a>(
 }
 
 fn logo_block<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a, Message> {
+    // `heroLogoIn`: `from { opacity: 0; transform: scale(0.45) }` to the full
+    // size over 560ms with `cubic-bezier(0.2, 1.1, 0.35, 1)` and the origin at
+    // the left bottom. Iced has no transform on a widget, so the image's own
+    // box grows from 45% and stays pinned to the bottom-left corner of the
+    // hero slot. The curve's small overshoot is dropped (`cubic-out` instead).
+    let enter = ease_out_cubic(state.hero());
+    let scale = 0.45 + 0.55 * enter;
     match state.logo() {
         Some(handle) => container(
-            // Both dimensions are fixed on the image itself: with only a height,
-            // the widget laid itself out at the artwork's aspect ratio and drew
-            // over the statistics to its right.
             image(handle.clone())
-                .width(Length::Fixed(LOGO_WIDTH))
-                .height(Length::Fixed(metrics.logo_height))
-                .content_fit(ContentFit::Contain),
+                .width(Length::Fixed(LOGO_WIDTH * scale))
+                .height(Length::Fixed(metrics.logo_height * scale))
+                .content_fit(ContentFit::Contain)
+                .opacity(enter),
         )
         .width(Length::Fixed(LOGO_WIDTH))
         .height(Length::Fixed(metrics.logo_height))
         .align_x(Alignment::Start)
         .align_y(Alignment::End)
         .into(),
-        // No logo on disk: the title carries the identity instead of an empty
-        // gap, with `#details-game-name-fallback`'s shadow behind it.
-        None => container(shadowed_text(
-            game.name.clone(),
-            38.0,
-            crate::ui_font(iced::font::Weight::Bold),
-            TEXT,
-        ))
+        // No logo on disk: `heroFallbackIn` fades the title in from 14px down
+        // over 480ms. The text keeps its size; only alpha and offset move.
+        None => container(
+            container(shadowed_text(
+                game.name.clone(),
+                38.0,
+                crate::ui_font(iced::font::Weight::Bold),
+                Color { a: enter, ..TEXT },
+            ))
+            .width(Length::Fixed(LOGO_WIDTH))
+            .padding(Padding {
+                top: 14.0 * (1.0 - enter),
+                ..Padding::ZERO
+            }),
+        )
         .width(Length::Fixed(LOGO_WIDTH))
         .height(Length::Fixed(metrics.logo_height))
         .align_x(Alignment::Start)
@@ -5761,22 +5773,31 @@ fn logo_block<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<
 fn details<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a, Message> {
     // Every block divides the width it is given, so the column adapts to a
     // resized window instead of relying on pixel values computed elsewhere.
+    // `heroStatIn` 460ms `cubic-bezier(0.22, 1, 0.36, 1)` with a 60ms delay
+    // per block, inside the 560ms hero clock.
+    let block = |index: usize| {
+        let start = 0.060 * index as f32;
+        ease_out_cubic(((state.hero() * 0.560 - start) / 0.460).clamp(0.0, 1.0))
+    };
     let stats = row![
         hover_stat(
             crate::app::StatMetric::Playtime,
             format::playtime(game.playtime_minutes),
-            "PLAYTIME"
+            "PLAYTIME",
+            block(0)
         ),
         hover_stat(
             crate::app::StatMetric::Sessions,
             game.session_count.to_string(),
-            "SESSIONS"
+            "SESSIONS",
+            block(1)
         ),
         stat(
             format::last_played(game.last_played.as_deref()),
-            "LAST PLAYED"
+            "LAST PLAYED",
+            block(2)
         ),
-        stat(game.stage().to_string(), "STAGE"),
+        stat(game.stage().to_string(), "STAGE", block(3)),
     ]
     .spacing(STAT_GAP)
     .align_y(Alignment::Start)
@@ -5795,8 +5816,9 @@ fn hover_stat(
     metric: crate::app::StatMetric,
     value: String,
     label: &'static str,
+    enter: f32,
 ) -> Element<'static, Message> {
-    iced::widget::mouse_area(stat(value, label))
+    iced::widget::mouse_area(stat(value, label, enter))
         .on_enter(Message::StatHover(Some(metric)))
         .on_exit(Message::StatHover(None))
         .into()
@@ -5804,22 +5826,29 @@ fn hover_stat(
 
 /// `--fs-stat` 27px at weight 500, with the mono uppercase label 8px beneath.
 /// Both carry `--ink-shadow` in the reference; see [`shadowed_text`].
-fn stat(value: String, label: &'static str) -> Element<'static, Message> {
+fn stat(value: String, label: &'static str, enter: f32) -> Element<'static, Message> {
     iced::widget::column![
         shadowed_text(
             value,
             27.0,
             crate::ui_font(iced::font::Weight::Medium),
-            Color::WHITE,
+            Color {
+                a: enter,
+                ..Color::WHITE
+            },
         ),
         shadowed_text(
             label.to_string(),
             10.0,
             crate::mono_font(),
-            Color::from_rgba(1.0, 1.0, 1.0, 0.50)
+            Color::from_rgba(1.0, 1.0, 1.0, 0.50 * enter)
         ),
     ]
     .spacing(8)
+    .padding(Padding {
+        top: 12.0 * (1.0 - enter),
+        ..Padding::ZERO
+    })
     .width(Length::FillPortion(1))
     .into()
 }

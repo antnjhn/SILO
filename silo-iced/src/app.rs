@@ -1039,6 +1039,11 @@ pub struct Silo {
     /// to 1 when it is over. The screen it belongs to is [`Self::motion_key`].
     motion: f32,
     motion_key: (Route, LibraryMode, bool),
+    /// The hero entrance clock: `heroLogoIn` runs 560ms, with the statistics
+    /// following over 460ms at 60ms intervals. Reset when the screen or the
+    /// selected game changes.
+    hero: f32,
+    hero_key: (Route, LibraryMode, bool, Option<usize>),
     /// The library order chosen in the navigation's sort control.
     sort: LibrarySort,
     /// The SaveGuard dialog's data while it is open.
@@ -1164,6 +1169,8 @@ impl Silo {
             nav_hover: None,
             motion: 1.0,
             motion_key: (Route::Library, LibraryMode::Browsing, false),
+            hero: 1.0,
+            hero_key: (Route::Library, LibraryMode::Browsing, false, None),
             sort: LibrarySort::Name,
             backup: None,
             transfer: None,
@@ -1321,6 +1328,11 @@ impl Silo {
     /// The page entrance progress, 0 to 1 over 220ms.
     pub fn motion(&self) -> f32 {
         self.motion
+    }
+
+    /// The hero entrance progress, 0 to 1 over 560ms.
+    pub fn hero(&self) -> f32 {
+        self.hero
     }
 
     /// The selected library order.
@@ -1536,6 +1548,7 @@ impl Silo {
             || self.nav_fade > 0.0
             || self.nav_slide > 0.0
             || self.motion < 1.0
+            || self.hero < 1.0
             || self.dock_fill.is_animating();
 
         if animating {
@@ -1575,6 +1588,13 @@ impl Silo {
         if key != self.motion_key {
             self.motion_key = key;
             self.motion = 0.0;
+        }
+        // The hero retriggers on a new screen or a new game, as
+        // `retriggerHeroAnimation` does on every focus change.
+        let hero_key = (key.0, key.1, key.2, self.focus);
+        if hero_key != self.hero_key {
+            self.hero_key = hero_key;
+            self.hero = 0.0;
         }
         self.sync_dock_fill();
         // `js/pagescroll.js`: the page list follows the focused row, so the pad
@@ -2374,6 +2394,8 @@ impl Silo {
                 self.nav_slide = approach_step(self.nav_slide, target, NAV_SLIDE_STEP);
                 // `pageIn 220ms cubic-bezier(0.22, 1, 0.36, 1)`.
                 self.motion = approach_step(self.motion, 1.0, 1.0 / 13.2);
+                // `heroLogoIn` 560ms, the longest entrance in the reference.
+                self.hero = approach_step(self.hero, 1.0, 1.0 / 33.6);
                 self.topnav.tick(std::time::Instant::now());
                 // The category rail travels on the same frame clock, closing
                 // the reference's 480ms with a per-frame step.

@@ -79,14 +79,35 @@ All of this pass is checked at the maximised size only.
    in. Closing is the instant tree removal, because the same two-screen
    problem applies. The wheel's travel between entries was already the
    reference's 480ms ease; that is unchanged.
-8. **Dock reveal and the logo exchange — partly open.** The travelling accent
-   was already ported (`dockfill.js`), and the dock now enters with the details
-   column's 30px slide (fade not possible). Two named motions are still not
-   written: the logo clone that flies from the rail into the hero over 350ms,
-   and the category rail's own opening and closing (`#game-list-panel.collapsed`,
-   400ms), which still swaps instantly. Both need two live copies of the
-   artwork on screen at once, which the current single-tree view does not
-   build.
+8. **The logo exchange — closed as the reference's real motion.** Checked at
+   `74984cf`: there is no flying clone. `#logo-transition-clone` exists in
+   `style.css` but nothing creates or moves it, so it is dead CSS. The real
+   motion is the rail's focused logo travelling and growing on the 520ms
+   carousel while the hero logo plays `heroLogoIn`: opacity 0 and scale 0.45
+   to full, over 560ms with `cubic-bezier(0.2, 1.1, 0.35, 1)` and a left-bottom
+   origin. The shell now runs that entrance on its own 560ms clock, retriggered
+   on a new screen or a new game, with the image box growing from 45% at the
+   slot's bottom-left corner. The statistics take `heroStatIn` (460ms, 12px
+   rise) at 60ms intervals, and a game without a logo fades its title in from
+   14px. Seen on screen at the maximised size: at 120ms the logo is about 60%
+   and the statistics are faint and low; at 900ms all are in place.
+   Approximated: the curve's small overshoot is dropped (cubic-out instead),
+   and the rail copy is not drawn under the hero because the details screen
+   replaces the rail, so there is no rail copy to fade. The dock keeps its
+   30px slide from item 6.
+9. **The category rail's 400ms opening and closing — not in the reference.**
+   `#game-list-panel.collapsed` and its 400ms transform/opacity/filter are in
+   `style.css`, but no script at `74984cf` adds or removes `collapsed`; the
+   rail is always on screen. There is therefore no open/close motion to copy.
+   The only rail state change is `.rail-entered`, which fades the other logos
+   with no transition declared. Left as it is, with this finding recorded.
+10. **The accent cross-fade — no setting in the reference to wire it to.** The
+    accent-derivation code and the 400ms `@property` transitions exist in
+    `library.js`, `tokens.css` and `settings.js`, but `index.html` at
+    `74984cf` has no `#input-dynamic-accent` element: the listener and the
+    toggle sync are dormant. The reference therefore exposes no Dynamic accent
+    setting, and none was invented here. The shell keeps its one fixed accent;
+    the 400ms cross-fade stays a labelled difference.
 9. **Accent cross-fade — not applicable yet.** The reference's 400ms
    `--accent` transition runs when the wallpaper-derived accent changes. The
    Iced shell has one fixed accent and no Dynamic accent setting, so there is
