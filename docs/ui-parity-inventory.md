@@ -593,3 +593,29 @@ centred properly, not in one edit at the end of a pass.
 a `.exe` filter and stores the path in the draft. **Scan folder** and **Find on
 this PC** need a rule in `silo-core` (which folders to scan, how a save folder
 is matched) plus tests. Neither exists yet.
+
+## Pass 14 — page boxes, measured
+
+Reference renderer at 1536×864 (statistics, settings, add):
+
+- Panel top y=141, bottom y=832. The 32px between the panel and the window edge
+  is the page-screen bottom padding.
+- Statistics and settings: x=169..1366, width 1198 (`min(1200px, 100%)`
+  centred).
+- Add game: `min(1420px, 100%)`, so 1420 wide at x=58.
+- `tokens.css` pins `--ui-scale: 1` at every size. The Iced `ui_scale()` returns
+  0.86 at 1536×864, so every page is about 14% smaller than the reference.
+
+### The box fix was tried and reverted
+
+Setting the panel to y=141, centring it, and using `ui_scale = 1.0` moved the
+top edge to 138 (3px from the reference) but broke the page size: with 1.0 the
+body content is wider than the 1200px panel and Iced does not clip a child to
+its parent, so the charts and rows drew past the panel's right edge to the
+window border, with no visible right edge. The capture is `i-set4.png` and
+`i-add4.png` in the temp folder. Reverted before committing.
+
+The next attempt needs the clip first: the page body must scroll inside a
+1200px column (`scrollable` with a fixed width, or a clipping container) and the
+page content must fit that width, before the top and left edges can be matched.
+Do not move the panel without the clip; the page then draws outside its box.
