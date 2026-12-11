@@ -59,11 +59,36 @@ All of this pass is checked at the maximised size only.
    Builds and is covered by the hold state tests; not seen mid-rewind on
    screen.
 
-Still to do in this pass: the 400ms accent cross-fade (the shell has one
-fixed accent, no accent setting), the dock reveal/hide and logo exchange, the
-category rail opening and closing motion, the category wheel spin and page
-transitions, and the hover/pressed rules on nav items, tiles, list rows and
-buttons.
+5. **Nav hover and pressed states — closed for the bar.** The pointer over a
+   bar item draws the accent copy at full icon opacity, as
+   `.topnav-item:hover { color: var(--accent) }` and
+   `.topnav-item:hover .topnav-icon { opacity: 1 }` do; the item's pressed
+   state keeps the same look. Seen on screen at the maximised size: the Home
+   icon is brighter and tinted while the other three stay at 0.9 white. The
+   dock's tiles already had their hover fill and focus fill; list rows and
+   buttons keep their existing hover colours.
+6. **Page entrance — approximated.** `pageIn 220ms` slides the new page from
+   +26px and fades it in. A fade needs a layer opacity, which Iced has not, so
+   the new screen slides in over the same 220ms with full opacity. The details
+   column also makes the reference's `#details-panel` 30px entrance on the same
+   clock. The outgoing page is replaced at once instead of running `pageOut`,
+   which needs two live screens. Both are labelled approximations.
+7. **Category rail opening — approximated.** The wheel's labels and wash now
+   take the reference's 280ms entrance and its 0.97 start: the label text
+   grows from 97% (there is no layer scale) and every colour and the wash fade
+   in. Closing is the instant tree removal, because the same two-screen
+   problem applies. The wheel's travel between entries was already the
+   reference's 480ms ease; that is unchanged.
+8. **Dock reveal and the logo exchange — open.** The travelling accent was
+   already ported (`dockfill.js`), but the reference's 350ms dock entrance and
+   the logo clone that flies between the rail and the hero are not written.
+   The category rail's own opening/closing (`#game-list-panel.collapsed`, 400ms)
+   is also still instant. These are the remaining named motion items.
+9. **Accent cross-fade — not applicable yet.** The reference's 400ms
+   `--accent` transition runs when the wallpaper-derived accent changes. The
+   Iced shell has one fixed accent and no Dynamic accent setting, so there is
+   no colour change to cross-fade. This is a feature gap (the setting), not a
+   missing transition.
 
 ## Fifth pass — the page sweep, and what it found
 

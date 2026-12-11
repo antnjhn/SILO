@@ -637,6 +637,8 @@ pub enum Message {
     ArtworkFiled(Option<String>),
     /// The pointer moved; the top navigation reveals near the top edge.
     PointerMoved(f32),
+    /// The pointer entered or left a bar item.
+    NavHover(Option<usize>),
     /// The library sort mode changed.
     SortChanged(LibrarySort),
     /// The Add game page's launch-target choice changed.
@@ -1031,6 +1033,12 @@ pub struct Silo {
     /// fades the row over 240ms and slides it over 260ms, so the two run on
     /// their own clocks.
     nav_slide: f32,
+    /// The bar item under the pointer, if any.
+    nav_hover: Option<usize>,
+    /// The page-change clock, 0 at the start of the reference's 220ms entrance
+    /// to 1 when it is over. The screen it belongs to is [`Self::motion_key`].
+    motion: f32,
+    motion_key: (Route, LibraryMode, bool),
     /// The library order chosen in the navigation's sort control.
     sort: LibrarySort,
     /// The SaveGuard dialog's data while it is open.
@@ -1153,6 +1161,9 @@ impl Silo {
             topnav: TopNav::new(std::time::Instant::now()),
             nav_fade: 0.0,
             nav_slide: 0.0,
+            nav_hover: None,
+            motion: 1.0,
+            motion_key: (Route::Library, LibraryMode::Browsing, false),
             sort: LibrarySort::Name,
             backup: None,
             transfer: None,
@@ -1300,6 +1311,16 @@ impl Silo {
     /// The bar row's slide progress, 0 out at -10px to 1 in place.
     pub fn nav_slide(&self) -> f32 {
         self.nav_slide
+    }
+
+    /// The bar item the pointer is on.
+    pub fn nav_hover(&self) -> Option<usize> {
+        self.nav_hover
+    }
+
+    /// The page entrance progress, 0 to 1 over 220ms.
+    pub fn motion(&self) -> f32 {
+        self.motion
     }
 
     /// The selected library order.
@@ -1514,6 +1535,7 @@ impl Silo {
             || self.topnav.is_open()
             || self.nav_fade > 0.0
             || self.nav_slide > 0.0
+            || self.motion < 1.0
             || self.dock_fill.is_animating();
 
         if animating {
@@ -1547,6 +1569,13 @@ impl Silo {
         // whatever the message did, wherever the focus moved from.
         let row_before = self.settings.row;
         let task = self.update_inner(message);
+        // A new screen starts the 220ms entrance clock again. The key covers a
+        // route change, stepping into or out of details, and the category rail.
+        let key = (self.nav.route(), self.nav.mode(), self.wheel.is_some());
+        if key != self.motion_key {
+            self.motion_key = key;
+            self.motion = 0.0;
+        }
         self.sync_dock_fill();
         // `js/pagescroll.js`: the page list follows the focused row, so the pad
         // can reach a row that is below the fold and still see it.
@@ -1560,6 +1589,7 @@ impl Silo {
         // The bar's focus only lives while the bar is up.
         if self.nav_fade <= 0.0 {
             self.nav_focus = None;
+            self.nav_hover = None;
         }
         if self.nav.mode() == LibraryMode::Details && !self.nav.is_modal_open() {
             self.dock_fill.layout(crate::view::dock_parts());
@@ -2097,6 +2127,10 @@ impl Silo {
                 self.topnav.pointer_moved(y, std::time::Instant::now());
                 Task::none()
             }
+            Message::NavHover(index) => {
+                self.nav_hover = index;
+                Task::none()
+            }
             Message::SortChanged(mode) => {
                 self.sort = mode;
                 self.notice.clear();
@@ -2338,6 +2372,8 @@ impl Silo {
                 let target = if self.topnav.is_open() { 1.0 } else { 0.0 };
                 self.nav_fade = approach_step(self.nav_fade, target, NAV_FADE_STEP);
                 self.nav_slide = approach_step(self.nav_slide, target, NAV_SLIDE_STEP);
+                // `pageIn 220ms cubic-bezier(0.22, 1, 0.36, 1)`.
+                self.motion = approach_step(self.motion, 1.0, 1.0 / 13.2);
                 self.topnav.tick(std::time::Instant::now());
                 // The category rail travels on the same frame clock, closing
                 // the reference's 480ms with a per-frame step.

@@ -936,17 +936,18 @@ fn prompt_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Mess
 ///
 /// The two alphas composite, so the darkest point is at the left, level with the
 /// rail, and the wash dissolves towards the right, the top and the bottom.
-fn wheel_wash(viewport: iced::Size) -> Element<'static, Message> {
+fn wheel_wash(viewport: iced::Size, enter: f32) -> Element<'static, Message> {
+    let a = enter.clamp(0.0, 1.0);
     let horizontal = iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
-        .add_stop(0.00, Color::from_rgba(0.0, 0.0, 0.0, 0.80))
-        .add_stop(0.24, Color::from_rgba(0.0, 0.0, 0.0, 0.60))
-        .add_stop(0.44, Color::from_rgba(0.0, 0.0, 0.0, 0.34))
-        .add_stop(0.62, Color::from_rgba(0.0, 0.0, 0.0, 0.13))
+        .add_stop(0.00, Color::from_rgba(0.0, 0.0, 0.0, 0.80 * a))
+        .add_stop(0.24, Color::from_rgba(0.0, 0.0, 0.0, 0.60 * a))
+        .add_stop(0.44, Color::from_rgba(0.0, 0.0, 0.0, 0.34 * a))
+        .add_stop(0.62, Color::from_rgba(0.0, 0.0, 0.0, 0.13 * a))
         .add_stop(0.84, Color::from_rgba(0.0, 0.0, 0.0, 0.0));
     let vertical = iced::gradient::Linear::new(Radians(std::f32::consts::PI))
         .add_stop(0.00, Color::from_rgba(0.0, 0.0, 0.0, 0.0))
-        .add_stop(0.30, Color::from_rgba(0.0, 0.0, 0.0, 0.55))
-        .add_stop(0.70, Color::from_rgba(0.0, 0.0, 0.0, 0.55))
+        .add_stop(0.30, Color::from_rgba(0.0, 0.0, 0.0, 0.55 * a))
+        .add_stop(0.70, Color::from_rgba(0.0, 0.0, 0.0, 0.55 * a))
         .add_stop(1.00, Color::from_rgba(0.0, 0.0, 0.0, 0.0));
 
     let pass = |gradient: Gradient| -> Element<'static, Message> {
@@ -1038,6 +1039,11 @@ fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Messa
     };
     let categories = state.categories();
     let height = Curve::RAIL_HEIGHT;
+    // `#category-wheel-overlay.open { opacity: 1; transform: none }` from
+    // `scale(0.97)`, over 280ms. Iced cannot scale a layer, so the labels grow
+    // from 97% (text size) and every colour follows the same entrance;
+    // closing is the instant tree removal, which is a labelled approximation.
+    let enter = ease_out_cubic(state.motion());
     let mut rail = Stack::new();
 
     // `.wheel-backdrop`: a wide wash that is strongest under the rail and
@@ -1045,7 +1051,7 @@ fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Messa
     // image and the picture is never cut into a black rectangle. The reference
     // paints it as a radial gradient; Iced paints linear ones, so the same stops
     // are laid out left to right, which is where its asymmetry already points.
-    rail = rail.push(wheel_wash(viewport));
+    rail = rail.push(wheel_wash(viewport, enter));
 
     // `.wheel-heading` / `#category-wheel-overlay`: padding-left is
     // clamp(48px, 6vw, 84px) and the focused entry sits at focusX inside it.
@@ -1063,23 +1069,29 @@ fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Messa
         let y = Curve::y(rel, height);
         let entries = iced::widget::row![
             text(category.label())
-                .size(Curve::LABEL_SIZE * scale)
+                .size(Curve::LABEL_SIZE * scale * (0.97 + 0.03 * enter))
                 .font(crate::ui_font(iced::font::Weight::Black))
                 // The rail fades with distance; the colour carries the opacity
                 // because a layout does not have one of its own.
                 .color(if focused {
-                    Color::WHITE
+                    Color {
+                        a: enter,
+                        ..Color::WHITE
+                    }
                 } else {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.86 * opacity)
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.86 * opacity * enter)
                 }),
             iced::widget::container(
                 text(category.count(state.games()).to_string())
                     .size(Curve::COUNT_SIZE)
                     .font(crate::ui_font(iced::font::Weight::Bold))
                     .color(if focused {
-                        Color::WHITE
+                        Color {
+                            a: enter,
+                            ..Color::WHITE
+                        }
                     } else {
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.72 * opacity)
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.72 * opacity * enter)
                     }),
             )
             .padding(Padding {
@@ -2947,14 +2959,25 @@ fn dock_message(action: DockAction) -> Message {
 /// `.topnav-item`: a 60px hit area around a 30px icon. The item that matches the
 /// page on screen carries the accent underline, 26px wide and 2px tall at the
 /// bottom of the hit area.
+struct NavLook {
+    current: bool,
+    focused: bool,
+    hovered: bool,
+}
+
 fn nav_item(
+    index: usize,
     handle: image::Handle,
     accent: image::Handle,
     message: Message,
-    current: bool,
-    focused: bool,
+    look: NavLook,
     fade: f32,
 ) -> Element<'static, Message> {
+    let NavLook {
+        current,
+        focused,
+        hovered,
+    } = look;
     // `.topnav-item:focus-visible .topnav-icon { opacity: 1; transform: scale(1.06) }`:
     // focus lifts the icon a little instead of ringing it. A 24->25px image is
     // the nearest Iced has to a 1.06 scale on a 30px box.
@@ -2962,13 +2985,19 @@ fn nav_item(
     // The page's own item and the focused item carry the accent, as the
     // reference's `color` on `.active` does. The colour is baked into the icon,
     // so the alpha edge stays as crisp as the white one.
-    let handle = if current || focused { accent } else { handle };
+    // `.topnav-item:hover { color: var(--accent) }` and
+    // `.topnav-item:hover .topnav-icon { opacity: 1 }`.
+    let handle = if current || focused || hovered {
+        accent
+    } else {
+        handle
+    };
     let icon = button(
         image(handle)
             .width(Length::Fixed(side))
             .height(Length::Fixed(side))
             .content_fit(ContentFit::Contain)
-            .opacity(if focused { fade } else { 0.9 * fade }),
+            .opacity(if focused || hovered { fade } else { 0.9 * fade }),
     )
     .width(Length::Fixed(60.0))
     .height(Length::Fixed(60.0))
@@ -3018,11 +3047,14 @@ fn nav_item(
             ..Padding::ZERO
         });
 
-    Stack::new()
+    let item = Stack::new()
         .push(icon)
         .push(bar)
         .width(Length::Fixed(60.0))
-        .height(Length::Fixed(60.0))
+        .height(Length::Fixed(60.0));
+    iced::widget::mouse_area(item)
+        .on_enter(Message::NavHover(Some(index)))
+        .on_exit(Message::NavHover(None))
         .into()
 }
 
@@ -3085,38 +3117,54 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
         items.push(shoulder('l', fade));
     }
     items.push(nav_item(
+        0,
         nav_home_icon(),
         nav_home_icon_accent(),
         Message::Action(crate::action::UiAction::Back),
-        active == NavItem::Home,
-        state.nav_focus() == Some(0),
+        NavLook {
+            current: active == NavItem::Home,
+            focused: state.nav_focus() == Some(0),
+            hovered: state.nav_hover() == Some(0),
+        },
         fade,
     ));
     items.push(nav_divider(fade));
     items.push(nav_item(
+        1,
         nav_stats_icon(),
         nav_stats_icon_accent(),
         Message::OpenStats,
-        active == NavItem::Stats,
-        state.nav_focus() == Some(1),
+        NavLook {
+            current: active == NavItem::Stats,
+            focused: state.nav_focus() == Some(1),
+            hovered: state.nav_hover() == Some(1),
+        },
         fade,
     ));
     items.push(nav_divider(fade));
     items.push(nav_item(
+        2,
         nav_import_icon(),
         nav_import_icon_accent(),
         Message::OpenImport,
-        active == NavItem::Import,
-        state.nav_focus() == Some(2),
+        NavLook {
+            current: active == NavItem::Import,
+            focused: state.nav_focus() == Some(2),
+            hovered: state.nav_hover() == Some(2),
+        },
         fade,
     ));
     items.push(nav_divider(fade));
     items.push(nav_item(
+        3,
         nav_settings_icon(),
         nav_settings_icon_accent(),
         Message::OpenSettings,
-        active == NavItem::Settings,
-        state.nav_focus() == Some(3),
+        NavLook {
+            current: active == NavItem::Settings,
+            focused: state.nav_focus() == Some(3),
+            hovered: state.nav_hover() == Some(3),
+        },
         fade,
     ));
     if with_controller {
@@ -5484,11 +5532,21 @@ fn library(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
         // Browsing is the rail: every game's logo on one line, with the
         // instructions laid over the bottom of the window.
         LibraryMode::Browsing => return rail_screen(state),
-        LibraryMode::Details => row![logo, details(state, game, metrics)]
-            .spacing(ROW_GAP)
-            .align_y(Alignment::End)
-            .width(Length::Fill)
-            .into(),
+        LibraryMode::Details => {
+            // `#details-panel.hidden { opacity: 0; transform: translateX(30px) }`
+            // with its 350ms transition. Iced has no layer opacity, so the
+            // column keeps full opacity and slides the 30px into place over the
+            // same clock as the page entrance; the fade is an accepted
+            // approximation.
+            let enter = ease_out_cubic(state.motion());
+            let panel = iced::widget::float(details(state, game, metrics))
+                .translate(move |_bounds, _viewport| iced::Vector::new(30.0 * (1.0 - enter), 0.0));
+            row![logo, panel]
+                .spacing(ROW_GAP)
+                .align_y(Alignment::End)
+                .width(Length::Fill)
+                .into()
+        }
     };
 
     // The group hugs the bottom of a box whose height is known, so it is placed
