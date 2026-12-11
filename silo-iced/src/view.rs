@@ -78,6 +78,9 @@ const ROW_HEIGHT_ESTIMATE: f32 = 190.0;
 /// the dock bar at y=672 and the hint at y=758. Measured, not derived: 301 put
 /// the statistics ink at y=514 and 335 put it at y=559, so 324 lands on 548.
 const DETAILS_ROW_TOP: f32 = 324.0;
+/// Reference logo box ends at y=644. A 166px lift put the Iced logo at y=580,
+/// so the lift is reduced by the 64px it overshot.
+const LOGO_LIFT: f32 = 102.0;
 /// Bottom inset, measured from the window edge, for the hint line.
 const BOTTOM_RESERVE: f32 = 44.0;
 
@@ -5553,6 +5556,11 @@ fn library(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
             let enter = ease_out_cubic(state.motion());
             let panel = iced::widget::float(details(state, game, metrics))
                 .translate(move |_bounds, _viewport| iced::Vector::new(30.0 * (1.0 - enter), 0.0));
+            // Measured: the reference logo box ends at y=644 and the Iced one at
+            // y=810, so it is drawn 166px higher without changing the row's
+            // height (a bottom inset would have grown the row instead).
+            let logo = iced::widget::float(logo)
+                .translate(|_bounds, _viewport| iced::Vector::new(0.0, -LOGO_LIFT));
             row![logo, panel]
                 .spacing(ROW_GAP)
                 .align_y(Alignment::End)

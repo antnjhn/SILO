@@ -458,8 +458,9 @@ library.
   now uses `DETAILS_ROW_TOP = 324`, which puts the statistics ink at y=546 and
   the dock bar at y=668 (2px and 4px from the reference). The hint lands about
   16px higher than the reference because the dock-to-hint gap is smaller.
-- **Logo height on the page.** The reference logo box is y=476..644; the Iced
-  logo ends at the row bottom, so it sits lower. Not adjusted yet.
+- **Logo placement — fixed, with numbers.** The reference logo box is y=476..644.
+  The Iced logo is drawn 102px above the row bottom (`LOGO_LIFT`), which puts
+  its box at y=440..640: 4px from the reference.
 - **Category dot glow.** The active dot now uses the accent fill and border
   like the reference, and the hover border reaches `rgba(255,255,255,0.5)`.
   The reference's `box-shadow: 0 0 10px/20px var(--accent-soft)` has no Iced
