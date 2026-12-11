@@ -79,11 +79,14 @@ All of this pass is checked at the maximised size only.
    in. Closing is the instant tree removal, because the same two-screen
    problem applies. The wheel's travel between entries was already the
    reference's 480ms ease; that is unchanged.
-8. **Dock reveal and the logo exchange — open.** The travelling accent was
-   already ported (`dockfill.js`), but the reference's 350ms dock entrance and
-   the logo clone that flies between the rail and the hero are not written.
-   The category rail's own opening/closing (`#game-list-panel.collapsed`, 400ms)
-   is also still instant. These are the remaining named motion items.
+8. **Dock reveal and the logo exchange — partly open.** The travelling accent
+   was already ported (`dockfill.js`), and the dock now enters with the details
+   column's 30px slide (fade not possible). Two named motions are still not
+   written: the logo clone that flies from the rail into the hero over 350ms,
+   and the category rail's own opening and closing (`#game-list-panel.collapsed`,
+   400ms), which still swaps instantly. Both need two live copies of the
+   artwork on screen at once, which the current single-tree view does not
+   build.
 9. **Accent cross-fade — not applicable yet.** The reference's 400ms
    `--accent` transition runs when the wallpaper-derived accent changes. The
    Iced shell has one fixed accent and no Dynamic accent setting, so there is
