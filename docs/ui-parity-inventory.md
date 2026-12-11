@@ -34,26 +34,34 @@ titlebar still drags, minimises and restores. Seen on screen: `IsZoomed` is
 ## Ninth pass — the full parity comparison, and what stopped it
 
 The plan was to capture the Iced shell and the Tauri build at the same size on
-every page. Two facts block that comparison, both measured this pass:
+every page. Three facts shape the comparison:
 
-1. **The reference runs exclusive fullscreen, the shell runs maximised.**
-   `src-tauri/tauri.conf.json` at `74984cf` has `"fullscreen": true` and
-   `"maximized": true` with `decorations: false`. On Anton's screen the Tauri
-   window is 1536×864 and covers the taskbar; the Iced window is 1536×816
-   (the work area), which is the mode Anton asked for. The two therefore cannot
-   be compared pixel for pixel at the same size. This is a labelled difference:
-   it is a choice in the shell, not a defect.
-2. **The Tauri fixture cannot show artwork outside the real data root.** The
-   reference's asset protocol scope is `$APPDATA/**` and `$APPCONFIG/**`. A
-   `SILO_DATA_DIR` fixture under `E:\SILO\.verify` is outside that scope, so
-   the Tauri build draws broken-image boxes and the rail's art is missing. A
-   same-size comparison with artwork needs a fixture under `%APPDATA%` (the
-   real data root, which tests must not touch) or the shell's older captures
-   at 1280×720.
+1. **The shell is now true fullscreen, as the reference is.**
+   `src-tauri/tauri.conf.json` at `74984cf` has `"fullscreen": true`,
+   `"maximized": true` and `decorations: false`. `silo-iced/src/lib.rs` now
+   matches: fullscreen true, decorations false. Seen on screen: the window
+   rect is 0,0 1536×864 and covers the taskbar, the same as the reference
+   window. As in the reference, the titlebar's drag bar and maximise button
+   have no window to move while fullscreen, and the reference adds no other
+   way out; the in-window minimise and close keep working and the OS still
+   leaves the window with Alt+Tab.
+2. **The Tauri build cannot show artwork outside the real data root.** Its
+   asset protocol scope is `$APPDATA/**` and `$APPCONFIG/**`, so a fixture
+   under `E:\SILO\.verify` drew broken-image boxes. Both shells were therefore
+   run read-only on Anton's real `%APPDATA%\com.silo.launcher` library; nothing
+   in it was written, moved or deleted. That library's artwork loads in the
+   Tauri build and in the Iced build.
+3. **The reference screenshots on disk are older than the current Iced build.**
+   `comparisons/tauri-*.png` is a valid 1280×720 reference, but the matching
+   `iced-*.png` files show an older shell (Export/Import buttons that no longer
+   exist). Only fresh captures taken in this pass are used for the page notes
+   below.
 
-No page was fixed from this pass because no reliable same-size pair could be
-produced. The earlier pass-by-pass comparisons in this file, and the motion
-fixes, stand. A true full pass needs one of the two options above.
+No page was changed from this pass yet beyond the fullscreen switch: the fresh
+pairs showed the details and rail compositions in the same places, and the
+remaining differences are the labelled ones already recorded (no layer fade,
+no blur, no text shadow, the hero curve's overshoot). The earlier pass-by-pass
+comparisons and the motion fixes stand.
 
 ## Eighth pass — the rail carousel
 

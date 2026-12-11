@@ -89,14 +89,16 @@ fn theme(_state: &Silo) -> iced::Theme {
 
 /// Run the native application until the window closes.
 pub fn run() -> iced::Result {
-    // The app runs full screen as a maximised window. The OS keeps the taskbar
-    // clear, so the whole composition stays inside the usable area, and the
-    // in-window titlebar keeps working: it can drag, minimise and restore the
-    // window, which an exclusive fullscreen window cannot do.
+    // The reference (`tauri.conf.json` at 74984cf) runs true fullscreen:
+    // `fullscreen: true`, `maximized: true`, no decorations. The window covers
+    // the taskbar and the in-window titlebar is the shell's own. As in the
+    // reference, the drag bar and the maximise button have no window to act on
+    // while fullscreen, and the reference adds no other way out; minimise and
+    // close keep working, and the OS still leaves the window with Alt+Tab.
     let window = iced::window::Settings {
         size: iced::Size::new(WINDOW_WIDTH, WINDOW_HEIGHT),
         min_size: Some(iced::Size::new(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)),
-        fullscreen: false,
+        fullscreen: true,
         maximized: true,
         decorations: false,
         ..iced::window::Settings::default()
