@@ -2827,6 +2827,36 @@ fn nav_stats_icon() -> image::Handle {
     static ICON: OnceLock<image::Handle> = OnceLock::new();
     icon(&ICON, include_bytes!("../assets/icons/nav-stats.png"))
 }
+
+/// The same icons, baked in the accent colour from their alpha
+/// (`assets/icons/*-accent.png`, made by `.verify/ui-parity/tint.py`). The
+/// accent set is closed, so the copies are made once and drawn when the item
+/// is the page on screen or holds the focus.
+fn nav_home_icon_accent() -> image::Handle {
+    static ICON: OnceLock<image::Handle> = OnceLock::new();
+    icon(&ICON, include_bytes!("../assets/icons/nav-home-accent.png"))
+}
+fn nav_stats_icon_accent() -> image::Handle {
+    static ICON: OnceLock<image::Handle> = OnceLock::new();
+    icon(
+        &ICON,
+        include_bytes!("../assets/icons/nav-stats-accent.png"),
+    )
+}
+fn nav_import_icon_accent() -> image::Handle {
+    static ICON: OnceLock<image::Handle> = OnceLock::new();
+    icon(
+        &ICON,
+        include_bytes!("../assets/icons/nav-import-accent.png"),
+    )
+}
+fn nav_settings_icon_accent() -> image::Handle {
+    static ICON: OnceLock<image::Handle> = OnceLock::new();
+    icon(
+        &ICON,
+        include_bytes!("../assets/icons/nav-settings-accent.png"),
+    )
+}
 fn dock_icon(action: DockAction) -> Option<image::Handle> {
     static LAUNCH: OnceLock<image::Handle> = OnceLock::new();
     static EDIT: OnceLock<image::Handle> = OnceLock::new();
@@ -2892,6 +2922,7 @@ fn dock_message(action: DockAction) -> Message {
 /// bottom of the hit area.
 fn nav_item(
     handle: image::Handle,
+    accent: image::Handle,
     message: Message,
     current: bool,
     focused: bool,
@@ -2901,6 +2932,10 @@ fn nav_item(
     // focus lifts the icon a little instead of ringing it. A 24->25px image is
     // the nearest Iced has to a 1.06 scale on a 30px box.
     let side = if focused { 30.0 * 1.06 } else { 30.0 };
+    // The page's own item and the focused item carry the accent, as the
+    // reference's `color` on `.active` does. The colour is baked into the icon,
+    // so the alpha edge stays as crisp as the white one.
+    let handle = if current || focused { accent } else { handle };
     let icon = button(
         image(handle)
             .width(Length::Fixed(side))
@@ -3006,6 +3041,7 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     }
     items.push(nav_item(
         nav_home_icon(),
+        nav_home_icon_accent(),
         Message::Action(crate::action::UiAction::Back),
         active == NavItem::Home,
         state.nav_focus() == Some(0),
@@ -3014,6 +3050,7 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     items.push(nav_divider(fade));
     items.push(nav_item(
         nav_stats_icon(),
+        nav_stats_icon_accent(),
         Message::OpenStats,
         active == NavItem::Stats,
         state.nav_focus() == Some(1),
@@ -3022,6 +3059,7 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     items.push(nav_divider(fade));
     items.push(nav_item(
         nav_import_icon(),
+        nav_import_icon_accent(),
         Message::OpenImport,
         active == NavItem::Import,
         state.nav_focus() == Some(2),
@@ -3030,6 +3068,7 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     items.push(nav_divider(fade));
     items.push(nav_item(
         nav_settings_icon(),
+        nav_settings_icon_accent(),
         Message::OpenSettings,
         active == NavItem::Settings,
         state.nav_focus() == Some(3),

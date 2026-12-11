@@ -4,6 +4,33 @@ Scope: `silo-iced` against the Tauri/WebView shell at reference commit
 `74984cf`. Every item below is a difference that can be named; items marked
 **unverified** were not exercised, so they are open risks, not pass marks.
 
+## Sixth pass — one window size: the maximised screen
+
+Anton's direction: the app runs full screen only. There is no small-window
+tuning any more, and the one size to check is the maximised window on his
+screen (1536×864 work area at 125% DPI; the window rect is 1550×830 at -7,-7).
+
+1. **The window opens maximised — closed.** `silo-iced/src/lib.rs` sets
+   `maximized: true` and keeps `fullscreen: false`, `decorations: false`. This
+   is a maximised window, not borderless exclusive fullscreen: the OS keeps the
+taskbar clear, the whole layout stays in the usable area, and the in-window
+titlebar still drags, minimises and restores. Seen on screen: `IsZoomed` is
+   true and the window fills the 1536×816 working area.
+2. **The layout targets the maximised size — closed.** The short-height panel
+   experiment (a fixed-height details column with a scrolling statistics body)
+   was reverted: it hid the dock. The details page at the maximised size draws
+   the logo, the three statistics, the full dock and the hint line inside the
+   window. Seen on screen at 1550×830: `Launch`, `Edit`, `Restore`, `Backup`,
+   the star and the 56px delete tile at the right edge, all inside the window.
+   The dock still clips to its budget, so a narrower real window cannot draw a
+   half tile; that code is kept but is no longer tuned for small sizes.
+3. **Accent-tinted bar icons — closed.** The four nav icons have a second copy
+   baked in the accent colour from their alpha (`nav-*-accent.png`, made once
+   by `.verify/ui-parity/tint.py`). The item for the page on screen and the
+   focused item draw the tinted copy. Seen on screen at the maximised size: the
+   Home icon is the slightly dimmer accent white while the other three are
+   pure white.
+
 ## Fifth pass — the page sweep, and what it found
 
 Captured with `SILO_DATA_DIR=.verify/ui-parity/data-two` at 1280×720 and at

@@ -89,15 +89,15 @@ fn theme(_state: &Silo) -> iced::Theme {
 
 /// Run the native application until the window closes.
 pub fn run() -> iced::Result {
-    // Undecorated at the reference's 1280x720 (`tauri.conf.json`), but no longer
-    // fullscreen. A fullscreen window cannot be dragged or minimised by the OS at
-    // all, so the in-window titlebar the reference draws could not do its job;
-    // a normal undecorated window keeps the same composition and lets the drag
-    // bar and the three controls actually work.
+    // The app runs full screen as a maximised window. The OS keeps the taskbar
+    // clear, so the whole composition stays inside the usable area, and the
+    // in-window titlebar keeps working: it can drag, minimise and restore the
+    // window, which an exclusive fullscreen window cannot do.
     let window = iced::window::Settings {
         size: iced::Size::new(WINDOW_WIDTH, WINDOW_HEIGHT),
         min_size: Some(iced::Size::new(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)),
         fullscreen: false,
+        maximized: true,
         decorations: false,
         ..iced::window::Settings::default()
     };
