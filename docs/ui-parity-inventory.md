@@ -4,6 +4,43 @@ Scope: `silo-iced` against the Tauri/WebView shell at reference commit
 `74984cf`. Every item below is a difference that can be named; items marked
 **unverified** were not exercised, so they are open risks, not pass marks.
 
+## Fifth pass — the page sweep, and what it found
+
+Captured with `SILO_DATA_DIR=.verify/ui-parity/data-two` at 1280×720 and at
+1100×700 (the size where the dock rule changes). The harness is
+`.verify/ui-parity/sweep.ps1`: it resizes the window, sends keys and clicks, and
+saves a PNG per page.
+
+Seen at both sizes: library (browsing), details, the category rail, Settings, and
+the migration dialog (1100×700, with the Steam fixture: the report and the hints
+fit inside the window). Seen at 1280×720 only: search, the import page, the
+add-game page. Not captured: statistics (the top-bar route did not open it in the
+harness), the on-screen keyboard, the art picker and gallery (needs a key), the
+titlebar close dialog.
+
+Differences this pass found, and what happened to each:
+
+1. **The dock is clipped at 1100×700 — open, needs more than a short change.**
+   At 1280×720 the bar fits. At 1100×700 the details column is narrower than the
+   bar: `Backup` is cut at the window edge and the star and delete tiles are off
+   screen. The reference scrolls the row and pins the delete tile. The fix is a
+   width budget shared by `dock_parts` and the accent layer (the same array
+   already feeds both), but it changes every part's box, so it was left for its
+   own pass rather than guessed at here.
+2. **The top navigation is drawn over the page screens — open.** On Settings the
+   bar's four icons sit over the page's title block. The reference hides the bar
+   while a page route is open (`body.page-open`).
+3. **The page list does not follow the focused row — open.** On Settings, Down
+   moves the focus from row to row, but the list stays at the top, so the pad can
+   focus a row that is below the fold. The reference's `js/pagescroll.js` keeps
+   the focused row in view. This needs a scroll-into-view on the page scroll
+   region.
+4. **The wheel could not be driven by the harness — a limit of the check, not a
+   finding.** `mouse_event` wheel input does not reach the shell: three notches
+   over the category rail leave `ALL GAMES` selected. So no page was checked for
+   wheel scrolling, and the pages that need a scroll to be read in full (the
+   Advanced and About blocks, Statistics) were not captured.
+
 ## Ported so far
 
 - Filter panel (installation, tags, clear) and library text search.
@@ -136,9 +173,12 @@ accent-coloured icon on a focused bar item, and art sorting by monitor fit.
    as a sibling of the bar and the row clipped it, so both captures showed a bar
    with no delete tile. With the tile inside the bar's own width the rule works
    at 1280×720.
-4. **No text caret in the on-screen keyboard.** `text_input` owns its caret, so
-   keys append and Delete removes the last character; the reference inserts at
-   the caret and deletes the selection.
+4. **No text caret in the on-screen keyboard — left labelled, not rewritten.**
+   `text_input` owns its caret, so keys append and Delete removes the last
+   character; the reference inserts at the caret and deletes the selection. The
+   rewrite would mean painting the field in the shell and owning the text buffer,
+   caret, selection and IME path, which puts text entry itself at risk, so it was
+   not attempted.
 5. **The keyboard opens from a button.** The reference opens it with A while an
    input has focus; a focused Iced input is an id, not an activatable widget. The
    SteamGridDB key, scan folder and backup name carry a Keyboard button.
@@ -159,7 +199,9 @@ accent-coloured icon on a focused bar item, and art sorting by monitor fit.
 9. **Right shoulder keyboard twin (done).** E sends the same FocusNextNav the
    shoulder sends: it reveals the bar, puts the ring on Home and wraps. Tab still
    walks the library, which is a different move.
-10. **Bar focus mark (done).** The 2px white ring is gone. Focus now brightens
+10. **Bar focus mark (done; the accent tint is still open).** The mask-shaped
+    draw pass for the accent tint was not attempted this pass, so the icon still
+    brightens and grows instead of taking the accent colour. The 2px white ring is gone. Focus now brightens
     the icon to full opacity, draws it 1.06 times larger, and shows the 26px
     underline at 55% (100% when the item is the page on screen). The reference
     also colours the icon with the accent, but the icons are opaque PNGs rather
