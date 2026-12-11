@@ -732,3 +732,34 @@ widget whose `layout` and `draw` print the `Limits` it is given and the
 body, not the intended one. Without it the same 3-step round trip repeats.
 
 Committed: this record. Code stays at `a72fbe2`.
+
+## Pass 18 — bounds probe: the tree and the pixels disagree
+
+A zero-size `BoundsProbe` widget is in the panel column (behind
+`SILO_PROBE=frame`). Its `layout` prints the `Limits` it is offered; its `draw`
+would print the bounds, position and clip.
+
+Numbers from one run (`bounds.log`, settings page):
+
+- `probe[panel] limits=Size { width: 1200.0, height: 707.92 }`
+- `probe[panel] bounds=` — **no draw line at all**: the widget is laid out but
+  never drawn, so the bounds, position and clip are not available from it.
+- The capture (`i-set8.png`) finds the `PAGE_SURFACE` colour (10,10,11) from
+  **x=40 to x=1535** at y=200 — a 1496px-wide surface, while the column that
+  holds it reports a 1200px content limit.
+
+So the widget tree is told 1200 and the renderer paints 1496 in the same frame.
+This is not a length the view passes in wrongly; it is a disagreement between
+Iced's layout numbers and its paint output for this tree, or the surface is
+painted by a widget outside the measured column that the probe is not inside.
+
+**Conclusion, plainly: I no longer trust the widget tree for the panel's
+width.** The probe reports the intended width and cannot report its own draw
+bounds, and the pixels show the surface running to the window edge. Chasing
+lengths in `view.rs` cannot fix this until the paint source is known.
+
+The probe stays in the tree, gated by `SILO_PROBE=frame`, and is cheap. The
+next step is outside the length model: isolate the surface — draw the settings
+page with the panel's background and border removed, one level at a time, and
+see which layer still paints to x=1536. That names the paint source without
+guessing at lengths.

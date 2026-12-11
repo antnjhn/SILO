@@ -3822,6 +3822,53 @@ struct PageFrame<'a> {
 static PROBE_W: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static PROBE_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// A zero-size widget that prints the layout it is offered and the rectangle it
+/// is drawn into. `SILO_PROBE=frame` gates the printing, so the tree is
+/// unchanged in a normal run.
+struct BoundsProbe(&'static str);
+
+impl<Message, Theme, Renderer> iced::advanced::Widget<Message, Theme, Renderer> for BoundsProbe
+where
+    Renderer: iced::advanced::Renderer,
+{
+    fn size(&self) -> iced::Size<iced::Length> {
+        iced::Size::new(iced::Length::Shrink, iced::Length::Shrink)
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut iced::advanced::widget::Tree,
+        _renderer: &Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        if std::env::var("SILO_PROBE").as_deref() == Ok("frame") {
+            eprintln!("probe[{}] limits={:?}", self.0, limits.max());
+        }
+        iced::advanced::layout::Node::new(iced::Size::new(0.0, 0.0))
+    }
+
+    fn draw(
+        &self,
+        _tree: &iced::advanced::widget::Tree,
+        _renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        _cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        if std::env::var("SILO_PROBE").as_deref() == Ok("frame") {
+            eprintln!(
+                "probe[{}] bounds={:?} position={:?} clip={:?}",
+                self.0,
+                layout.bounds(),
+                layout.position(),
+                viewport
+            );
+        }
+    }
+}
+
 /// `SILO_PROBE=frame`: print the widths every page layout uses. Iced has no
 /// post-layout hook, so the measured size comes from the capture; these are
 /// the numbers the view hands to the layout.
@@ -3931,9 +3978,15 @@ impl<'a> PageFrame<'a> {
         });
 
         container(
-            iced::widget::column![head, page_rule(PAGE_HEAD_LINE), body, foot]
-                .width(Length::Fill)
-                .height(Length::Fill),
+            iced::widget::column![
+                iced::Element::new(BoundsProbe("panel")),
+                head,
+                page_rule(PAGE_HEAD_LINE),
+                body,
+                foot
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill),
         )
         .width(Length::Fixed(self.width))
         .height(Length::Fill)
