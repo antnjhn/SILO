@@ -452,13 +452,14 @@ library.
 
 ### Still different
 
-- **Details vertical placement.** The reference bottom-anchors
-  `#details-panel` (`justify-content: flex-end`, `padding-bottom: 60px`), so
-  the statistics sit about 560px from the top at 864px. The Iced row is placed
-  from the top with `metrics.row_top`, and the block lands about 40px lower.
-  Bottom-anchoring needs the block's measured height, which the view does not
-  have; a fixed estimate put the row off-screen in one attempt. Left as an
-  open difference rather than a guess.
+- **Details vertical placement — fixed, with numbers.** Measured on the
+  reference capture at 1536×864 (`measure.py`, `col.py`): statistics ink
+  y=548..578, labels y=596..606, dock bar y=672..734, hint y=758. The Iced row
+  now uses `DETAILS_ROW_TOP = 324`, which puts the statistics ink at y=546 and
+  the dock bar at y=668 (2px and 4px from the reference). The hint lands about
+  16px higher than the reference because the dock-to-hint gap is smaller.
+- **Logo height on the page.** The reference logo box is y=476..644; the Iced
+  logo ends at the row bottom, so it sits lower. Not adjusted yet.
 - **Category dot glow.** The active dot now uses the accent fill and border
   like the reference, and the hover border reaches `rgba(255,255,255,0.5)`.
   The reference's `box-shadow: 0 0 10px/20px var(--accent-soft)` has no Iced

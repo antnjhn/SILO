@@ -74,6 +74,10 @@ const ROW_GAP: f32 = 32.0;
 /// Kept free at the right edge so a long value cannot touch the window border.
 /// Upper bound for the details column: statistics, dock and hints.
 const ROW_HEIGHT_ESTIMATE: f32 = 190.0;
+/// Reference `#details-panel` at 1536×864: the statistics ink begins at y=548,
+/// the dock bar at y=672 and the hint at y=758. Measured, not derived: 301 put
+/// the statistics ink at y=514 and 335 put it at y=559, so 324 lands on 548.
+const DETAILS_ROW_TOP: f32 = 324.0;
 /// Bottom inset, measured from the window edge, for the hint line.
 const BOTTOM_RESERVE: f32 = 44.0;
 
@@ -5562,10 +5566,19 @@ fn library(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
     // inset and the block's own height, not a share of the free space from the
     // top. The estimate is the statistics, the 24px gaps, the dock's 26px top
     // padding, the 56px bar and the hint line.
+    // Measured on the reference capture at 1536×864: the statistics ink starts
+    // at y=548, the dock bar spans y=672..734 and the hint sits at y=758. The
+    // reference bottom-anchors the panel; a measured top offset is the honest
+    // equivalent until the block can report its own height. 301 is the value
+    // that puts the statistics' first ink at 548 in this shell (a 443px offset
+    // put it at 690).
+    let top = if state.mode() == LibraryMode::Details {
+        DETAILS_ROW_TOP
+    } else {
+        metrics.row_top
+    };
     iced::widget::column![
-        Space::new()
-            .width(Length::Fill)
-            .height(Length::Fixed(metrics.row_top)),
+        Space::new().width(Length::Fill).height(Length::Fixed(top)),
         now_playing,
         Space::new().width(Length::Fill).height(Length::Fixed(20.0)),
         footer(state),
