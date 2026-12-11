@@ -711,3 +711,24 @@ by the number above.
 Not applied: the drawn surface still contradicts `panel_width=1200` in a way
 the probe cannot explain (it cannot report positions). One of the two numbers is
 wrong, and changing the tree on a guess costs another pass.
+
+## Pass 17 — the diagnosed width fix, applied and still wrong
+
+Applied exactly the four steps from pass 16: slot `Fixed(width)` and centred,
+scrollable `Fixed(width - 2*pad)`, body container `Fixed(self.width)`, then
+`ui_scale = 1.0`, the measured top/height, and `add_page_width()` returning 1420.
+
+Probe after the change: `ui_scale=1 page_width=1200 area_inner=1474.56
+panel_width=1200 pad=40 body_width=1120`.
+
+Capture `i-set7.png`: the panel's left edge moved from x≈36 to x≈214 and the
+rows still run to x=1536 with no right border. The panel still draws wider than
+the 1200 the probe reports.
+
+Reverted again. The probe reads the view's numbers; it cannot see the widget's
+laid-out bounds, and those are what disagree. The next probe must be a tiny
+widget whose `layout` and `draw` print the `Limits` it is given and the
+`Rectangle` it draws into; that reports the real width of the panel and of the
+body, not the intended one. Without it the same 3-step round trip repeats.
+
+Committed: this record. Code stays at `a72fbe2`.
