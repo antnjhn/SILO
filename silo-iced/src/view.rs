@@ -978,13 +978,16 @@ fn category_strip(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
         .enumerate()
         .map(|(index, category)| {
             let active = category == state.category();
+            // `.category-dot.active { background: var(--accent); border-color:
+            // var(--accent) }`. The reference also draws a two-layer accent
+            // glow; Iced has no box-shadow, so the glow is left out.
             let fill = if active {
-                Color::WHITE
+                ACCENT
             } else {
                 Color::from_rgba(1.0, 1.0, 1.0, 0.15)
             };
             let line = if active {
-                Color::WHITE
+                ACCENT
             } else {
                 Color::from_rgba(1.0, 1.0, 1.0, 0.25)
             };
@@ -1003,7 +1006,12 @@ fn category_strip(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
                     _ => fill,
                 })),
                 border: Border {
-                    color: line,
+                    color: match status {
+                        button::Status::Hovered | button::Status::Pressed if !active => {
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.5)
+                        }
+                        _ => line,
+                    },
                     width: 2.0,
                     radius: 7.0.into(),
                 },

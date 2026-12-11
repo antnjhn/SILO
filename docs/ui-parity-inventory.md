@@ -459,6 +459,9 @@ library.
   Bottom-anchoring needs the block's measured height, which the view does not
   have; a fixed estimate put the row off-screen in one attempt. Left as an
   open difference rather than a guess.
-- **Category dot colour.** The reference active dot is the accent with a
-  `0 0 10px/20px var(--accent-soft)` glow and a hover fill; the Iced dot is a
-  flat light fill. Not changed in this pass.
+- **Category dot glow.** The active dot now uses the accent fill and border
+  like the reference, and the hover border reaches `rgba(255,255,255,0.5)`.
+  The reference's `box-shadow: 0 0 10px/20px var(--accent-soft)` has no Iced
+  equivalent, so the active dot has no glow.
+- **Category dot labels.** The reference shows `data-label` next to every dot
+  while the category view is open. The Iced strip draws no labels.
