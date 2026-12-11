@@ -75,7 +75,25 @@ impl Found {
         } else {
             "found in another game's prefix, so it is reported, not applied"
         };
-        format!("    {trust}: {}", self.folder.display())
+        format!("    {trust}: {}", Self::tail(&self.folder))
+    }
+
+    /// The last three parts of a path, so a long prefix path still fits on one line
+    /// of the dialog (`…\Documents\My Games\SiloProbe Save`).
+    fn tail(path: &Path) -> String {
+        let full = path.display().to_string();
+        let parts: Vec<String> = path
+            .components()
+            .rev()
+            .take(3)
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let short = parts.into_iter().rev().collect::<Vec<_>>().join("\\");
+        if short.is_empty() || short.len() >= full.len() {
+            full
+        } else {
+            format!("…\\{short}")
+        }
     }
 
     /// The reference's report shape, for a captured dialog or a log.
@@ -653,5 +671,24 @@ mod tests {
         assert!(survey.found.is_empty());
         assert_eq!(survey.unresolved.len(), 1);
         assert!(survey.unresolved[0].reason.contains("Edit"));
+    }
+
+    #[test]
+    fn the_found_detail_shows_the_tail_of_the_folder() {
+        let found = Found {
+            game_name: "Game".to_string(),
+            steam_game: None,
+            app_id: Some("1451".to_string()),
+            folder: PathBuf::from(
+                "C:/home/.steam/steam/steamapps/compatdata/1451/pfx/drive_c/users/steamuser/\
+                 Documents/My Games/Save",
+            ),
+            own_prefix: true,
+        };
+
+        let detail = found.detail();
+
+        assert!(detail.ends_with("…\\Documents\\My Games\\Save"), "{detail}");
+        assert!(!detail.contains("compatdata"), "{detail}");
     }
 }

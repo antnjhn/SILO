@@ -809,13 +809,19 @@ pub struct MigrationState {
 
 impl MigrationState {
     /// One line per game the Steam scan placed on this machine, drawn as its own
-    /// label so a fixed-height row cannot clip the rest.
+    /// label so a fixed-height row cannot clip the rest. The dialog grows to the
+    /// report, so the list is capped to keep it inside a 720px window.
     pub fn found_rows(&self) -> Vec<String> {
-        self.found
+        let mut rows: Vec<String> = self
+            .found
             .iter()
-            .take(8)
+            .take(4)
             .flat_map(|found| [found.line(), found.detail()])
-            .collect()
+            .collect();
+        if self.found.len() > 4 {
+            rows.push(format!("…and {} more.", self.found.len() - 4));
+        }
+        rows
     }
 }
 
@@ -2824,17 +2830,10 @@ impl Silo {
             );
             let _ = std::fs::write(std::env::temp_dir().join("silo-probe-dialog.txt"), dump);
         }
-        // The found entries go in the status line: the dialog already draws that
-        // one multi-line text, and a separate block was clipped by a fixed row.
-        let status = match survey.found_lines() {
-            found if found.is_empty() => survey.summary(),
-            found => format!(
-                "{}
-
-{found}",
-                survey.summary()
-            ),
-        };
+        // One line of summary. The found entries draw in their own block in the
+        // dialog; repeating them here doubled the body and pushed that block
+        // below the fold.
+        let status = survey.summary();
         self.migration = Some(MigrationState {
             busy: false,
             status,

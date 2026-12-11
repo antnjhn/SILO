@@ -1194,6 +1194,11 @@ const MODAL_BUTTON_HEIGHT: f32 = 38.0;
 const MODAL_BUTTON_GAP: f32 = 8.0;
 /// Title, description, status line and hints around the scrollable body.
 const MODAL_CHROME: f32 = 210.0;
+/// The migration body holds two steps, the status line, and one Steam report.
+const MIGRATION_BODY_HEIGHT: f32 = 300.0;
+/// The part of the card above and below the body that `MODAL_CHROME` leaves out
+/// once the three-line description, the status, the button and the hints count.
+const MIGRATION_CHROME_EXTRA: f32 = 67.0;
 
 /// `#osk-overlay`: the pad's keyboard, anchored to the bottom edge over a heavy
 /// scrim. Ten square keys per row, a short last row of wide keys, and the
@@ -1376,9 +1381,9 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
     if modal.modal() == Modal::BackupName {
         body = 68.0;
     }
-    if modal.modal() == Modal::Migration {
-        body = 168.0;
-    }
+    // The migration dialog ends with the Steam report, so it takes every pixel
+    // the card allows: a fixed 168px body cut the report off below its fold.
+
     if modal.modal() == Modal::OnlineArt {
         body = 300.0;
     }
@@ -1387,8 +1392,25 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
         let rows = state.settings().discovery.candidates.len() as f32;
         body = (24.0 + rows * 56.0).min(300.0);
     }
+    // The migration dialog ends with the Steam report, so its body needs room for
+    // two steps, the status, and one found game (line plus detail). A 168px body
+    // cut that report off below its own fold; more found games scroll.
+    let migration = modal.modal() == Modal::Migration;
+    if migration {
+        body = MIGRATION_BODY_HEIGHT;
+    }
     let card_height = MODAL_CHROME + buttons + body;
+    // The card's real chrome (title, three-line description, gaps, padding) is
+    // taller than `MODAL_CHROME`; the migration card is the one that must also
+    // show its last row, so it carries that difference.
+    let card_height = if migration {
+        card_height + MIGRATION_CHROME_EXTRA
+    } else {
+        card_height
+    };
 
+    let details = modal_details(state, modal);
+    let body: Element<'a, Message> = viewport_scroll(details, body);
     let card = container(
         iced::widget::column![
             text(modal.modal().title()).size(20).color(TEXT),
@@ -1396,7 +1418,7 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
                 .size(12)
                 .color(MUTED)
                 .width(Length::Fill),
-            viewport_scroll(modal_details(state, modal), body),
+            body,
             modal_status(state),
             modal_buttons(modal),
             text(modal_hints(state)).size(11).color(FAINT),

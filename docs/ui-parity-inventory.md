@@ -32,15 +32,19 @@ Scope: `silo-iced` against the Tauri/WebView shell at reference commit
    `steamapps/compatdata/<appid>` and `~/.wine` prefixes. The survey ties a folder
    to a game by app id (from the recorded paths, the install directory, or the
    game's name) and the dialog names the Steam game, the app id, the folder and
-   whether the prefix is the game's    own. Tested against a fake library tree. **The dialog's found rows are still
-   not drawn, and that is open.** With `SILO_PROBE=migration` opening the dialog
-   and `SILO_STEAM_HOME` on a fake tree, the probe dump proved the survey is
-   right (usable=1, one found entry: "Assassin's Creed", app 1451, the folder in
-   `compatdata/1451`, the game's own prefix), but the dialog shows the "Found
-   through Steam:" header and then the status line, and nothing after it — as a
-   single multi-line label, as one label per game, and as two short rows. The
-   cause was not found. Reproduce with:
-   `SILO_PROBE=migration SILO_STEAM_HOME=<fake home> SILO_DATA_DIR=<fixture>
+   whether the prefix is the game's own. Tested against a fake library tree, and
+   seen on screen at 1280×720: the dialog reads "Found through Steam:", then
+   `• Assassin's Creed · Steam: Assassin's Creed (app 1451)`, then the folder
+   tail, in full, with no clipping. **The found rows were not missing; the body
+   cut them.** A probe wrote `rows.len()` where the body is built and the answer
+   was 7 rows with `found=1`, so the state was right: the body was a scrollable
+   fixed at 168px, the report sat below its fold, and the same report was also
+   pasted into the status line, doubling the height. Fixes: the status is the one
+   summary line again, the folder detail shows its last three parts (`…\Documents\
+   My Games\SiloProbe Save`) so it stays one line, the body is 300px, and the
+   migration card is the one card allowed past `MODAL_MAX_HEIGHT` (623px, still
+   inside a 720px window). Up to four found games draw; more scroll. Reproduce
+   with `SILO_PROBE=migration SILO_STEAM_HOME=<fake home> SILO_DATA_DIR=<fixture>
    ./target/debug/silo-iced.exe`, then read `%TEMP%\silo-probe-dialog.txt`.
 3. **Art sorting by monitor fit — closed.** `sort_sgdb_arts_by_fit`: tier, then
    area, then API order; nothing filtered. Tested; not seen on screen (no key).
