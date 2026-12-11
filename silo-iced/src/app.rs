@@ -1044,6 +1044,14 @@ pub struct Silo {
     /// selected game changes.
     hero: f32,
     hero_key: (Route, LibraryMode, bool, Option<usize>),
+    /// The rail's travelling focus, in list positions. `rail_pos` drives scale
+    /// and the sideways offset over 560ms; `rail_fade_pos` drives opacity and
+    /// brightness over 260ms, as `RAIL.MS` and `RAIL.FADE_MS` do.
+    rail_pos: f32,
+    rail_fade_pos: f32,
+    rail_start: f32,
+    rail_target: f32,
+    rail_started: std::time::Instant,
     /// The library order chosen in the navigation's sort control.
     sort: LibrarySort,
     /// The SaveGuard dialog's data while it is open.
@@ -1171,6 +1179,11 @@ impl Silo {
             motion_key: (Route::Library, LibraryMode::Browsing, false),
             hero: 1.0,
             hero_key: (Route::Library, LibraryMode::Browsing, false, None),
+            rail_pos: 0.0,
+            rail_fade_pos: 0.0,
+            rail_start: 0.0,
+            rail_target: 0.0,
+            rail_started: std::time::Instant::now(),
             sort: LibrarySort::Name,
             backup: None,
             transfer: None,
@@ -1333,6 +1346,16 @@ impl Silo {
     /// The hero entrance progress, 0 to 1 over 560ms.
     pub fn hero(&self) -> f32 {
         self.hero
+    }
+
+    /// The rail's travelling focus for scale and sideways offset.
+    pub fn rail_pos(&self) -> f32 {
+        self.rail_pos
+    }
+
+    /// The rail's travelling focus for opacity and brightness (260ms).
+    pub fn rail_fade_pos(&self) -> f32 {
+        self.rail_fade_pos
     }
 
     /// The selected library order.
@@ -1549,6 +1572,7 @@ impl Silo {
             || self.nav_slide > 0.0
             || self.motion < 1.0
             || self.hero < 1.0
+            || self.rail_pos != self.rail_target
             || self.dock_fill.is_animating();
 
         if animating {
@@ -1595,6 +1619,18 @@ impl Silo {
         if hero_key != self.hero_key {
             self.hero_key = hero_key;
             self.hero = 0.0;
+        }
+        // A new focused position sends the rail travelling from wherever it is
+        // now, so rapid input retargets the move in flight instead of queuing.
+        let order = self.order();
+        let focus_pos = self
+            .focus
+            .and_then(|focus| order.iter().position(|index| *index == focus))
+            .unwrap_or(0) as f32;
+        if focus_pos != self.rail_target {
+            self.rail_start = self.rail_pos;
+            self.rail_started = std::time::Instant::now();
+            self.rail_target = focus_pos;
         }
         self.sync_dock_fill();
         // `js/pagescroll.js`: the page list follows the focused row, so the pad
@@ -2396,6 +2432,21 @@ impl Silo {
                 self.motion = approach_step(self.motion, 1.0, 1.0 / 13.2);
                 // `heroLogoIn` 560ms, the longest entrance in the reference.
                 self.hero = approach_step(self.hero, 1.0, 1.0 / 33.6);
+                // The rail's carousel: scale and sideways offset over
+                // `RAIL.MS` 560ms, the dim over `RAIL.FADE_MS` 260ms.
+                if self.rail_pos != self.rail_target {
+                    let elapsed = self.rail_started.elapsed().as_secs_f32();
+                    let move_t = (elapsed / 0.560).clamp(0.0, 1.0);
+                    let fade_t = (elapsed / 0.260).clamp(0.0, 1.0);
+                    self.rail_pos = self.rail_start
+                        + (self.rail_target - self.rail_start) * crate::rail::ease(move_t);
+                    self.rail_fade_pos = self.rail_start
+                        + (self.rail_target - self.rail_start) * crate::rail::ease(fade_t);
+                    if move_t >= 1.0 {
+                        self.rail_pos = self.rail_target;
+                        self.rail_fade_pos = self.rail_target;
+                    }
+                }
                 self.topnav.tick(std::time::Instant::now());
                 // The category rail travels on the same frame clock, closing
                 // the reference's 480ms with a per-frame step.
@@ -2452,6 +2503,16 @@ impl Silo {
         self.games = loaded.games;
         self.warning = loaded.warning;
         self.focus = self.order().first().copied();
+        // A fresh library opens on its first game; the rail starts there
+        // instead of travelling in from the old position.
+        let first = self
+            .focus
+            .and_then(|focus| self.order().iter().position(|index| *index == focus))
+            .unwrap_or(0) as f32;
+        self.rail_pos = first;
+        self.rail_fade_pos = first;
+        self.rail_start = first;
+        self.rail_target = first;
         // The empty library is the one case where the navigation cannot hide:
         // it is the only way into the app.
         self.topnav

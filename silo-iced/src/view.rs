@@ -5606,17 +5606,17 @@ fn rail_screen(state: &Silo) -> Element<'_, Message> {
 fn rail(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     let geometry = RailGeometry::for_viewport_width(viewport.width);
     let order = state.order();
-    let focused = state
-        .focus_index()
-        .and_then(|focus| order.iter().position(|index| *index == focus))
-        .unwrap_or(0);
+    // The rail's focus travels: scale and offset on the 560ms clock, the dim
+    // on the 260ms one. Both end exactly on the focused position.
+    let focused = state.rail_pos();
+    let faded = state.rail_fade_pos();
     let entered = state.mode() == LibraryMode::Details;
 
     // Slots outside the window are dropped: there is no negative offset in the
     // layout, and squeezing a clipped slot would move every one below it.
     let mut slots: Vec<(f32, Element<'_, Message>)> = Vec::new();
     for (position, index) in order.iter().enumerate() {
-        let top = rail::slot_top(viewport.height, focused, position);
+        let top = rail::slot_top_at(viewport.height, focused, position);
         if top < 0.0 || top >= viewport.height || top + rail::ITEM_SIZE <= 0.0 {
             continue;
         }
@@ -5628,6 +5628,7 @@ fn rail(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
                 geometry,
                 position,
                 focused,
+                faded,
                 entered,
             ),
         ));
@@ -5679,11 +5680,14 @@ fn rail_slot<'a>(
     game: &'a Game,
     geometry: RailGeometry,
     position: usize,
-    focused: usize,
+    focused: f32,
+    faded: f32,
     entered: bool,
 ) -> Element<'a, Message> {
-    let mut item = RailItem::at(geometry, position as i32 - focused as i32);
-    if entered && position == focused {
+    let mut item = RailItem::between(geometry, position as f32 - focused);
+    // Opacity and brightness settle on the faster 260ms clock.
+    let dim = RailItem::between(geometry, position as f32 - faded);
+    if entered && (position as f32 - focused).abs() < 0.5 {
         item = item.entered();
     }
     let extent = (rail::ITEM_SIZE - 10.0) * item.scale;
@@ -5692,7 +5696,7 @@ fn rail_slot<'a>(
     // by opacity: opacity × brightness reproduces the reference's luminance at
     // each distance over the dark backdrop. The blur table is ported and tested
     // but not drawn.
-    let alpha = (item.opacity * item.brightness).clamp(0.0, 1.0);
+    let alpha = (dim.opacity * dim.brightness).clamp(0.0, 1.0);
     let art: Element<'a, Message> = match state.rail_logo(game) {
         Some(handle) => image(handle.clone())
             .width(Length::Fixed(extent))

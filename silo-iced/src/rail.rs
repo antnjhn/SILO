@@ -131,6 +131,33 @@ impl RailItem {
         self.scale *= DETAILS_SCALE;
         self
     }
+
+    /// The same look for a distance that is still travelling. Each property is
+    /// interpolated between the two integer buckets, which is how the browser
+    /// carries a CSS transition on `--rail-scale`, `--rail-op` and the rest.
+    pub fn between(geometry: RailGeometry, distance: f32) -> Self {
+        let far = distance.abs();
+        if far <= 0.0 {
+            return Self::at(geometry, 0);
+        }
+        if far >= 3.0 {
+            return Self::at(geometry, 3);
+        }
+        let low = far.floor();
+        let frac = far - low;
+        let sign = if distance < 0.0 { -1 } else { 1 };
+        let a = Self::at(geometry, (low as i32) * sign);
+        let b = Self::at(geometry, (low as i32 + 1) * sign);
+        let mix = |from: f32, to: f32| from + (to - from) * frac;
+        Self {
+            scale: mix(a.scale, b.scale),
+            x: mix(a.x, b.x),
+            opacity: mix(a.opacity, b.opacity),
+            brightness: mix(a.brightness, b.brightness),
+            blur: mix(a.blur, b.blur),
+            z: a.z.max(b.z),
+        }
+    }
 }
 
 /// `centerActiveItem()`: the list's translateY, i.e. how far the stack is
@@ -139,9 +166,51 @@ pub fn scroll_offset(viewport_height: f32, index: usize) -> f32 {
     viewport_height / 2.0 - (index as f32 * ITEM_STEP + ITEM_SIZE / 2.0)
 }
 
+/// `scroll_offset` for a focus position that is still travelling.
+pub fn scroll_offset_at(viewport_height: f32, index: f32) -> f32 {
+    viewport_height / 2.0 - (index * ITEM_STEP + ITEM_SIZE / 2.0)
+}
+
 /// The top of one logo's slot once the stack is scrolled for `focused`.
 pub fn slot_top(viewport_height: f32, focused: usize, index: usize) -> f32 {
     scroll_offset(viewport_height, focused) + index as f32 * ITEM_STEP
+}
+
+/// `slot_top` for a focus position that is still travelling.
+pub fn slot_top_at(viewport_height: f32, focus: f32, index: usize) -> f32 {
+    scroll_offset_at(viewport_height, focus) + index as f32 * ITEM_STEP
+}
+
+/// `RAIL.EASE` over the elapsed share of the transition: `cubic-bezier(0.215,
+/// 0.61, 0.355, 1)`, solved the way a browser solves it.
+pub fn ease(progress: f32) -> f32 {
+    cubic_bezier(0.215, 0.61, 0.355, 1.0, progress)
+}
+
+/// The y of a CSS cubic-bezier at `x`, found by bisection so the result is
+/// stable for every caller. `x1..y2` are the two control points.
+pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    let curve = |t: f32, p1: f32, p2: f32| {
+        let u = 1.0 - t;
+        3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t
+    };
+    let mut low = 0.0;
+    let mut high = 1.0;
+    let mut t = x;
+    for _ in 0..24 {
+        let at = curve(t, x1, x2);
+        if (at - x).abs() < 1e-5 {
+            break;
+        }
+        if at < x {
+            low = t;
+        } else {
+            high = t;
+        }
+        t = (low + high) / 2.0;
+    }
+    curve(t, y1, y2)
 }
 
 #[cfg(test)]
@@ -150,6 +219,46 @@ mod tests {
 
     fn close(left: f32, right: f32) -> bool {
         (left - right).abs() < 0.01
+    }
+
+    #[test]
+    fn the_easing_starts_and_ends_on_its_targets() {
+        assert!(ease(0.0).abs() < 0.001);
+        assert!((ease(1.0) - 1.0).abs() < 0.001);
+        assert!(ease(0.25) > 0.25, "the reference curve leads with speed");
+        let mut previous = 0.0;
+        for step in 1..=20 {
+            let value = ease(step as f32 / 20.0);
+            assert!(value >= previous - 0.001);
+            previous = value;
+        }
+    }
+
+    #[test]
+    fn a_travelling_distance_matches_the_resting_buckets() {
+        let geo = RailGeometry::for_viewport_width(1536.0);
+        assert_eq!(RailItem::between(geo, 0.0), RailItem::at(geo, 0));
+        assert_eq!(RailItem::between(geo, 1.0), RailItem::at(geo, 1));
+        assert_eq!(RailItem::between(geo, 3.6), RailItem::at(geo, 3));
+        let half = RailItem::between(geo, 0.5);
+        assert!(
+            (half.scale - (RailItem::at(geo, 0).scale + RailItem::at(geo, 1).scale) / 2.0).abs()
+                < 0.001
+        );
+        assert!(
+            half.x < RailItem::at(geo, 0).x,
+            "the logo is sliding back to the line"
+        );
+    }
+
+    #[test]
+    fn the_stack_scrolls_with_the_travelling_focus() {
+        // A journey from item 0 to item 1 moves the stack up by one slot.
+        let start = slot_top_at(800.0, 0.0, 0);
+        let end = slot_top_at(800.0, 1.0, 0);
+        assert!((start - end - ITEM_STEP).abs() < 0.01);
+        let halfway = slot_top_at(800.0, 0.5, 0);
+        assert!((start - halfway - ITEM_STEP / 2.0).abs() < 0.01);
     }
 
     #[test]

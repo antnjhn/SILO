@@ -31,6 +31,21 @@ titlebar still drags, minimises and restores. Seen on screen: `IsZoomed` is
    Home icon is the slightly dimmer accent white while the other three are
    pure white.
 
+## Eighth pass — the rail carousel
+
+1. **The rail's travel — closed.** `RAIL.MS` at `74984cf` is 560ms (the CSS
+   variable's 520ms default is overridden in `layoutRail`), with
+   `cubic-bezier(0.215, 0.61, 0.355, 1)`; the dim and blur settle on
+   `RAIL.FADE_MS` 260ms. The shell now keeps a travelling focus position and
+   two clocks: scale and the sideways offset follow the 560ms curve, opacity
+   and brightness the 260ms one, and the stack scrolls by the same position so
+   the list moves with the focus. A new focus retargets from the current
+   position instead of queueing, available band and clamping unchanged. Seen
+   on screen at the maximised size: at 140ms the logos sit between slots and
+   the new one is only part grown; at 940ms it rests centred and full size.
+   The curve is solved as the browser solves it (24-step bisection), tested
+   with its start, end and monotonicity.
+
 ## Seventh pass — motion, measured against the reference CSS
 
 All of this pass is checked at the maximised size only.
