@@ -31,6 +31,30 @@ titlebar still drags, minimises and restores. Seen on screen: `IsZoomed` is
    Home icon is the slightly dimmer accent white while the other three are
    pure white.
 
+## Ninth pass — the full parity comparison, and what stopped it
+
+The plan was to capture the Iced shell and the Tauri build at the same size on
+every page. Two facts block that comparison, both measured this pass:
+
+1. **The reference runs exclusive fullscreen, the shell runs maximised.**
+   `src-tauri/tauri.conf.json` at `74984cf` has `"fullscreen": true` and
+   `"maximized": true` with `decorations: false`. On Anton's screen the Tauri
+   window is 1536×864 and covers the taskbar; the Iced window is 1536×816
+   (the work area), which is the mode Anton asked for. The two therefore cannot
+   be compared pixel for pixel at the same size. This is a labelled difference:
+   it is a choice in the shell, not a defect.
+2. **The Tauri fixture cannot show artwork outside the real data root.** The
+   reference's asset protocol scope is `$APPDATA/**` and `$APPCONFIG/**`. A
+   `SILO_DATA_DIR` fixture under `E:\SILO\.verify` is outside that scope, so
+   the Tauri build draws broken-image boxes and the rail's art is missing. A
+   same-size comparison with artwork needs a fixture under `%APPDATA%` (the
+   real data root, which tests must not touch) or the shell's older captures
+   at 1280×720.
+
+No page was fixed from this pass because no reliable same-size pair could be
+produced. The earlier pass-by-pass comparisons in this file, and the motion
+fixes, stand. A true full pass needs one of the two options above.
+
 ## Eighth pass — the rail carousel
 
 1. **The rail's travel — closed.** `RAIL.MS` at `74984cf` is 560ms (the CSS
