@@ -645,6 +645,10 @@ pub enum Message {
     AddLaunchTarget(LaunchTargetChoice),
     /// Save the Add game draft as a new library record.
     AddCommit,
+    /// Open the OS file browser for the game's `.exe`.
+    AddBrowseExe,
+    /// The file browser answered.
+    ExeBrowsed(Option<std::path::PathBuf>),
     /// Leave the Add game page without adding anything.
     AddCancel,
     /// The new record was written.
@@ -1903,6 +1907,18 @@ impl Silo {
             Message::AddLaunchTarget(choice) => {
                 if let Some(draft) = self.add.as_mut() {
                     draft.launch_target = choice;
+                }
+                Task::none()
+            }
+            Message::AddBrowseExe => {
+                // The dialog blocks until it is answered, so it runs off the UI
+                // thread, the same way the artwork browser does.
+                Task::perform(async { artpicker::browse_for_exe() }, Message::ExeBrowsed)
+            }
+            Message::ExeBrowsed(path) => {
+                if let Some(path) = path {
+                    let text = path.display().to_string();
+                    self.edit_field(EditField::Executable, text);
                 }
                 Task::none()
             }
@@ -6859,6 +6875,24 @@ mod tests {
         std::mem::drop(silo.update(Message::AddCancel));
         assert_eq!(silo.route(), Route::Library);
         assert!(silo.add_draft().is_none());
+    }
+
+    #[test]
+    fn browsing_for_an_executable_fills_the_path_field() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::OpenImport));
+        std::mem::drop(silo.update(Message::ExeBrowsed(Some("C:/Games/First/game.exe".into()))));
+        assert_eq!(
+            silo.add_draft().expect("the draft is open").exe_path,
+            "C:/Games/First/game.exe"
+        );
+
+        // A cancelled dialog leaves the field alone.
+        std::mem::drop(silo.update(Message::ExeBrowsed(None)));
+        assert_eq!(
+            silo.add_draft().expect("the draft is open").exe_path,
+            "C:/Games/First/game.exe"
+        );
     }
 
     #[test]

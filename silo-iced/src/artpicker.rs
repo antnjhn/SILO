@@ -219,6 +219,16 @@ pub fn browse_for(role: Role) -> Option<PathBuf> {
         .pick_file()
 }
 
+/// Open the platform's own file browser for a game executable. Blocking: call
+/// it from a worker thread, never from `update`. The filter is the reference's
+/// `.exe` one; a folder or another file type is not offered.
+pub fn browse_for_exe() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Choose the game executable")
+        .add_filter("Windows executable", &["exe"])
+        .pick_file()
+}
+
 /// The conventional file name SILO files this artwork under, matching what the
 /// Tauri adapter writes and what `repository::artwork` probes for.
 pub fn artwork_file_name(role: Role, game_id: &str, source: &Path) -> String {

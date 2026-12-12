@@ -861,3 +861,14 @@ PNG check status: the add page passes the check (panel found). The settings and
 statistics captures fail the strict "dark at x" test at y=400, because that row
 crosses lighter row content, not because the panel moved; the check needs a
 plain strip row before those two count as PNG-measured.
+
+## Pass 22 — Add game: Browse for .exe
+
+The Add game page now has a **Browse for .exe…** button under the EXECUTABLE
+field. It opens the OS file browser through `rfd::FileDialog`, filtered to
+`exe` (`artpicker::browse_for_exe`), on a worker thread like the artwork
+browser. A picked file fills the path field; a cancelled dialog leaves it
+alone. Test: `browsing_for_an_executable_fills_the_path_field`.
+
+Scan folder and Find on this PC are not added yet; the reference's Clear button
+belongs with the latter.

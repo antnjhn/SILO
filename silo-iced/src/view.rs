@@ -4459,6 +4459,9 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
             Message::AddCommit,
             |value| Message::EditField(EditField::Executable, value)
         ),
+        // The reference's Browse button: the OS browser, filtered to `.exe`,
+        // fills the field above.
+        page_button(scale, "Browse for .exe…", false, Message::AddBrowseExe),
         form_input(
             "add-save",
             "SAVE FOLDER (OPTIONAL)",
@@ -6897,11 +6900,12 @@ mod tests {
     }
 
     #[test]
-    fn the_page_shell_scales_like_the_reference() {
-        // `uiScale()`: min(height/1080, width/1920), clamped to 0.86..=1.2.
+    fn the_page_shell_pins_the_reference_scale() {
+        // `tokens.css` pins `--ui-scale: 1`, so the page type and control
+        // heights are the reference's own pixels at every window size.
         assert!((ui_scale(iced::Size::new(1920.0, 1080.0)) - 1.0).abs() < 1e-6);
-        assert!((ui_scale(iced::Size::new(1536.0, 864.0)) - 0.86).abs() < 1e-6);
-        assert!((ui_scale(iced::Size::new(3840.0, 2160.0)) - 1.2).abs() < 1e-6);
+        assert!((ui_scale(iced::Size::new(1536.0, 864.0)) - 1.0).abs() < 1e-6);
+        assert!((ui_scale(iced::Size::new(3840.0, 2160.0)) - 1.0).abs() < 1e-6);
     }
 
     #[test]
