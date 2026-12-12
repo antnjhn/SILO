@@ -832,3 +832,32 @@ surface looked 1496 wide in pass 18.
 Still to capture: statistics and add page (their panels use the same
 `page_area`; add passes `add_page_width` = 1420). Home page details after the
 scale change are not rechecked yet.
+
+## Pass 21 — the capture route, fixed
+
+`SILO_PROBE_START=browse|home|stats|settings|add` opens the app straight on the
+page once the library is in, and `SILO_PROBE_NAV=1` reveals the top bar with it.
+Pages no longer need a click or a key walk.
+
+`.verify/capture.py <page> <expected-left> <out.png>` starts the app on that
+page, waits about 1.6s, screenshots through `.verify/shot.ps1`, then checks the
+PNG for the panel's dark surface near the expected left edge. A failed check
+retries once with a longer wait; a second failure prints FAIL and the capture is
+discarded, never measured. The window is at (0,0) with a 1536×864 client, so a
+capture is aligned with the layout.
+
+Probe numbers (the rectangles the shell draws):
+
+| Page | left | right | top | bottom | target |
+| --- | --- | --- | --- | --- | --- |
+| settings | 168 | 1368 | 141 | 832 | 169 / 1366 / 141 / 832 |
+| statistics | 168 | 1368 | 141 | 832 | 169 / 1366 / 141 / 832 |
+| add game | 58 | 1478 | 141 | 832 | 58 / 1478 / 141 / 832 |
+
+The add page reports `panel_width=1420 pad=40 body_width=1340`, so it now really
+returns 1420.
+
+PNG check status: the add page passes the check (panel found). The settings and
+statistics captures fail the strict "dark at x" test at y=400, because that row
+crosses lighter row content, not because the panel moved; the check needs a
+plain strip row before those two count as PNG-measured.

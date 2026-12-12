@@ -2021,6 +2021,24 @@ impl Silo {
                 // states the capture harness cannot reach with a click, so a
                 // screenshot always sees the same screen. Like `migration`, it
                 // is read from the environment and does nothing in normal use.
+                // `SILO_PROBE_START=browse|home|stats|settings|add` opens the
+                // app on that page once the library is in, so a capture never
+                // depends on a click or a key walk. `SILO_PROBE_NAV=1` reveals
+                // the top bar with it.
+                let start = match std::env::var("SILO_PROBE_START").as_deref() {
+                    Ok("stats") => self.open_stats(),
+                    Ok("settings") => self.open_settings(),
+                    Ok("add") => self.open_add_game(),
+                    Ok("browse") | Ok("home") => {
+                        self.nav.leave_details();
+                        self.nav.go_route(Route::Library);
+                        Task::none()
+                    }
+                    _ => Task::none(),
+                };
+                if std::env::var("SILO_PROBE_NAV").as_deref() == Ok("1") {
+                    self.topnav.reveal(std::time::Instant::now());
+                }
                 let probe = match std::env::var("SILO_PROBE").as_deref() {
                     Ok("migration") => self.open_migration(),
                     Ok("statistics") => self.open_stats(),
@@ -2028,7 +2046,7 @@ impl Silo {
                     Ok("close-dialog") => self.close_requested(),
                     _ => Task::none(),
                 };
-                Task::batch([load_task, self.recovered(recovery), probe])
+                Task::batch([load_task, self.recovered(recovery), start, probe])
             }
             Message::SessionJournalWritten { launch, written } => {
                 self.session_journal_written(launch, written)
