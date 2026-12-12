@@ -798,3 +798,37 @@ x≈214, which is 168 + pad 40: the panel's border is there, and the dark left o
 What this does not yet settle: the settings content's right edge (the scrollbar
 sits near x=1460 in the debug capture), which needs one capture with the panel
 centred and the slot fixed, plus the statistics page.
+
+## Pass 20 — the position fix, measured
+
+`page_area` now takes the panel's width, gives it a `Fixed` slot and centres it;
+`page_scroll` and the body container take `Fixed(width)` / `Fixed(self.width)`,
+so the scrollable's rail sits on the panel's right edge. `ui_scale` is 1.
+
+Probe (`b5.log`, settings, `SILO_PROBE=frame`):
+
+```
+probe[panel] bounds={ x: 168.0, y: 141.0, width: 1, height: 1 }
+probe[panel] clip={ x: 168.0, y: 141.0, width: 1200.0, height: 691.0 }
+```
+
+So the panel box is 168..1368 by 141..832.
+
+| Edge | Target | Probe | PNG |
+| --- | --- | --- | --- |
+| settings left | 169 | 168 | row starts at 210 = 168 + 40 pad |
+| settings right | 1366 | 1368 | — |
+| top | 141 | 141 | — |
+| bottom | 832 | 832 | — |
+
+The PNG row scan at y=400 shows wallpaper to x=210, the row's own dark band
+from 210, then the surface at 262. The 210 is the body's 40px padding inside the
+panel, not the panel's edge.
+
+The dark that reaches x=1535 in earlier captures is wallpaper: the right side of
+the wallpaper is (10,10,11), the same value as `PAGE_SURFACE`. That is why the
+surface looked 1496 wide in pass 18.
+
+Still to capture: statistics and add page (their panels use the same
+`page_area`; add passes `add_page_width` = 1420). Home page details after the
+scale change are not rechecked yet.

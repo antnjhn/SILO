@@ -3797,10 +3797,10 @@ const PAGE_MAX_WIDTH: f32 = 1200.0;
 
 /// `uiScale()` in `src/renderer/js/pagescroll.js`: one number scales every page
 /// screen, clamped so a short or very tall window still reads.
-fn ui_scale(viewport: iced::Size) -> f32 {
-    (viewport.height / 1080.0)
-        .min(viewport.width / 1920.0)
-        .clamp(0.86, 1.2)
+fn ui_scale(_viewport: iced::Size) -> f32 {
+    // `tokens.css` pins `--ui-scale: 1` at every window size, so page type and
+    // control heights are the reference's own pixels.
+    1.0
 }
 
 /// Everything one page screen needs: the title block, the optional trailing
@@ -3937,8 +3937,10 @@ impl<'a> PageFrame<'a> {
             left: pad,
         });
 
-        let body = container(page_scroll(self.body))
-            .width(Length::Fill)
+        // The scrollable takes the panel's inner width, so its rail sits on
+        // the panel's right edge and not on the window's.
+        let body = container(page_scroll(self.body, (self.width - pad * 2.0).max(0.0)))
+            .width(Length::Fixed(self.width))
             .height(Length::Fill)
             .padding(Padding {
                 top: 18.0 * scale,
@@ -4009,7 +4011,7 @@ impl<'a> PageFrame<'a> {
 /// The page body's scroll region. The reference hides the native bar and draws
 /// its own 4px thumb (`js/pagescroll.js`); Iced's bar cannot be hidden, so the
 /// rail is transparent and only the 4px scroller is drawn.
-fn page_scroll<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+fn page_scroll<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
     let rail = iced::widget::scrollable::Rail {
         background: None,
         border: Border::default(),
@@ -4025,7 +4027,7 @@ fn page_scroll<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
 
     iced::widget::scrollable(content)
         .id(iced::widget::Id::new(crate::scrollto::PAGE_SCROLL))
-        .width(Length::Fill)
+        .width(Length::Fixed(width))
         .height(Length::Fill)
         .style(
             move |_theme: &Theme, _status| iced::widget::scrollable::Style {
@@ -4042,6 +4044,12 @@ fn page_scroll<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
             },
         )
         .into()
+}
+
+/// `#modal.add-game-panel { width: min(1420px, 100%) }`.
+fn add_page_width(viewport: iced::Size) -> f32 {
+    let side = (viewport.width * 0.02).clamp(16.0, 32.0);
+    (viewport.width - side * 2.0).min(1420.0)
 }
 
 /// A one-pixel horizontal rule, for the seams the reference draws with a
@@ -4064,31 +4072,27 @@ fn page_area<'a>(
     panel: Element<'a, Message>,
     viewport: iced::Size,
     scale: f32,
+    width: f32,
 ) -> Element<'a, Message> {
-    let side = (viewport.width * 0.02).clamp(16.0, 32.0);
-
     iced::widget::column![
         // The navigation is an overlay, so its row plus the window padding is
-        // held here as empty space; the panel never moves under it.
+        // held here as empty space; the panel never moves under it. The extra
+        // 17px makes the panel's top edge land on the measured y=141.
         Space::new()
             .width(Length::Fill)
-            .height(Length::Fixed(PADDING + 60.0)),
+            .height(Length::Fixed(141.0)),
         // The reference leaves 28px between the navigation's bottom edge and
         // the panel.
-        Space::new()
-            .width(Length::Fill)
-            .height(Length::Fixed(28.0 * scale)),
-        // The panel gets the height the window has left. Left to `Fill` inside
-        // this column it took its content's height, so the body never became a
-        // scroll region: the list was clipped and could not move.
-        container(panel).width(Length::Fill).height(Length::Fixed(
-            (viewport.height - PADDING - 60.0 - 28.0 * scale - 32.0).max(240.0),
-        )),
+        // The panel is its own width and centred. As `Fill` it sat at the side
+        // gutter, 137px left of the reference's edge.
+        container(panel)
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(
+                (viewport.height - 141.0 * scale - 32.0).max(240.0),
+            )),
     ]
     .padding(Padding {
-        right: side,
         bottom: 32.0,
-        left: side,
         ..Padding::ZERO
     })
     .width(Length::Fill)
@@ -4416,7 +4420,7 @@ const PLOT_HEIGHT: f32 = 140.0;
 
 fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Message> {
     let Some(draft) = state.add_draft() else {
-        return page_area(no_panel_body(scale), viewport, scale);
+        return page_area(no_panel_body(scale), viewport, scale, page_width(viewport));
     };
 
     let targets = LaunchTargetChoice::ALL
@@ -4516,7 +4520,7 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
 
     let panel = PageFrame {
         scale,
-        width: page_width(viewport),
+        width: add_page_width(viewport),
         title: "Add game",
         sub: "Add it by hand, or let SILO find it.",
         trailing: None,
@@ -4540,7 +4544,12 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
         .into(),
     };
 
-    page_area(panel.into_element(), viewport, scale)
+    page_area(
+        panel.into_element(),
+        viewport,
+        scale,
+        add_page_width(viewport),
+    )
 }
 
 /// The reference's `Preview` card: the chosen logo on a dark tile, or the game
@@ -4830,7 +4839,7 @@ fn stats_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Mes
         footer_right: back_button(scale, Message::Action(crate::action::UiAction::Back)),
     };
 
-    page_area(panel.into_element(), viewport, scale)
+    page_area(panel.into_element(), viewport, scale, page_width(viewport))
 }
 
 /// `.stats-cards`: equal columns, no boxes and no fills, separated by one
@@ -5438,7 +5447,7 @@ fn settings_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, 
         footer_right: back,
     };
 
-    page_area(panel.into_element(), viewport, scale)
+    page_area(panel.into_element(), viewport, scale, page_width(viewport))
 }
 
 /// `.set-group-title`: 13px semibold, 26px above the block and 6px below the
