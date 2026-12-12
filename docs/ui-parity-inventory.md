@@ -903,3 +903,31 @@ it found, picking one fills the SAVE FOLDER field, and Clear empties the list �
 after Clear the button is disabled again, because an empty list has nothing to
 clear. Test:
 `a_save_search_can_be_picked_cleared_and_filled_into_the_draft`.
+
+## Pass 25 — home pair and statistics comparison
+
+**Home pair: cannot be made like for like in one attempt.** The Iced home reads
+the real library and draws the game's logo (x=150..490, y=460..610); the
+reference render's fixture serves no artwork, so it draws an empty outlined logo
+slot (x=126..388, y=248..416) with no statistics, dock or hint content. The two
+captures are different states; measuring one against the other would be wrong.
+The pair stops here until the reference fixture serves the same game data and
+artwork as the Iced run.
+
+**Statistics page** (panel box: 168..1368 by 141..832 — target 169..1366 by
+141..832, within 2px). Content differences:
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| Tabs, top right | "Overall stats" and "Game stats" as a two-item pill group | one "Overall Stats" pill, no Game stats |
+| Playtime per day | bar chart with Mon–Sun labels | "No playlist tracked yet" |
+| Sessions per day | bar chart | "No sessions tracked yet" |
+| Week/Month toggles | yes | yes |
+| Most played | list with a bar and total | one row with a bar (matches) |
+| Back button | bottom left of the panel | not seen |
+
+The totals row matches (26h 58m, 23 sessions, 4 games played, days active) apart
+from the fourth cell (reference 0 at this fixture, Iced 14).
+
+The charts are a real content gap, not a misplacement: the shell draws the empty
+state although sessions exist. That is the next fix for this page.
