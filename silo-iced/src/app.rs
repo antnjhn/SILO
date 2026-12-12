@@ -659,6 +659,14 @@ pub enum Message {
     ScanFailed(String),
     /// Take the scanned executable at this index for the draft.
     ScanPick(usize),
+    /// Search the usual save folders on this PC.
+    AddFindPc,
+    /// The save search finished.
+    FindDone(Vec<(String, String)>),
+    /// Empty the save search's list.
+    FindClear,
+    /// Take the save folder at this index for the draft.
+    FindPick(usize),
     /// Leave the Add game page without adding anything.
     AddCancel,
     /// The new record was written.
@@ -1040,6 +1048,8 @@ pub struct Silo {
     add: Option<EditDraft>,
     /// The Add game page's folder-scan results, as name and executable path.
     scan: Vec<(String, String)>,
+    /// The Add game page's "Find on this PC" results.
+    finds: Vec<(String, String)>,
     /// The auto-hiding top navigation: whether it is up and when it last was
     /// asked for.
     topnav: TopNav,
@@ -1188,6 +1198,7 @@ impl Silo {
             wheel: None,
             add: None,
             scan: Vec::new(),
+            finds: Vec::new(),
             topnav: TopNav::new(std::time::Instant::now()),
             nav_fade: 0.0,
             nav_slide: 0.0,
@@ -1383,6 +1394,11 @@ impl Silo {
     /// The Add game page's folder-scan results.
     pub fn scan_results(&self) -> &[(String, String)] {
         &self.scan
+    }
+
+    /// The Add game page's "Find on this PC" results.
+    pub fn find_results(&self) -> &[(String, String)] {
+        &self.finds
     }
 
     pub fn add_draft(&self) -> Option<&EditDraft> {
@@ -1989,6 +2005,31 @@ impl Silo {
                         self.edit_field(EditField::Name, name);
                     }
                     self.edit_field(EditField::Executable, path);
+                }
+                Task::none()
+            }
+            Message::AddFindPc => Task::perform(
+                async {
+                    let profile = std::env::var("USERPROFILE").unwrap_or_default();
+                    let roaming = std::env::var("APPDATA").unwrap_or_default();
+                    let documents = format!("{profile}/Documents");
+                    let roots = silo_core::scan::usual_save_roots(&profile, &documents, &roaming);
+                    let found = silo_platform::discovery::save_folders(&roots);
+                    Message::FindDone(silo_core::scan::keep_saves(found))
+                },
+                std::convert::identity,
+            ),
+            Message::FindDone(found) => {
+                self.finds = found;
+                Task::none()
+            }
+            Message::FindClear => {
+                self.finds.clear();
+                Task::none()
+            }
+            Message::FindPick(index) => {
+                if let Some((_, path)) = self.finds.get(index).cloned() {
+                    self.edit_field(EditField::SaveFolder, path);
                 }
                 Task::none()
             }
@@ -6979,6 +7020,26 @@ mod tests {
         let draft = silo.add_draft().expect("the draft is open");
         assert_eq!(draft.exe_path, "C:/Games/Hades/Hades.exe");
         assert_eq!(draft.name, "Hades", "an empty name takes the scan's name");
+    }
+
+    #[test]
+    fn a_save_search_can_be_picked_cleared_and_filled_into_the_draft() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::OpenImport));
+        std::mem::drop(silo.update(Message::FindDone(vec![(
+            "Hades".into(),
+            "C:/Saved Games/Hades".into(),
+        )])));
+        assert_eq!(silo.find_results().len(), 1);
+
+        std::mem::drop(silo.update(Message::FindPick(0)));
+        assert_eq!(
+            silo.add_draft().expect("the draft is open").save_path,
+            "C:/Saved Games/Hades"
+        );
+
+        std::mem::drop(silo.update(Message::FindClear));
+        assert!(silo.find_results().is_empty(), "Clear empties the list");
     }
 
     #[test]

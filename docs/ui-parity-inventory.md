@@ -889,3 +889,17 @@ takes the scan's name. Test:
 `a_folder_scan_keeps_one_row_per_executable_and_picking_fills_the_draft`.
 
 Find on this PC with Clear is not added yet.
+
+## Pass 24 — Add game: Find on this PC with Clear
+
+`silo_core::scan::usual_save_roots` names the usual places (Saved Games, My
+Games, LocalLow), so the rule is testable without a disk;
+`silo_platform::discovery::save_folders` lists the immediate subfolders of each
+root and skips a root it cannot read. Tests cover the three roots and the
+one-row-per-folder rule.
+
+The Add game page has **Find on this PC** and **Clear**. Find lists the folders
+it found, picking one fills the SAVE FOLDER field, and Clear empties the list —
+after Clear the button is disabled again, because an empty list has nothing to
+clear. Test:
+`a_save_search_can_be_picked_cleared_and_filled_into_the_draft`.
