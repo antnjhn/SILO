@@ -649,6 +649,16 @@ pub enum Message {
     AddBrowseExe,
     /// The file browser answered.
     ExeBrowsed(Option<std::path::PathBuf>),
+    /// Open the OS folder browser for the Add game page's scan.
+    AddScanFolder,
+    /// The folder browser answered.
+    ScanFolderPicked(Option<std::path::PathBuf>),
+    /// The scan finished with these name/path pairs.
+    ScanDone(Vec<(String, String)>),
+    /// The scan could not read the folder.
+    ScanFailed(String),
+    /// Take the scanned executable at this index for the draft.
+    ScanPick(usize),
     /// Leave the Add game page without adding anything.
     AddCancel,
     /// The new record was written.
@@ -1028,6 +1038,8 @@ pub struct Silo {
     /// The Add game page's values while it is open. It is the same draft shape
     /// as Edit, with no id yet.
     add: Option<EditDraft>,
+    /// The Add game page's folder-scan results, as name and executable path.
+    scan: Vec<(String, String)>,
     /// The auto-hiding top navigation: whether it is up and when it last was
     /// asked for.
     topnav: TopNav,
@@ -1175,6 +1187,7 @@ impl Silo {
             category: crate::categories::Category::AllGames,
             wheel: None,
             add: None,
+            scan: Vec::new(),
             topnav: TopNav::new(std::time::Instant::now()),
             nav_fade: 0.0,
             nav_slide: 0.0,
@@ -1365,6 +1378,11 @@ impl Silo {
     /// The selected library order.
     pub fn sort(&self) -> LibrarySort {
         self.sort
+    }
+
+    /// The Add game page's folder-scan results.
+    pub fn scan_results(&self) -> &[(String, String)] {
+        &self.scan
     }
 
     pub fn add_draft(&self) -> Option<&EditDraft> {
@@ -1919,6 +1937,58 @@ impl Silo {
                 if let Some(path) = path {
                     let text = path.display().to_string();
                     self.edit_field(EditField::Executable, text);
+                }
+                Task::none()
+            }
+            Message::AddScanFolder => Task::perform(
+                async {
+                    rfd::FileDialog::new()
+                        .set_title("Choose a game folder")
+                        .pick_folder()
+                },
+                Message::ScanFolderPicked,
+            ),
+            Message::ScanFolderPicked(path) => {
+                let Some(path) = path else {
+                    return Task::none();
+                };
+                let folder = path.display().to_string();
+                // The walk reads the disk for up to five levels, so it runs off
+                // the UI thread like every other scan.
+                Task::perform(
+                    async move {
+                        match silo_platform::discovery::scan_folder(&folder) {
+                            Ok(found) => Message::ScanDone(
+                                found
+                                    .into_iter()
+                                    .map(|game| (game.name, game.exe_path))
+                                    .collect(),
+                            ),
+                            Err(reason) => Message::ScanFailed(reason),
+                        }
+                    },
+                    std::convert::identity,
+                )
+            }
+            Message::ScanDone(results) => {
+                self.scan = silo_core::scan::keep(results);
+                Task::none()
+            }
+            Message::ScanFailed(reason) => {
+                self.scan.clear();
+                self.notice = reason;
+                Task::none()
+            }
+            Message::ScanPick(index) => {
+                if let Some((name, path)) = self.scan.get(index).cloned() {
+                    if self
+                        .add
+                        .as_ref()
+                        .is_some_and(|draft| draft.name.trim().is_empty())
+                    {
+                        self.edit_field(EditField::Name, name);
+                    }
+                    self.edit_field(EditField::Executable, path);
                 }
                 Task::none()
             }
@@ -6893,6 +6963,22 @@ mod tests {
             silo.add_draft().expect("the draft is open").exe_path,
             "C:/Games/First/game.exe"
         );
+    }
+
+    #[test]
+    fn a_folder_scan_keeps_one_row_per_executable_and_picking_fills_the_draft() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::OpenImport));
+        std::mem::drop(silo.update(Message::ScanDone(vec![
+            ("Hades".into(), "C:/Games/Hades/Hades.exe".into()),
+            ("Hades (copy)".into(), "C:/Games/Hades/Hades.exe".into()),
+        ])));
+        assert_eq!(silo.scan_results().len(), 1, "one row per executable path");
+
+        std::mem::drop(silo.update(Message::ScanPick(0)));
+        let draft = silo.add_draft().expect("the draft is open");
+        assert_eq!(draft.exe_path, "C:/Games/Hades/Hades.exe");
+        assert_eq!(draft.name, "Hades", "an empty name takes the scan's name");
     }
 
     #[test]

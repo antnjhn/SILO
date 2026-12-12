@@ -4046,6 +4046,54 @@ fn page_scroll<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Mes
         .into()
 }
 
+/// The executables a folder scan found: name over path, one button per row, so
+/// picking one fills the draft.
+fn scan_list(results: &[(String, String)], scale: f32) -> Element<'_, Message> {
+    if results.is_empty() {
+        return Space::new()
+            .width(Length::Fill)
+            .height(Length::Shrink)
+            .into();
+    }
+    let mut rows = iced::widget::column![].spacing(4.0 * scale);
+    for (index, (name, path)) in results.iter().enumerate() {
+        rows = rows.push(
+            iced::widget::button(
+                iced::widget::column![
+                    text(name.clone()).size(12.0 * scale).color(TEXT),
+                    text(path.clone()).size(10.0 * scale).color(FAINT),
+                ]
+                .spacing(1.0),
+            )
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 6.0 * scale,
+                right: 10.0 * scale,
+                bottom: 6.0 * scale,
+                left: 10.0 * scale,
+            })
+            .on_press(Message::ScanPick(index))
+            .style(|_theme: &Theme, status| {
+                let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(Color::from_rgb(0.055, 0.055, 0.062))),
+                    text_color: TEXT,
+                    border: Border {
+                        color: Color::from_rgba(1.0, 1.0, 1.0, if hovered { 0.16 } else { 0.08 }),
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..button::Style::default()
+                }
+            }),
+        );
+    }
+    iced::widget::scrollable(rows)
+        .height(Length::Fixed(150.0 * scale))
+        .width(Length::Fill)
+        .into()
+}
+
 /// `#modal.add-game-panel { width: min(1420px, 100%) }`.
 fn add_page_width(viewport: iced::Size) -> f32 {
     let side = (viewport.width * 0.02).clamp(16.0, 32.0);
@@ -4461,7 +4509,12 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
         ),
         // The reference's Browse button: the OS browser, filtered to `.exe`,
         // fills the field above.
-        page_button(scale, "Browse for .exe…", false, Message::AddBrowseExe),
+        row![
+            page_button(scale, "Browse for .exe…", false, Message::AddBrowseExe),
+            page_button(scale, "Scan folder…", false, Message::AddScanFolder),
+        ]
+        .spacing(10.0),
+        scan_list(state.scan_results(), scale),
         form_input(
             "add-save",
             "SAVE FOLDER (OPTIONAL)",

@@ -872,3 +872,20 @@ alone. Test: `browsing_for_an_executable_fills_the_path_field`.
 
 Scan folder and Find on this PC are not added yet; the reference's Clear button
 belongs with the latter.
+
+## Pass 23 — Add game: Scan folder
+
+`silo_core::scan::keep` is the rule: it drops a second row for the same
+executable path (case-insensitive), sorts by name then path, and caps the list
+at `MAX_RESULTS` (50). Tests cover dedupe, case, order, the cap and an empty
+scan. The walk is the existing `silo_platform::discovery::scan_folder` (five
+levels, 500 KB minimum, installer and tool names skipped), so a scan offers the
+same games both frontends already agree on.
+
+The Add game page has a **Scan folder…** button next to Browse. It opens the OS
+folder browser, runs the scan off the UI thread, and shows the results as name
+over path. Picking a row fills the executable field, and an empty name field
+takes the scan's name. Test:
+`a_folder_scan_keeps_one_row_per_executable_and_picking_fills_the_draft`.
+
+Find on this PC with Clear is not added yet.

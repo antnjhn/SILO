@@ -25,6 +25,7 @@ pub mod relink;
 pub mod removal;
 pub mod repository;
 pub mod saveguard;
+pub mod scan;
 pub mod session;
 pub mod settings;
 pub mod snapshots;
