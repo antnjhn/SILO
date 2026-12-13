@@ -3931,9 +3931,9 @@ impl<'a> PageFrame<'a> {
         )
         .width(Length::Fill)
         .padding(Padding {
-            top: 22.0 * scale,
+            top: 16.0 * scale,
             right: pad,
-            bottom: 14.0 * scale,
+            bottom: 8.0 * scale,
             left: pad,
         });
 
@@ -3943,9 +3943,9 @@ impl<'a> PageFrame<'a> {
             .width(Length::Fixed(self.width))
             .height(Length::Fill)
             .padding(Padding {
-                top: 18.0 * scale,
+                top: 9.0 * scale,
                 right: pad,
-                bottom: 22.0 * scale,
+                bottom: 4.0 * scale,
                 left: pad,
             });
 
@@ -4016,7 +4016,10 @@ fn page_scroll<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Mes
         background: None,
         border: Border::default(),
         scroller: iced::widget::scrollable::Scroller {
-            background: Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14)),
+            // The reference fades its thumb in while scrolling and shows nothing
+            // at rest; Iced's bar cannot be hidden conditionally, so it stays
+            // invisible rather than sitting over the content.
+            background: Background::Color(Color::TRANSPARENT),
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
@@ -4504,8 +4507,11 @@ fn page_status<'a>(line: String, color: Color, scale: f32) -> Element<'a, Messag
 // chart, the most-played ranking, and the per-game list/detail view with the
 // recent sessions.
 
-const CARD_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.03);
-const TRACK_BG: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.08);
+/// The reference's plotted height inside the statistics panel's viewport. Its
+/// stylesheet asks for 170px, but the measured drawing in the reference capture
+/// is 150px tall (baseline 465 under a plot top of 315); 170 leaves the second
+/// chart's axis under the footer at 1536x864, so the drawn height is used.
+/// One height for every range, so a week and a month lay out identically.
 const PLOT_HEIGHT: f32 = 140.0;
 
 // ── Add game ────────────────────────────────────────────────────────
@@ -5026,20 +5032,22 @@ fn stats_overall(state: &Silo, scale: f32) -> Element<'_, Message> {
 
     iced::widget::column![
         cards,
-        stats_chart(state, ChartKind::Playtime, None),
-        stats_chart(state, ChartKind::Sessions, None),
+        stats_chart(state, ChartKind::Playtime, None, scale),
+        stats_chart(state, ChartKind::Sessions, None, scale),
         stats_ranked(state),
     ]
-    .spacing(28)
+    .spacing(12)
     .width(Length::Fill)
     .into()
 }
 
-/// One chart section: its title, the WEEK/MONTH toggle, the bars and the axis.
+/// One chart section: its title, the WEEK/MONTH toggle, and the reference's
+/// trend line over the chosen range (`renderTrendLine`).
 fn stats_chart<'a>(
     state: &'a Silo,
     kind: ChartKind,
     game_id: Option<&str>,
+    scale: f32,
 ) -> Element<'a, Message> {
     let stats = state.stats();
     let range = match kind {
@@ -5050,36 +5058,49 @@ fn stats_chart<'a>(
     let sessions_metric = kind == ChartKind::Sessions;
 
     let title = if sessions_metric {
-        "Sessions per Day"
+        "Sessions per day"
     } else {
-        "Playtime per Day"
+        "Playtime per day"
     };
 
     let range_button = |label: &'static str, value: StatsRange| {
         let active = range == value;
         button(
             text(label)
-                .size(10)
-                .font(crate::mono_font())
-                .color(if active { ACCENT } else { MUTED }),
+                .size(12.0 * scale)
+                .font(crate::ui_font(iced::font::Weight::Semibold))
+                .color(if active {
+                    Color::from_rgb(0.9686, 0.9686, 0.9725)
+                } else {
+                    Color::from_rgb(0.6118, 0.6118, 0.6431)
+                }),
         )
-        .padding([4, 8])
+        .height(Length::Fill)
+        .padding(Padding {
+            right: 10.0 * scale,
+            left: 10.0 * scale,
+            ..Padding::ZERO
+        })
         .on_press(Message::Stats(StatsMessage::Range(kind, value)))
         .style(move |_theme: &Theme, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            // The reference keeps the active pill and only brightens the other
+            // button's text on hover.
             button::Style {
                 background: Some(Background::Color(if active {
-                    Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.12)
-                } else if hovered {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+                    Color::from_rgb(0.1490, 0.1490, 0.1725)
                 } else {
                     Color::TRANSPARENT
                 })),
-                text_color: if active { ACCENT } else { MUTED },
+                text_color: if active || hovered {
+                    Color::from_rgb(0.9686, 0.9686, 0.9725)
+                } else {
+                    Color::from_rgb(0.6118, 0.6118, 0.6431)
+                },
                 border: Border {
-                    color: if active { ACCENT } else { HAIRLINE },
-                    width: 1.0,
-                    radius: 6.0.into(),
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: (6.0 * scale).into(),
                 },
                 shadow: Shadow::default(),
                 snap: false,
@@ -5087,129 +5108,254 @@ fn stats_chart<'a>(
         })
     };
 
+    // `#page-host #stats-modal .stats-chart-head .sp-range`: a 30px well.
+    let toggle = container(
+        row![
+            range_button(StatsRange::Week.label(), StatsRange::Week),
+            range_button(StatsRange::Month.label(), StatsRange::Month),
+        ]
+        .spacing(2.0)
+        .height(Length::Fill),
+    )
+    .height(Length::Fixed(30.0 * scale))
+    .padding(2.0)
+    .style(move |_: &Theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(0.0627, 0.0627, 0.0745))),
+        border: Border {
+            color: Color::from_rgb(0.1373, 0.1412, 0.1725),
+            width: 1.0,
+            radius: (8.0 * scale).into(),
+        },
+        ..container::Style::default()
+    });
+
     let head = row![
         text(title)
-            .size(14)
+            .size(17.0 * scale)
             .font(crate::ui_font(iced::font::Weight::Semibold))
-            .color(Color::WHITE),
+            .color(Color::from_rgb(0.9294, 0.9294, 0.9412)),
         Space::new().width(Length::Fill),
-        range_button(StatsRange::Week.label(), StatsRange::Week),
-        range_button(StatsRange::Month.label(), StatsRange::Month),
+        toggle,
     ]
-    .spacing(6)
+    .spacing(16.0 * scale)
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    let has_any = buckets.iter().any(|bucket| bucket.count > 0);
-    let plot: Element<'a, Message> = if !has_any {
-        let hint = if sessions_metric {
+    let values: Vec<f32> = buckets
+        .iter()
+        .map(|bucket| {
+            if sessions_metric {
+                bucket.count as f32
+            } else {
+                bucket.minutes as f32
+            }
+        })
+        .collect();
+    // `hasAny` is about the whole history, not this range: a game that has
+    // played before but not this week gets the range hint instead.
+    let has_any = stats
+        .sessions
+        .iter()
+        .any(|row| game_id.is_none_or(|id| row.game_id == id));
+
+    let plot: Element<'a, Message> = if !values.iter().any(|value| *value > 0.0) {
+        let hint = if has_any {
+            if sessions_metric {
+                "No sessions in this range yet."
+            } else {
+                "No playtime in this range yet."
+            }
+        } else if sessions_metric {
             "No sessions tracked yet."
         } else {
             "No playtime tracked yet."
         };
         container(
             iced::widget::column![
-                text(hint).size(12).color(MUTED),
-                text("Launch a game — history appears after your first session.")
-                    .size(10)
-                    .color(FAINT),
+                text(hint)
+                    .size(12.0 * scale)
+                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.45)),
+                text("Launch a game - history appears after your first session.")
+                    .size(10.0 * scale)
+                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.28)),
             ]
-            .spacing(6)
+            .spacing(6.0)
             .align_x(Alignment::Center),
         )
         .width(Length::Fill)
-        .height(Length::Fixed(PLOT_HEIGHT))
+        .height(Length::Fixed(PLOT_HEIGHT * scale))
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)
         .into()
     } else {
-        let values: Vec<u32> = buckets
-            .iter()
-            .map(|bucket| {
-                if sessions_metric {
-                    bucket.count
-                } else {
-                    bucket.minutes
-                }
-            })
-            .collect();
-        let max = values.iter().copied().max().unwrap_or(0).max(1);
-
-        let bars = buckets
-            .iter()
-            .zip(values.iter())
-            .map(|(_bucket, value)| {
-                // A played day with no recorded minutes keeps a sliver, exactly
-                // like `renderChartBars`.
-                let height = if *value == 0 {
-                    0.0
-                } else {
-                    ((*value as f32 / max as f32) * PLOT_HEIGHT).max(4.0)
-                };
-                container(
-                    container(Space::new())
-                        .width(Length::Fill)
-                        .height(Length::Fixed(height))
-                        .style(|_: &Theme| container::Style {
-                            background: Some(Background::Color(Color::from_rgba(
-                                ACCENT.r, ACCENT.g, ACCENT.b, 0.75,
-                            ))),
-                            border: Border {
-                                color: Color::TRANSPARENT,
-                                width: 0.0,
-                                radius: 2.0.into(),
-                            },
-                            ..container::Style::default()
-                        }),
-                )
-                .width(Length::FillPortion(1))
-                .height(Length::Fill)
-                .align_y(Alignment::End)
-                .into()
-            })
-            .collect::<Vec<Element<'a, Message>>>();
-
-        let label_every = if range == StatsRange::Week { 1 } else { 5 };
-        let axis = buckets
-            .iter()
-            .enumerate()
-            .map(|(index, bucket)| {
-                let label = if index % label_every == 0 {
-                    crate::stats::axis_label(bucket.day, range)
-                } else {
-                    String::new()
-                };
-                text(label)
-                    .size(9)
-                    .font(crate::mono_font())
-                    .color(FAINT)
-                    .width(Length::FillPortion(1))
-                    .align_x(Alignment::Center)
-                    .into()
-            })
-            .collect::<Vec<Element<'a, Message>>>();
-
+        let first = buckets.first().map(|bucket| axis_day_title(bucket.day));
+        let last = buckets.last().map(|bucket| axis_day_title(bucket.day));
+        let label = |value: Option<String>| {
+            text(value.unwrap_or_default())
+                .size(11.0 * scale)
+                .font(crate::mono_font())
+                .color(Color::from_rgb(0.5451, 0.5451, 0.5765))
+        };
         iced::widget::column![
-            row(bars)
-                .spacing(2)
-                .height(Length::Fixed(PLOT_HEIGHT))
-                .align_y(Alignment::End)
-                .width(Length::Fill),
-            row(axis).spacing(2).width(Length::Fill),
+            iced::widget::canvas::Canvas::new(TrendLine { values, scale })
+                .width(Length::Fill)
+                .height(Length::Fixed(PLOT_HEIGHT * scale)),
+            row![label(first), Space::new().width(Length::Fill), label(last),]
+                .width(Length::Fill)
+                .height(Length::Fixed(13.0 * scale)),
         ]
-        .spacing(6)
+        .spacing(6.0 * scale)
         .width(Length::Fill)
         .into()
     };
 
     iced::widget::column![head, plot]
-        .spacing(12)
+        .spacing(8.0 * scale)
         .width(Length::Fill)
         .into()
 }
 
+/// The reference's list rows are one line with `text-overflow: ellipsis`; Iced
+/// wraps instead, so the name is cut to the same shape here.
+fn ellipsize(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        return value.to_string();
+    }
+    let mut cut: String = value.chars().take(max_chars.saturating_sub(1)).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
+/// `fmtDayTitle` as the axis prints it: "MON 7 DEC".
+fn axis_day_title(day: chrono::NaiveDate) -> String {
+    crate::stats::day_title(day).replace(',', "").to_uppercase()
+}
+
+/// The reference's `.sp-trend`: a baseline, an area fading from the line to the
+/// baseline, a 2.4px line and the end dot.
+struct TrendLine {
+    values: Vec<f32>,
+    scale: f32,
+}
+
+/// `renderTrendLine`'s plot maths: 8px of side padding, 18px of headroom, a
+/// baseline 16px above the box and a domain 12% above the peak so a busy day
+/// does not flatten the rest.
+fn trend_points(values: &[f32], width: f32, height: f32, scale: f32) -> (Vec<iced::Point>, f32) {
+    if values.is_empty() {
+        return (Vec::new(), 0.0);
+    }
+    let pad_x = 8.0 * scale;
+    let top = 18.0 * scale;
+    let bottom = (height - 16.0 * scale).max(top);
+    let span = (width - pad_x * 2.0).max(1.0);
+    let peak = values.iter().copied().fold(0.0f32, f32::max);
+    let max_val = if peak > 0.0 { peak * 1.12 } else { 1.0 };
+    let count = values.len();
+    let x = |index: usize| {
+        if count == 1 {
+            pad_x + span / 2.0
+        } else {
+            pad_x + span * index as f32 / (count - 1) as f32
+        }
+    };
+    let y = |value: f32| {
+        if value > 0.0 {
+            top + (1.0 - (value / max_val).min(1.0)) * (bottom - top)
+        } else {
+            bottom
+        }
+    };
+    let points = values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| iced::Point::new(x(index), y(*value)))
+        .collect();
+    (points, bottom)
+}
+
+impl<Message> iced::widget::canvas::Program<Message> for TrendLine {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
+        let (points, baseline) =
+            trend_points(&self.values, bounds.width, bounds.height, self.scale);
+        let Some(last) = points.last().copied() else {
+            return vec![frame.into_geometry()];
+        };
+        let pad_x = 8.0 * self.scale;
+
+        // The area under the line, fading out towards the baseline.
+        let area = iced::widget::canvas::Path::new(|builder| {
+            builder.move_to(iced::Point::new(points[0].x, baseline));
+            for point in &points {
+                builder.line_to(*point);
+            }
+            builder.line_to(iced::Point::new(last.x, baseline));
+            builder.close();
+        });
+        // Top to bottom: opaque near the line, gone at the baseline.
+        // `.sp-area`: the accent at 10% under the line, gone at the baseline.
+        // Canvas gradients take absolute points.
+        let gradient = iced::widget::canvas::gradient::Linear::new(
+            iced::Point::new(0.0, 0.0),
+            iced::Point::new(0.0, bounds.height),
+        )
+        .add_stop(0.0, Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.10))
+        .add_stop(1.0, Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.0));
+        frame.fill(&area, gradient);
+
+        // `.sp-base`.
+        frame.fill_rectangle(
+            iced::Point::new(pad_x, baseline - 0.5 * self.scale),
+            iced::Size::new((bounds.width - pad_x * 2.0).max(0.0), self.scale),
+            Color::from_rgba(1.0, 1.0, 1.0, 0.30),
+        );
+
+        // `.sp-line`: 2.4px, round caps and joins.
+        let line = iced::widget::canvas::Path::new(|builder| {
+            builder.move_to(points[0]);
+            for point in points.iter().skip(1) {
+                builder.line_to(*point);
+            }
+        });
+        frame.stroke(
+            &line,
+            iced::widget::canvas::Stroke {
+                width: 2.4 * self.scale,
+                ..iced::widget::canvas::Stroke::default()
+                    .with_color(ACCENT)
+                    .with_line_cap(iced::widget::canvas::LineCap::Round)
+                    .with_line_join(iced::widget::canvas::LineJoin::Round)
+            },
+        );
+
+        // `.sp-end-dot`: #f4fff8 with a #0d0d16 ring.
+        let dot = iced::widget::canvas::Path::circle(last, 3.0 * self.scale);
+        frame.fill(&dot, Color::from_rgb(0.9569, 1.0, 0.9725));
+        frame.stroke(
+            &dot,
+            iced::widget::canvas::Stroke {
+                width: 1.4 * self.scale,
+                ..iced::widget::canvas::Stroke::default()
+                    .with_color(Color::from_rgb(0.0510, 0.0510, 0.0863))
+            },
+        );
+
+        vec![frame.into_geometry()]
+    }
+}
+
 /// The Most Played ranking: position, name, a proportional track and the
-/// tracked time.
+/// tracked time (`#page-host #stats-modal .rank-row`).
 fn stats_ranked(state: &Silo) -> Element<'_, Message> {
     let mut ranked: Vec<&Game> = state
         .games()
@@ -5219,22 +5365,22 @@ fn stats_ranked(state: &Silo) -> Element<'_, Message> {
     ranked.sort_by_key(|game| std::cmp::Reverse(game.playtime_minutes));
     ranked.truncate(8);
 
-    let head = iced::widget::column![
-        text("Most Played")
-            .size(14)
-            .font(crate::ui_font(iced::font::Weight::Semibold))
-            .color(Color::WHITE),
-        if ranked.is_empty() {
-            text("No playtime yet — launch a game to get started.")
+    let head = text("Most played")
+        .size(17.0)
+        .font(crate::ui_font(iced::font::Weight::Semibold))
+        .color(Color::from_rgb(0.9294, 0.9294, 0.9412));
+
+    if ranked.is_empty() {
+        return iced::widget::column![
+            head,
+            text("No playtime yet - launch a game to get started.")
                 .size(12)
-                .color(MUTED)
-        } else {
-            text("The eight games with the most recorded playtime.")
-                .size(11)
-                .color(FAINT)
-        },
-    ]
-    .spacing(4);
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.45)),
+        ]
+        .spacing(10)
+        .width(Length::Fill)
+        .into();
+    }
 
     let max = ranked
         .first()
@@ -5256,6 +5402,11 @@ fn stats_ranked(state: &Silo) -> Element<'_, Message> {
                         .height(Length::Fixed(4.0))
                         .style(|_: &Theme| container::Style {
                             background: Some(Background::Color(ACCENT)),
+                            border: Border {
+                                color: Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: 999.0.into(),
+                            },
                             ..container::Style::default()
                         }),
                     Space::new()
@@ -5264,49 +5415,73 @@ fn stats_ranked(state: &Silo) -> Element<'_, Message> {
                 ]
                 .width(Length::Fill),
             )
-            .width(Length::Fill)
+            .width(Length::FillPortion(1))
             .height(Length::Fixed(4.0))
             .style(|_: &Theme| container::Style {
-                background: Some(Background::Color(TRACK_BG)),
+                background: Some(Background::Color(Color::from_rgb(0.1098, 0.1098, 0.1255))),
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
-                    radius: 2.0.into(),
+                    radius: 999.0.into(),
                 },
                 ..container::Style::default()
             });
 
             row![
                 text((index + 1).to_string())
-                    .size(11)
-                    .font(crate::mono_font())
-                    .color(FAINT)
-                    .width(Length::Fixed(24.0)),
+                    .size(13)
+                    .color(PAGE_MUTED)
+                    .width(Length::Fixed(26.0)),
                 text(game.name.clone())
                     .size(14)
-                    .color(Color::WHITE)
-                    .width(Length::Fixed(220.0)),
+                    .font(crate::ui_font(iced::font::Weight::Semibold))
+                    .color(Color::from_rgb(0.9294, 0.9294, 0.9412))
+                    .width(Length::FillPortion(2)),
                 track,
                 text(crate::stats::tracked_time(
                     game.playtime_minutes,
                     game.uncertain_playtime_minutes,
                 ))
                 .size(13)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.70))
-                .width(Length::Fixed(72.0)),
+                .color(Color::from_rgb(0.7882, 0.7882, 0.8118))
+                .width(Length::Fixed(88.0))
+                .align_x(Alignment::End),
             ]
-            .spacing(16)
-            .height(Length::Fixed(40.0))
+            .spacing(16.0)
+            .height(Length::Fixed(44.0))
             .align_y(Alignment::Center)
             .width(Length::Fill)
             .into()
         })
         .collect::<Vec<Element<'_, Message>>>();
 
-    iced::widget::column![head, iced::widget::column(rows).spacing(0)]
-        .spacing(12)
-        .width(Length::Fill)
-        .into()
+    container(
+        iced::widget::column![
+            head,
+            container(iced::widget::column(rows).spacing(0))
+                .width(Length::Fill)
+                .style(|_: &Theme| container::Style {
+                    border: Border {
+                        color: Color::from_rgb(0.0902, 0.0941, 0.1137),
+                        width: 0.0,
+                        radius: 0.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+        ]
+        .spacing(10)
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .style(|_: &Theme| container::Style {
+        border: Border {
+            color: PAGE_LINE,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
 }
 
 fn stats_games(state: &Silo, scale: f32) -> Element<'_, Message> {
@@ -5322,55 +5497,60 @@ fn stats_games(state: &Silo, scale: f32) -> Element<'_, Message> {
     }
 
     let detail = stats.detail_game(state.games());
+    let ink = Color::from_rgb(0.9294, 0.9294, 0.9412);
     let list = ordered
         .iter()
         .map(|game| {
             let active = detail.is_some_and(|shown| shown.id == game.id);
-            let ink = if active { ACCENT_INK } else { Color::WHITE };
-            let soft = if active {
-                ACCENT_INK
-            } else {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.45)
-            };
+            let sessions = game.session_count;
             button(
                 iced::widget::column![
-                    text(game.name.clone()).size(12).color(ink),
+                    text(ellipsize(&game.name, 26))
+                        .size(14.0 * scale)
+                        .font(crate::ui_font(iced::font::Weight::Semibold))
+                        .color(ink),
                     text(format!(
-                        "{} · {} sessions",
+                        "{} · {} session{}",
                         crate::stats::tracked_time(
                             game.playtime_minutes,
                             game.uncertain_playtime_minutes
                         ),
-                        game.session_count
+                        sessions,
+                        if sessions == 1 { "" } else { "s" }
                     ))
-                    .size(10)
-                    .color(soft),
+                    .size(12.0 * scale)
+                    .color(PAGE_MUTED),
                 ]
-                .spacing(3)
+                .spacing(2.0 * scale)
                 .width(Length::Fill),
             )
             .width(Length::Fill)
-            .padding([9, 11])
+            .padding(Padding {
+                top: 6.0 * scale,
+                bottom: 6.0 * scale,
+                right: 10.0 * scale,
+                left: 10.0 * scale,
+            })
             .on_press(Message::Stats(StatsMessage::Select(game.id.clone())))
             .style(move |_theme: &Theme, status| {
                 let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                 button::Style {
                     background: Some(Background::Color(if active {
-                        Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.10)
+                        Color::from_rgb(0.0902, 0.0902, 0.1098)
                     } else if hovered {
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.07)
+                        Color::from_rgb(0.0627, 0.0627, 0.0784)
                     } else {
-                        CARD_BG
+                        Color::TRANSPARENT
                     })),
                     text_color: ink,
                     border: Border {
                         color: if active {
-                            Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.45)
+                            Color::from_rgb(0.1725, 0.1725, 0.2118)
                         } else {
-                            Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+                            Color::TRANSPARENT
                         },
                         width: 1.0,
-                        radius: 8.0.into(),
+                        radius: (10.0 * scale).into(),
                     },
                     shadow: Shadow::default(),
                     snap: false,
@@ -5380,34 +5560,38 @@ fn stats_games(state: &Silo, scale: f32) -> Element<'_, Message> {
         })
         .collect::<Vec<Element<'_, Message>>>();
 
-    let list_col = container(
-        iced::widget::scrollable(iced::widget::column(list).spacing(4))
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .width(Length::Fixed(210.0))
-    .height(Length::Fill);
+    // The reference puts the list and the detail in the page's one scroll
+    // region with `align-items: start`, so neither column has a height of its
+    // own. A `Fill` height here would collapse inside the scrollable.
+    let list_col = container(iced::widget::column(list).spacing(2.0))
+        .width(Length::Fixed(260.0 * scale))
+        .height(Length::Shrink);
 
     let detail_col: Element<'_, Message> = match detail {
         Some(game) => stats_game_detail(state, game, scale),
-        None => Space::new().width(Length::Fill).height(Length::Fill).into(),
+        None => Space::new()
+            .width(Length::Fill)
+            .height(Length::Shrink)
+            .into(),
     };
 
     row![
         list_col,
-        Space::new().width(Length::Fixed(20.0)),
+        Space::new().width(Length::Fixed(28.0 * scale)),
         container(detail_col)
             .width(Length::Fill)
-            .height(Length::Fill),
+            .height(Length::Shrink),
     ]
     .width(Length::Fill)
-    .height(Length::Fill)
+    .height(Length::Shrink)
+    .align_y(Alignment::Start)
     .into()
 }
 
+/// `renderStatsGames`'s detail column: the game's name over three figures, then
+/// the same two charts scoped to that game. The reference has no recent-session
+/// list, so neither does this.
 fn stats_game_detail<'a>(state: &'a Silo, game: &'a Game, scale: f32) -> Element<'a, Message> {
-    let stats = state.stats();
-
     let cards = stat_cards(
         vec![
             (
@@ -5423,65 +5607,21 @@ fn stats_game_detail<'a>(state: &'a Silo, game: &'a Game, scale: f32) -> Element
         scale,
     );
 
-    let mut recent: Vec<&silo_core::HistoryRow> = stats
-        .sessions
-        .iter()
-        .filter(|row| row.game_id == game.id)
-        .collect();
-    recent.sort_by(|left, right| right.started_at.cmp(&left.started_at));
-    recent.truncate(8);
-
-    let recent_section: Element<'a, Message> = if recent.is_empty() {
-        Space::new().height(Length::Fixed(0.0)).into()
-    } else {
-        let rows = recent
-            .iter()
-            .map(|row| {
-                let duration = if row.duration_kind == silo_core::DurationKind::Uncertain {
-                    format!("≥ {}", crate::stats::compact_time(row.minutes))
-                } else {
-                    crate::stats::compact_time(row.minutes)
-                };
-                row![
-                    text(crate::stats::session_when(&row.started_at))
-                        .size(11)
-                        .color(FAINT),
-                    Space::new().width(Length::Fill),
-                    text(duration).size(12).color(MUTED),
-                ]
-                .padding([6, 2])
-                .width(Length::Fill)
-                .into()
-            })
-            .collect::<Vec<Element<'a, Message>>>();
-
-        iced::widget::column![
-            text("Recent Sessions")
-                .size(14)
-                .font(crate::ui_font(iced::font::Weight::Semibold))
-                .color(Color::WHITE),
-            iced::widget::column(rows).spacing(2),
-        ]
-        .spacing(8)
-        .into()
-    };
-
-    iced::widget::scrollable(
-        iced::widget::column![
+    iced::widget::column![
+        container(
             text(game.name.clone())
-                .size(15)
+                .size(30.0 * scale)
                 .font(crate::ui_font(iced::font::Weight::Bold))
-                .color(Color::WHITE),
-            cards,
-            stats_chart(state, ChartKind::Playtime, Some(game.id.as_str())),
-            stats_chart(state, ChartKind::Sessions, Some(game.id.as_str())),
-            recent_section,
-        ]
-        .spacing(20)
-        .width(Length::Fill),
-    )
+                .color(Color::from_rgb(0.9647, 0.9647, 0.9725)),
+        )
+        .width(Length::Fill)
+        .padding(Padding::ZERO),
+        cards,
+        stats_chart(state, ChartKind::Playtime, Some(game.id.as_str()), scale),
+        stats_chart(state, ChartKind::Sessions, Some(game.id.as_str()), scale),
+    ]
+    .spacing(6.0 * scale)
     .width(Length::Fill)
-    .height(Length::Fill)
     .into()
 }
 
@@ -7076,5 +7216,35 @@ mod tests {
         assert!(elbow.x < start.x && elbow.x < end.x);
         assert_eq!(start.x, end.x);
         assert!(start.y < elbow.y && elbow.y < end.y);
+    }
+
+    #[test]
+    fn the_trend_line_sits_on_its_baseline_and_keeps_the_reference_headroom() {
+        // `renderTrendLine`: 8px side padding, an 18px top, a baseline 16px
+        // above the box and a 12% headroom over the peak.
+        let (points, baseline) = trend_points(&[0.0, 100.0, 0.0], 300.0, 200.0, 1.0);
+        assert_eq!(baseline, 184.0);
+        assert_eq!(points[0].x, 8.0);
+        assert_eq!(points[2].x, 292.0);
+        assert_eq!(points[0].y, baseline, "a day with nothing sits on the base");
+        assert_eq!(points[1].x, 150.0);
+        let expected = 18.0 + (1.0 - 100.0 / 112.0) * (baseline - 18.0);
+        assert!(
+            (points[1].y - expected).abs() < 0.01,
+            "peak at {}",
+            points[1].y
+        );
+        assert!(
+            points[1].y > 18.0,
+            "the peak keeps the reference's headroom"
+        );
+    }
+
+    #[test]
+    fn a_single_day_is_centred_in_the_plot() {
+        let (points, _) = trend_points(&[5.0], 300.0, 200.0, 1.0);
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].x, 150.0);
+        assert!(trend_points(&[], 300.0, 200.0, 1.0).0.is_empty());
     }
 }

@@ -29,8 +29,8 @@ pub enum StatsView {
 impl StatsView {
     pub fn label(self) -> &'static str {
         match self {
-            StatsView::Overall => "Overall Stats",
-            StatsView::Games => "Game Stats",
+            StatsView::Overall => "Overall stats",
+            StatsView::Games => "Game stats",
         }
     }
 }
@@ -162,7 +162,7 @@ impl StatsState {
 
     /// Every day with a session, used by the "Days active" card.
     pub fn active_days(&self) -> usize {
-        active_day_count(&self.sessions)
+        active_day_count(&self.sessions, today())
     }
 }
 
@@ -241,11 +241,14 @@ pub fn has_activity(
     })
 }
 
-/// `activeDayCount`: the number of distinct local days with a session.
-pub fn active_day_count(sessions: &[HistoryRow]) -> usize {
+/// `activeDayCount`: the number of distinct local days with a session. The
+/// reference counts only days up to today, so a clock that ran ahead cannot add
+/// a day that has not happened yet.
+pub fn active_day_count(sessions: &[HistoryRow], today: NaiveDate) -> usize {
     sessions
         .iter()
         .filter_map(|row| parse_session_date(&row.started_at).map(|date| date.date_naive()))
+        .filter(|day| *day <= today)
         .collect::<BTreeSet<_>>()
         .len()
 }
@@ -416,7 +419,23 @@ mod tests {
         ];
         assert!(has_activity(&rows, None, 7, today));
         assert!(!has_activity(&rows, Some("b"), 7, today));
-        assert_eq!(active_day_count(&rows), 2);
+        assert_eq!(active_day_count(&rows, today), 2);
+    }
+
+    #[test]
+    fn active_days_counts_each_local_day_once_and_stops_at_today() {
+        let today = date(2026, 11, 24);
+        let rows = vec![
+            row("a", "2026-11-24T10:00:00Z", 30),
+            row("a", "2026-11-24T18:00:00Z", 15),
+            row("b", "2026-11-23T09:00:00Z", 60),
+            // A timestamp ahead of today is not a day that has happened.
+            row("a", "2026-11-26T09:00:00Z", 60),
+            // Unreadable rows are skipped rather than counted on a guessed day.
+            row("a", "yesterday", 10),
+        ];
+        assert_eq!(active_day_count(&rows, today), 2);
+        assert_eq!(active_day_count(&rows, date(2026, 11, 26)), 3);
     }
 
     #[test]

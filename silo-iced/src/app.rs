@@ -2154,6 +2154,12 @@ impl Silo {
                 // the top bar with it.
                 let start = match std::env::var("SILO_PROBE_START").as_deref() {
                     Ok("stats") => self.open_stats(),
+                    // The statistics page's second view, which a click cannot
+                    // reach without a pointer.
+                    Ok("statsgames") => {
+                        self.stats.view = crate::stats::StatsView::Games;
+                        self.open_stats()
+                    }
                     Ok("settings") => self.open_settings(),
                     Ok("add") => self.open_add_game(),
                     Ok("browse") | Ok("home") => {
@@ -2890,9 +2896,9 @@ impl Silo {
         self.notice.clear();
         self.stats.loading = true;
         self.stats.error = None;
-        if self.stats.selected_game.is_none() {
-            self.stats.selected_game = self.selected().map(|game| game.id.clone());
-        }
+        // The reference opens the page with no game chosen and lets the Game
+        // stats view fall back to the first played game; only the stat preview
+        // passes a game id, and it sets the selection itself.
         crate::stats::load(Arc::clone(&self.backend))
     }
 

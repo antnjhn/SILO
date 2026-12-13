@@ -931,3 +931,66 @@ from the fourth cell (reference 0 at this fixture, Iced 14).
 
 The charts are a real content gap, not a misplacement: the shell draws the empty
 state although sessions exist. That is the next fix for this page.
+
+## Pass 26 — statistics content, both views
+
+**The fixture, not the shell, was wrong.** `stub.js` answered `list_sessions`
+with `d.sessions`, but `sessions.json` is a bare array, so the reference read no
+history and drew the empty state. The stub now accepts both shapes, and the
+fixture serves the app's own `games.json`, `sessions.json`, `settings.json`,
+`discovery.json` and the ten artwork files from `%APPDATA%\silo-ref-copy`. Both
+frontends now read the same 25 rows and 8 games.
+
+**Capture scale.** The desktop runs at 125% and PowerShell is DPI-unaware, so
+every earlier screenshot was a 1536×864 crop of a 1920×1080 window — a 1.25×
+zoom, not a like-for-like image. `.verify/shot.ps1` now declares DPI awareness,
+captures the full screen and scales it to 1536×864. All numbers below are from
+that grid.
+
+**Charts.** The reference draws `renderTrendLine`, not bars: a 1px baseline at
+30% white, an area fading from 10% accent to nothing, a 2.4px round line and a
+3px `#f4fff8` end dot with a `#0d0d16` ring, with the first and last day printed
+under the ends. `TrendLine` is a canvas program with the same maths
+(`trend_points`: 8px side padding, 18px headroom, baseline 16px above the box,
+domain 12% above the peak). Tests:
+`the_trend_line_sits_on_its_baseline_and_keeps_the_reference_headroom`,
+`a_single_day_is_centred_in_the_plot`. The empty state now separates "nothing
+ever tracked" from "nothing in this range", as the reference does.
+
+**Totals.** With the same history both read 26h 58m, 24 sessions, 5 games
+played, 14 days active. The fourth cell was a fixture artefact, not a rule
+difference. The rule still gained the reference's guard: a session dated after
+today is not an active day. Test:
+`active_days_counts_each_local_day_once_and_stops_at_today`.
+
+**Game stats tab.** It was drawn but collapsed to nothing: a `Fill` height
+inside the page's scrollable resolves to zero. The list and detail now size to
+their content, as the reference's `align-items: start` grid does. The list is
+260px with 52px rows, a 14px name cut with an ellipsis (Iced wraps, the
+reference truncates) and a 12px "21h 30m · 16 sessions" line. The detail is the
+30px game name, three figures (Playtime, Sessions, Last played) and the same two
+charts scoped to that game. The recent-session list the shell used to draw is
+gone: the reference has none. Opening the page no longer seeds the selection
+from the library, so the view falls back to the first played game like
+`renderStatsGames`.
+
+**Back.** The reference has one, in a strip under the content; the Iced footer
+already draws it, and it is visible at 1536×864.
+
+**Numbers** (panel 168..1367 by 142..831; target 169..1366 by 141..832):
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| Header rule | y=209 | y=212 |
+| Cards | y=243..283 | y=245..294 |
+| Playtime chart | y=315..465 | y=313..481 |
+| Sessions chart | y=543..690 | y=538..705 |
+| Axis labels | both shown | both shown |
+| Most played | below the fold | below the fold |
+| Game stats list | 260px, 52px rows | 260px, 52px rows |
+| Game stats charts | both shown | both shown |
+
+The remaining difference is type metrics: Iced's Inter renders about 10% taller
+than the reference's at the same pixel size, so the page runs ~15px longer. The
+plot height is 140px, the height the reference's drawing actually occupies,
+because 170px pushed the second chart's axis under the footer.

@@ -115,6 +115,9 @@ pub fn run() -> iced::Result {
         .font(include_bytes!("../assets/fonts/inter-400.ttf").as_slice())
         .font(include_bytes!("../assets/fonts/inter-500.ttf").as_slice())
         .font(include_bytes!("../assets/fonts/inter-600.ttf").as_slice())
+        // The page titles and stat figures are weight 700; without the file
+        // they would silently fall back to the system face and run larger.
+        .font(include_bytes!("../assets/fonts/inter-700.ttf").as_slice())
         .font(include_bytes!("../assets/fonts/jetbrains-mono-500.ttf").as_slice())
         .default_font(ui_font(iced::font::Weight::Normal))
         .theme(theme)
