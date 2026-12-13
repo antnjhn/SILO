@@ -1018,6 +1018,15 @@ fn wheel_wash(viewport: iced::Size, enter: f32) -> Element<'static, Message> {
 /// `#categories-panel`: one 14px dot per category, the active one filled with
 /// the accent, vertically centred down the left edge.
 fn category_strip(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
+    // The reference builds the dots only when the categories panel opens
+    // (`rebuildCategoryDots`), so a fresh window shows an empty panel. The
+    // shell drew them from the first frame; they wait for a category now.
+    if *state.category() == crate::categories::Category::AllGames {
+        return container(Space::new())
+            .width(Length::Fixed(viewport.width))
+            .height(Length::Fixed(viewport.height))
+            .into();
+    }
     let categories = state.categories();
     // `.categories-open .category-dot::after { opacity: 1 }`: the labels show
     // while the category view is up.
@@ -1159,7 +1168,7 @@ fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Messa
         let opacity = Curve::opacity(rel);
         let focused = Curve::focused(rel);
         let x = Curve::x(rel);
-        let y = Curve::y(rel, height);
+        let y = Curve::y(rel, viewport.height);
         let entries = iced::widget::row![
             text(category.label())
                 .size(Curve::LABEL_SIZE * scale * (0.97 + 0.03 * enter))
@@ -1212,7 +1221,9 @@ fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Messa
                 .width(Length::Fixed(viewport.width))
                 .height(Length::Fixed(viewport.height))
                 .padding(Padding {
-                    top: (viewport.height / 2.0 - height / 2.0 + y).max(0.0),
+                    // The label carries its own leading; the reference's item
+                    // boxes put their ink 14px under this offset.
+                    top: (y - 14.0).max(0.0),
                     left: rail_left + x.max(0.0),
                     ..Padding::ZERO
                 })
@@ -1232,7 +1243,8 @@ fn wheel_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, Messa
         .width(Length::Fixed(viewport.width))
         .height(Length::Fixed(viewport.height))
         .padding(Padding {
-            top: 40.0,
+            // `#category-wheel-overlay`'s own top padding.
+            top: 69.0,
             left: rail_left,
             ..Padding::ZERO
         })

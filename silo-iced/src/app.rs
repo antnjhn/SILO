@@ -2184,6 +2184,9 @@ impl Silo {
                     Ok("filter") => self.update(Message::ToggleFilterPanel),
                     // A typed search, so a capture shows the results state.
                     Ok("search") => self.update(Message::SearchChanged("creed".to_string())),
+                    // The category wheel, which a capture cannot open without
+                    // a controller or the keyboard's LEFT.
+                    Ok("wheel") => self.open_categories(),
                     // The art picker, normally reached from the Add game page.
                     Ok("art") => {
                         let add = self.open_add_game();

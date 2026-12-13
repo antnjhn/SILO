@@ -86,7 +86,7 @@ impl Curve {
     /// Horizontal position of the focused entry.
     pub const FOCUS_X: f32 = 88.0;
     /// Vertical distance between two entries.
-    pub const SPACING: f32 = 74.0;
+    pub const SPACING: f32 = 78.0;
     /// How far left each step away from the focus moves.
     pub const CURVE_STRENGTH: f32 = 46.0;
     pub const CURVE_EXPONENT: f32 = 1.62;
@@ -279,9 +279,12 @@ mod tests {
     }
 
     #[test]
-    fn the_rail_is_centred_on_its_own_height() {
-        assert!((Curve::y(0.0, 380.0) - 153.0).abs() < 0.01);
-        assert!((Curve::y(1.0, 380.0) - 227.0).abs() < 0.01);
+    fn the_rail_is_centred_on_the_height_it_is_given() {
+        // `centerY = H / 2 - verticalSpacing / 2`, then `rel * spacing`. The
+        // reference passes the viewport height, not the rail's own 380.
+        assert!((Curve::y(0.0, 864.0) - 393.0).abs() < 0.01);
+        assert!((Curve::y(1.0, 864.0) - 471.0).abs() < 0.01);
+        assert!((Curve::y(0.0, 380.0) - 151.0).abs() < 0.01);
     }
 
     #[test]
