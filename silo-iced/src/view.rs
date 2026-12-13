@@ -48,6 +48,8 @@ const FAINT: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.42);
 const ACCENT: Color = Color::from_rgb(0.910, 0.910, 0.933);
 /// `--accent-ink`: text drawn on the accent.
 const ACCENT_INK: Color = Color::from_rgb(0.0, 0.0, 0.0);
+/// `#f6254d`: the filter panel's edge and its selected chip.
+const FILTER_RED: Color = Color::from_rgb(246.0 / 255.0, 37.0 / 255.0, 77.0 / 255.0);
 /// The reference's `#ff5555`, used for anything destructive.
 const DANGER: Color = Color::from_rgb(1.0, 0.3333, 0.3333);
 
@@ -3502,40 +3504,34 @@ fn filter_chip(label: String, active: bool, message: Message) -> Element<'static
     button(
         text(label)
             .size(9.0)
-            .font(crate::mono_font())
-            .color(if active {
-                Color::WHITE
-            } else {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.72)
-            }),
+            .font(crate::ui_font(iced::font::Weight::Bold))
+            .color(if active { ACCENT_INK } else { Color::WHITE }),
     )
     .padding(Padding {
-        top: 6.0,
-        right: 9.0,
-        bottom: 6.0,
-        left: 9.0,
+        top: 4.0,
+        right: 8.0,
+        bottom: 4.0,
+        left: 8.0,
     })
     .on_press(message)
     .style(move |_theme: &Theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        // `.filter-chip`: a red-tinted plate at rest, solid red and black ink
+        // when it is the chosen one.
         let background = if active {
-            ACCENT
+            FILTER_RED
         } else if hovered {
-            Color::from_rgb(0.11, 0.11, 0.12)
+            Color::from_rgba(FILTER_RED.r, FILTER_RED.g, FILTER_RED.b, 0.9)
         } else {
-            Color::from_rgb(0.031, 0.031, 0.031)
+            Color::from_rgba(FILTER_RED.r, FILTER_RED.g, FILTER_RED.b, 0.12)
         };
         button::Style {
             background: Some(Background::Color(background)),
-            text_color: Color::WHITE,
+            text_color: if active { ACCENT_INK } else { Color::WHITE },
             border: Border {
-                color: if active {
-                    ACCENT
-                } else {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.16)
-                },
+                color: Color::from_rgba(FILTER_RED.r, FILTER_RED.g, FILTER_RED.b, 0.6),
                 width: 1.0,
-                radius: 2.0.into(),
+                radius: 5.0.into(),
             },
             ..button::Style::default()
         }
@@ -3543,9 +3539,6 @@ fn filter_chip(label: String, active: bool, message: Message) -> Element<'static
     .into()
 }
 
-/// `#filter-panel`, 320px wide, 66px under the title bar and flush with the
-/// tools' right edge. The reference's clipped corner and its 3px red left edge
-/// become a 3px accent strip, because Iced clips rectangles, not polygons.
 fn filter_panel(state: &Silo, viewport: iced::Size, edge: f32) -> Element<'_, Message> {
     let filter = state.filter();
     let group_label = |value: &'static str, count: Option<usize>| -> Element<'static, Message> {
@@ -3700,7 +3693,7 @@ fn filter_panel(state: &Silo, viewport: iced::Size, edge: f32) -> Element<'_, Me
             .width(Length::Fixed(3.0))
             .height(Length::Fill)
             .style(|_: &Theme| container::Style {
-                background: Some(Background::Color(ACCENT)),
+                background: Some(Background::Color(FILTER_RED)),
                 ..container::Style::default()
             }),
         content,
