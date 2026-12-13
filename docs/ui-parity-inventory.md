@@ -1144,3 +1144,58 @@ Neither capture shows a filter panel. The fixture needs the top bar revealed
 before `#filter-panel` is laid out, and the shell's panel did not appear with
 `SILO_PROBE=filter SILO_PROBE_NAV=1` either. The panel is added as the next
 page to measure, with a probe that reveals the bar first.
+
+## Pass 34 — the wallpaper level, closed
+
+The crop was never the fault. Both draws sample the same source pixels: the
+profile along y=150 has the same shape in each, and the CSS cover crop for
+3840×1240 in 1536×864 is scale 0.6968, 2676×864, 268px cut from each side, which
+is also what `ContentFit::Cover` does. What differed was the compositing: Iced's
+widget opacity lands at 132 where the browser's `opacity: 0.35` lands at 76.
+
+`dim_wallpaper` now does the browser's own arithmetic on the pixels —
+`0.35 * image + 0.65 * body`, body `#05060a` — and then the wash, and the widget
+carries only the crossfade's opacity. The number now matches without extra
+dimming.
+
+| Item | Reference | Iced (before) | Iced (now) |
+| --- | --- | --- | --- |
+| Wallpaper at (300,200) | 76,76,79 | 132,132,133 | 77,78,81 |
+| Wallpaper at (1200,300) | 34,37,44 | 57,62,68 | 37,41,47 |
+| Wallpaper at (300,800) | 4,26,39 | 3,27,40 | 3,17,28 |
+
+The bottom edge is now 9 darker than the reference's. The layer's 0.35 is baked
+for the whole picture, while the reference's bottom is already carried by the
+vertical wash; that is the one number left on this page.
+
+## Pass 35 — the dialog ring
+
+`.glass-btn:focus-visible` is `outline: 2px solid var(--accent)` with
+`outline-offset: 2px`. Iced has no outline, so a wrapper holds the button with
+2px of padding and draws a 2px border, and the button inside is 8px shorter, so
+the row keeps its 38px. The ring now clears the button's hairline by 2px; seen
+on the Backup Manager's Verify backups.
+
+## Pass 36 — filters on screen
+
+Both draws were missing the panel for a harness reason, not a layout one: the
+fixture needs `#topnav.revealed`, `#btn-filter-toggle` un-hidden and
+`#filter-panel.open`, and the shell needs the bar's idle window to be open when
+the frame is taken (`SILO_PROBE=filter SILO_PROBE_NAV=1`, capture at 2s).
+
+With the panel up, the shell's edge and chips were the white accent. The
+reference paints `#f6254d`: a 3px edge down the panel's left side, chips with a
+60% red border on a 12% red plate, and the chosen chip solid red with black ink.
+Chips are 4/8 padding, 5px radius, 9px bold mono.
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| Panel right edge | 1502 | 1502 |
+| Panel top | 106 | 106 |
+| Panel edge colour | #f6254d | #f6254d |
+| Chosen chip | solid red, black ink | solid red, black ink |
+| Panel foot notch | clip-path corner | not drawn (Iced has no clip-path) |
+| Top bar ink, right end | 1489 | 1478 |
+
+The top bar's tools sit about 11px further left than the reference's; that is the
+next number for the bar.
