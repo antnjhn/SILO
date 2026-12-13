@@ -160,15 +160,20 @@ impl RailItem {
     }
 }
 
+/// The reference's rail line sits 13px below the window's centre: the rail head
+/// is measured from the real toolbar, so the focused logo's centre lands at
+/// y=445 in an 864px window, not 432.
+pub const LINE_OFFSET: f32 = 13.0;
+
 /// `centerActiveItem()`: the list's translateY, i.e. how far the stack is
-/// scrolled for the focused index to land on the vertical centre.
+/// scrolled for the focused index to land on the rail line.
 pub fn scroll_offset(viewport_height: f32, index: usize) -> f32 {
-    viewport_height / 2.0 - (index as f32 * ITEM_STEP + ITEM_SIZE / 2.0)
+    viewport_height / 2.0 + LINE_OFFSET - (index as f32 * ITEM_STEP + ITEM_SIZE / 2.0)
 }
 
 /// `scroll_offset` for a focus position that is still travelling.
 pub fn scroll_offset_at(viewport_height: f32, index: f32) -> f32 {
-    viewport_height / 2.0 - (index * ITEM_STEP + ITEM_SIZE / 2.0)
+    viewport_height / 2.0 + LINE_OFFSET - (index * ITEM_STEP + ITEM_SIZE / 2.0)
 }
 
 /// The top of one logo's slot once the stack is scrolled for `focused`.
@@ -342,7 +347,10 @@ mod tests {
         for index in [0usize, 1, 3, 12] {
             let offset = scroll_offset(height, index);
             let centre = offset + index as f32 * ITEM_STEP + ITEM_SIZE / 2.0;
-            assert!(close(centre, height / 2.0), "index {index}: {}", centre);
+            assert!(
+                close(centre, height / 2.0 + LINE_OFFSET),
+                "index {index}: {centre}"
+            );
         }
 
         // Neighbours keep the reference's 154px step, so the stack scrolls by
@@ -352,7 +360,7 @@ mod tests {
         assert!(close(at_one - at_two, ITEM_STEP));
         assert!(close(
             slot_top(height, 2, 2),
-            height / 2.0 - ITEM_SIZE / 2.0
+            height / 2.0 + LINE_OFFSET - ITEM_SIZE / 2.0
         ));
     }
 }
