@@ -3374,12 +3374,17 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
             .align_x(Alignment::Center)
             .align_y(Alignment::Center),
         )
+        // The tools sit 11px further right than the centred row: at 1536 the
+        // reference's search field's ink ends at x=1489, ours at 1478.
         .push(
-            container(tools)
-                .width(Length::Fixed(inner))
-                .height(Length::Fixed(76.0))
-                .align_x(Alignment::End)
-                .align_y(Alignment::Center),
+            iced::widget::float(
+                container(tools)
+                    .width(Length::Fixed(inner))
+                    .height(Length::Fixed(76.0))
+                    .align_x(Alignment::End)
+                    .align_y(Alignment::Center),
+            )
+            .translate(move |_bounds, _viewport| iced::Vector::new(11.0, 0.0)),
         )
         .width(Length::Fixed(inner))
         .height(Length::Fixed(76.0));
