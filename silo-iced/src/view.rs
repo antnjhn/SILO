@@ -3309,7 +3309,8 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
         items.push(shoulder('r', fade));
     }
 
-    let count = state.games().len();
+    // The reference counts what is on screen, so a search reads "1 GAME".
+    let count = state.order().len();
     let tools = row![
         text("ALL GAMES")
             .size(9.0)

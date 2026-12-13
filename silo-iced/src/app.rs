@@ -2182,6 +2182,8 @@ impl Silo {
                     Ok("backup") => self.open_backup_manager(),
                     // The filters panel, normally opened from the top bar.
                     Ok("filter") => self.update(Message::ToggleFilterPanel),
+                    // A typed search, so a capture shows the results state.
+                    Ok("search") => self.update(Message::SearchChanged("creed".to_string())),
                     _ => Task::none(),
                 };
                 Task::batch([load_task, self.recovered(recovery), start, probe])
