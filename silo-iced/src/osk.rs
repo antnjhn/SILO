@@ -80,9 +80,10 @@ pub const KEYS: [&str; 45] = [
 /// The text drawn on a key. Long keys are labelled, not spelled out.
 pub fn label(key: &str) -> &str {
     match key {
-        "BACKSPACE" => "Delete",
-        "SPACE" => "Space",
-        "DONE" => "Done",
+        // The reference's wide keys are upper case on the panel.
+        "BACKSPACE" => "DELETE",
+        "SPACE" => "SPACE",
+        "DONE" => "DONE",
         other => other,
     }
 }
@@ -177,7 +178,7 @@ mod tests {
         assert_eq!(ROWS[4].len(), 5, "the last row is short");
         assert_eq!(KEYS.len(), 45);
         assert_eq!(&KEYS[KEYS.len() - 3..], &["BACKSPACE", "SPACE", "DONE"]);
-        assert_eq!(label("BACKSPACE"), "Delete");
+        assert_eq!(label("BACKSPACE"), "DELETE");
         assert!(is_wide("DONE") && !is_wide("a"));
     }
 
