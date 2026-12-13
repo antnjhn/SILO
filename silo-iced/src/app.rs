@@ -6193,12 +6193,17 @@ impl Silo {
         self.logo_path = artwork.logo.clone();
 
         let mut tasks = Vec::new();
+        // `applyInstallWallpaperFilter`: the reference dims the wallpaper of a
+        // game it knows is not installed.
+        let dull = self
+            .selected()
+            .is_some_and(|game| game.is_installed == Some(false));
 
         if let Some(path) = artwork.wallpaper.as_deref() {
             if let Some(handle) = self.artwork.lookup(path) {
                 self.wallpaper.show(handle);
             } else if !self.artwork.is_pending(path) {
-                tasks.push(self.queue_decode(ArtworkRole::Wallpaper, path));
+                tasks.push(self.queue_decode(ArtworkRole::Wallpaper, path, dull));
             }
             // Still decoding: the previous image stays on screen, so moving the
             // selection never shows an empty background.
@@ -6208,7 +6213,7 @@ impl Silo {
             if let Some(handle) = self.artwork.lookup(path) {
                 self.logo = Some(handle);
             } else if !self.artwork.is_pending(path) {
-                tasks.push(self.queue_decode(ArtworkRole::Logo, path));
+                tasks.push(self.queue_decode(ArtworkRole::Logo, path, false));
             }
         }
 
@@ -6226,7 +6231,7 @@ impl Silo {
             if let Some(handle) = self.artwork.lookup(&path) {
                 self.rail_logos.insert(path, handle);
             } else if !self.artwork.is_pending(&path) {
-                tasks.push(self.queue_decode(ArtworkRole::Rail, &path));
+                tasks.push(self.queue_decode(ArtworkRole::Rail, &path, false));
             }
         }
 
@@ -6234,7 +6239,14 @@ impl Silo {
         Task::batch(tasks)
     }
 
-    fn queue_decode(&mut self, role: ArtworkRole, path: &std::path::Path) -> Task<Message> {
+    /// `dull` applies the reference's not-installed wallpaper filter to the
+    /// decoded pixels; only a wallpaper is ever dulled.
+    fn queue_decode(
+        &mut self,
+        role: ArtworkRole,
+        path: &std::path::Path,
+        dull: bool,
+    ) -> Task<Message> {
         self.artwork.mark_pending(path);
         let path = path.to_path_buf();
         let max_dimension = role.max_dimension();
@@ -6245,6 +6257,9 @@ impl Silo {
                     Ok(mut decoded) => {
                         if role == ArtworkRole::Wallpaper {
                             artwork::dim_wallpaper(&mut decoded);
+                            if dull {
+                                artwork::dull_wallpaper(&mut decoded);
+                            }
                         }
                         if trace_input() {
                             let mean = decoded
@@ -6287,19 +6302,23 @@ impl Silo {
             return Vec::new();
         }
 
-        let targets: Vec<PathBuf> = (1..=PRELOAD_AHEAD)
+        let targets: Vec<(PathBuf, bool)> = (1..=PRELOAD_AHEAD)
             .filter_map(|offset| {
                 let index = (focus + offset) % self.games.len();
-                self.repository.artwork(&self.games[index]).wallpaper
+                let game = &self.games[index];
+                self.repository
+                    .artwork(game)
+                    .wallpaper
+                    .map(|path| (path, game.is_installed == Some(false)))
             })
             .collect();
 
         let mut tasks = Vec::new();
-        for path in targets {
+        for (path, dull) in targets {
             if self.artwork.is_pending(&path) || self.artwork.lookup(&path).is_some() {
                 continue;
             }
-            tasks.push(self.queue_decode(ArtworkRole::Wallpaper, &path));
+            tasks.push(self.queue_decode(ArtworkRole::Wallpaper, &path, dull));
         }
         tasks
     }

@@ -275,8 +275,51 @@ fn gradient_alpha(position: f32, stops: &[(f32, f32)]) -> f32 {
     previous.1
 }
 
+/// `applyInstallWallpaperFilter`: a game that is not installed gets
+/// `grayscale(0.7) brightness(0.7)` on its wallpaper, so the background reads as
+/// inactive. CSS grayscale mixes each channel toward the luminance by 0.7.
+pub fn dull_wallpaper(art: &mut DecodedArtwork) {
+    let (pixels, _) = art.pixels.as_chunks_mut::<4>();
+    for pixel in pixels.iter_mut() {
+        let red = f32::from(pixel[0]);
+        let green = f32::from(pixel[1]);
+        let blue = f32::from(pixel[2]);
+        let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        for channel in pixel.iter_mut().take(3) {
+            let grey = f32::from(*channel) * 0.3 + luminance * 0.7;
+            *channel = (grey * 0.7).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dull_wallpaper_desaturates_and_dims_by_the_references_amounts() {
+        use super::{DecodedArtwork, dull_wallpaper};
+
+        let mut art = DecodedArtwork {
+            width: 1,
+            height: 1,
+            pixels: vec![200, 100, 50, 255],
+        };
+        dull_wallpaper(&mut art);
+
+        // luminance = .2126*200 + .7152*100 + .0722*50 = 117.8
+        // grey = value*.3 + luminance*.7, then brightness .7
+        let expected = |value: f32| {
+            ((value * 0.3 + 117.83 * 0.7) * 0.7)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        assert_eq!(art.pixels[0], expected(200.0));
+        assert_eq!(art.pixels[1], expected(100.0));
+        assert_eq!(art.pixels[2], expected(50.0));
+        assert_eq!(art.pixels[3], 255, "alpha is untouched");
+        // The channels move toward each other: the red stays the brightest.
+        assert!(art.pixels[0] > art.pixels[1] && art.pixels[1] > art.pixels[2]);
+    }
+
     #[test]
     fn dim_wallpaper_darkens_edges_more_than_the_centre() {
         use super::{DecodedArtwork, dim_wallpaper};
