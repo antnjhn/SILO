@@ -1277,12 +1277,14 @@ fn backdrop(state: &Silo) -> Element<'_, Message> {
             continue;
         }
         painted = true;
+        // `crossfadeWallpaper` sets the layer to `opacity: 0.35`, not 1: the
+        // artwork is a wash over the dark body, not a full-brightness picture.
         layers = layers.push(
             image(handle.clone())
                 .width(Length::Fixed(viewport.width))
                 .height(Length::Fixed(viewport.height))
                 .content_fit(ContentFit::Cover)
-                .opacity(alpha),
+                .opacity(alpha * 0.35),
         );
     }
     if !painted {

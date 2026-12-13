@@ -994,3 +994,34 @@ The remaining difference is type metrics: Iced's Inter renders about 10% taller
 than the reference's at the same pixel size, so the page runs ~15px longer. The
 plot height is 140px, the height the reference's drawing actually occupies,
 because 170px pushed the second chart's axis under the footer.
+
+## Pass 27 — the home pair
+
+The fixture now serves the same game, artwork and settings as the app, so both
+draws are the same state: preview mode, Assassin's Creed selected, its wallpaper
+and logo, no dock and no statistics (the reference shows those only in details).
+
+Two faults in the fixture had hidden this. `convertFileSrc` encoded the whole
+Windows path into the URL, so the hero logo never loaded and the reference fell
+back to the centred title; it now takes the file name. And the wallpaper layer
+is set to `opacity: 0.35` by `crossfadeWallpaper`, not 1 — the Iced shell drew
+it at full brightness, which is why the two backgrounds looked like different
+pictures. `backdrop` now applies the same 0.35.
+
+Measured at 1536×864 (logo box is the artwork's own bounds):
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| Logo box | x=130..395, y=380..510 | x=125..390, y=364..494 |
+| Wallpaper at (300,200) | 76,76,79 | 144,144,145 |
+| Wallpaper at (700,700) | 3,37,53 | 4,60,86 |
+| Dock bar | none (preview) | none (preview) |
+| Hint line | none (preview) | "Previous / next · Details" |
+
+The logo is 16px higher and the wallpaper is still lighter: the reference also
+paints `#bg-overlay` (a 0.3-to-0.02 black wash, stronger at the left) over the
+layer, which the shell does not draw yet. The hint line is a shell addition; the
+reference's preview has no instruction line. Both are recorded, not fixed.
+
+The rail's rhythm also differs: the reference's second logo sits at y≈580 and
+the shell's at y≈620, so the rail's step is not yet the reference's.
