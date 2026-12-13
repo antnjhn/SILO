@@ -1037,3 +1037,71 @@ library block, the store block and the start of the advanced block, while the
 shell shows six rows and cuts the API-key field at the footer. The shell's rows
 are about 80px tall against the reference's 60, so fewer fit. That is the next
 fix for this page: the row height, then the group order.
+
+## Pass 29 — settings in the reference's blocks
+
+The page drew one row per control, so its rows were 80px against the
+reference's 60 and the groups were in the wrong order. It now draws the
+reference's blocks: library backup (Export, Import), import from a store (three
+84px tiles under the copy), the SteamGridDB key (field, SHOW, link, art status),
+scan folders at startup (switch, folders with Remove, field with Add folder and
+Scan now), the three close-behaviour radios, the two toggles, then Advanced
+(Backup Manager, migration, snapshots, logs, updates) and About (SILO, tag line,
+release notes, licences). Block padding is 10px so the pitch is 59px.
+
+Measured at 1536×864, inner coordinates from the panel's top-left:
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| Header rule | y=48 | y=47 |
+| First block title | y=113 | y=113 |
+| Second block title | y=172 | y=172 |
+| Store tiles (mark) | y=245..297 | y=245..264 |
+| API-key title | y=354 | y=349 |
+| Screen readers of the block list | 4 blocks, 8 headings | 6 blocks with only Advanced and About titled |
+
+The store tiles are letters, not the stores' logos: the shell has no SVG for
+them. The page saves as it changes, so no Save changes button is drawn; the
+reference's footer has one. Both are recorded.
+
+## Pass 30 — home leftovers
+
+The rail line sits 13px below the window's middle in the reference (`rail.rs`
+`LINE_OFFSET`), so the focused logo's centre is y=445 rather than 432. The
+backdrop now draws `#bg-overlay`: the left-to-right wash (0.30 → 0.05 → 0.02 →
+0.10) and the bottom one (0.55 at the bottom edge). The preview's instruction
+line is gone; the hint belongs to the details screen.
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| Wallpaper at (300,200) | 76,76,79 | 132,132,133 |
+| Wallpaper at (300,800) | 4,26,39 | 3,27,40 |
+| Hint line | none | none |
+
+The wallpaper is still about 56 levels lighter. The reference dims the layer for
+a game that is not installed (`grayscale(0.7) brightness(0.7)`, library.js), so
+the fixture's dim is the game's install state, not the overlay. The shell does
+not apply that filter yet.
+
+## Pass 31 — Backup Manager and the migration dialog
+
+Every dialog stacked its choices as full-width rows and printed a key hint under
+them. The reference puts them in one right-aligned row, each as wide as its
+label, with no hint line; the card column is left aligned and its description
+wraps from the left margin. All three are fixed in `modal_layer` and
+`modal_buttons`. The manager's panel is 540px wide and the migration dialog's is
+560px, like their reference ids. `SILO_PROBE=backup` opens the manager for a
+capture.
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| Manager panel width | 540 | 540 |
+| Manager choices | one row, right aligned | one row, right aligned |
+| Manager key hint | none | none |
+| Migration title ink | x=523, y=244 | x=513, y=182 |
+
+The manager is taller than the reference's because the real library has five
+archives and the fixture has three; its rows are 52px against the reference's 46
+and its small buttons 22px against 32. The focused choice is a filled accent
+button in the shell and a 2px accent ring in the reference; that is the shared
+dialog focus style and applies to every dialog, so it is recorded, not changed.

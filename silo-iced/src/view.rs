@@ -1567,12 +1567,18 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
             text(modal.modal().description())
                 .size(12)
                 .color(MUTED)
-                .width(Length::Fill),
+                .width(Length::Fill)
+                // Wrapped text defaults to centred lines; the reference's card
+                // reads left to right from one margin.
+                .align_x(Alignment::Start),
             body,
             modal_status(state),
             modal_buttons(modal),
         ]
-        .spacing(12),
+        .spacing(12)
+        // The reference's card is left aligned: a centred column floats the
+        // title and every wrapped line into the middle.
+        .align_x(Alignment::Start),
     )
     .width(Length::Fixed(card_width))
     .height(Length::Fixed(card_height))
