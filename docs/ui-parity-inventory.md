@@ -1025,3 +1025,15 @@ reference's preview has no instruction line. Both are recorded, not fixed.
 
 The rail's rhythm also differs: the reference's second logo sits at y≈580 and
 the shell's at y≈620, so the rail's step is not yet the reference's.
+
+## Pass 28 — settings, measured only
+
+The shared page head is now 12px shorter (top 16, bottom 8), which puts the
+header rule at y=47 against the reference's 48 (it was 59). The body's top
+padding is 9px, which puts the first row's ink at y=120 against 113.
+
+The page itself is not yet like for like: at 1536×864 the reference shows the
+library block, the store block and the start of the advanced block, while the
+shell shows six rows and cuts the API-key field at the footer. The shell's rows
+are about 80px tall against the reference's 60, so fewer fit. That is the next
+fix for this page: the row height, then the group order.
