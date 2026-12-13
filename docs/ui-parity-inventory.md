@@ -1199,3 +1199,52 @@ Chips are 4/8 padding, 5px radius, 9px bold mono.
 
 The top bar's tools sit about 11px further left than the reference's; that is the
 next number for the bar.
+
+## Pass 37 — the wallpaper bottom band
+
+Baking 0.35 into every pixel double-dimmed the bottom, where the vertical wash
+already does the work. The layer's own opacity now gives way by 70% of the
+wash's strength: `0.35 + 0.65 * vertical * 0.7`.
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| (300,200) | 76,76,79 | 77,78,81 |
+| (1200,300) | 34,37,44 | 37,41,47 |
+| (300,800) | 4,26,39 | 3,26,39 |
+| (700,700) | 3,37,53 | 6,44,60 |
+
+The bottom edge is closed. The mid-height point is still about 7 bright: the
+ramp applies at every height, while the reference's band is narrower.
+
+## Pass 38 — the top bar's tools
+
+The tools group carried no shift, so the search field's ink ended at x=1478
+against the reference's 1489. An 11px translate on the tools group fixes it;
+the centred items and the filter panel stay where they were.
+
+| Item | Reference | Iced (before) | Iced (now) |
+| --- | --- | --- | --- |
+| Top bar ink, right end | 1489 | 1478 | 1489 |
+
+## Pass 39 — search results
+
+A search for "creed" leaves one card in both draws, but the bar read "8 GAMES":
+it counted the library, not the filtered order. It now reads "1 GAME", like the
+reference. `SILO_PROBE=search` types the query for a capture.
+
+## Pass 40 — art picker and on-screen keyboard
+
+`#online-art-modal` is a fixed 560px shell; the shell drew it 720 wide. The stage
+line now reads "1 · Choose the game". `SILO_PROBE=art` opens the picker from the
+Add game page.
+
+The on-screen keyboard's geometry already matched: 752px wide, five rows of ten,
+one hint line. Only the wide keys' case differed; they now read DELETE, SPACE
+and DONE.
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| Art picker width | 560 | 560 |
+| Art picker stage | 1 · Choose the game | 1 · Choose the game |
+| Keyboard width | 752 | 752 |
+| Keyboard rows | 5 × 10 | 5 × 10 |
