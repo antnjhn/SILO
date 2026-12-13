@@ -1105,3 +1105,42 @@ archives and the fixture has three; its rows are 52px against the reference's 46
 and its small buttons 22px against 32. The focused choice is a filled accent
 button in the shell and a 2px accent ring in the reference; that is the shared
 dialog focus style and applies to every dialog, so it is recorded, not changed.
+
+## Pass 32 — store marks, the not-installed wash, the dialog ring
+
+The three store tiles now draw the stores' own marks. The paths are copied out
+of `src/renderer/index.html` into `silo-iced/assets/stores/{steam,epic,gog}.svg`
+and drawn by iced's `svg` widget at 52px, so the dependency gains its `svg`
+feature (resvg, about 5 minutes of first build).
+
+`artwork::dull_wallpaper` applies the reference's
+`grayscale(0.7) brightness(0.7)` to the decoded pixels when the record says
+`isInstalled: false`, and `queue_decode` carries that flag per game, including
+the preload path.
+
+The shared dialog choice now marks focus the way `.glass-btn:focus-visible`
+does: a 2px `--accent` ring (`#e8e8ee`) with the fill left alone, and a 1px
+hairline when idle. Every dialog inherits it.
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| Store tiles | Steam, Epic, GOG marks | same marks at 52px (steam.svg, epic.svg, gog.svg) |
+| Wallpaper at (300,200), installed game | 76,76,79 | 132,132,133 |
+| Wallpaper at (1200,300) | 34,37,44 | 57,62,68 |
+| Manager archive row | 46px | 46px |
+| Manager small button | 32px | 32px |
+| Dialog focus | 2px accent ring | 2px accent ring |
+| Scan-results count | footer, left | footer, left |
+
+The wallpaper is still lighter, and it is not the install filter: both records
+say `isInstalled: true`, and both draw the same file
+(`wallpapers/1794845501063.jpg`, same md5). The region the reference samples is
+dark while the shell's is the image's white sky, so the two draws crop the same
+picture differently; that is the next thing to measure on this page.
+
+## Pass 33 — filters, attempted
+
+Neither capture shows a filter panel. The fixture needs the top bar revealed
+before `#filter-panel` is laid out, and the shell's panel did not appear with
+`SILO_PROBE=filter SILO_PROBE_NAV=1` either. The panel is added as the next
+page to measure, with a probe that reveals the bar first.

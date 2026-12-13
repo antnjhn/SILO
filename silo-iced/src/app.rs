@@ -2180,6 +2180,8 @@ impl Silo {
                     // The Backup Manager, which normally needs a click on the
                     // Settings row.
                     Ok("backup") => self.open_backup_manager(),
+                    // The filters panel, normally opened from the top bar.
+                    Ok("filter") => self.update(Message::ToggleFilterPanel),
                     _ => Task::none(),
                 };
                 Task::batch([load_task, self.recovered(recovery), start, probe])
