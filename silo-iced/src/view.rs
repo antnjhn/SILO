@@ -1501,6 +1501,9 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
     } else if modal.modal() == Modal::OnlineArt {
         // `#online-art-modal` is wider than the rest: its gallery is a grid.
         (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 720.0)
+    } else if modal.modal() == Modal::BackupManager {
+        // `#backup-manager-modal` is 540px wide.
+        (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 540.0)
     } else if modal.modal() == Modal::ScanResults {
         // `#scan-results-modal` is 450px wide.
         (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 450.0)
@@ -1510,7 +1513,13 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
     let max_height = (size.height - 96.0).clamp(MODAL_MIN_HEIGHT, MODAL_MAX_HEIGHT);
 
     let choices = modal.modal().choices();
-    let buttons = choices.len() as f32 * (MODAL_BUTTON_HEIGHT + MODAL_BUTTON_GAP);
+    // The reference lays the choices in one row under the body, so they cost one
+    // button's height however many there are.
+    let buttons = if choices.is_empty() {
+        0.0
+    } else {
+        MODAL_BUTTON_HEIGHT + MODAL_BUTTON_GAP
+    };
     let mut body = (max_height - MODAL_CHROME - buttons).max(40.0);
     // The Backup Manager is as tall as its list: its panel is not one of the
     // fixed-size dialogs, so an empty library does not leave a tall empty card.
@@ -1562,7 +1571,6 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
             body,
             modal_status(state),
             modal_buttons(modal),
-            text(modal_hints(state)).size(11).color(FAINT),
         ]
         .spacing(12),
     )
@@ -2826,17 +2834,22 @@ fn modal_status<'a>(state: &'a Silo) -> Element<'a, Message> {
     .into()
 }
 
+/// `.modal-actions`: the choices in one row, right aligned, each as wide as its
+/// label needs.
 fn modal_buttons(modal: &ModalState) -> Element<'_, Message> {
-    let buttons = modal
-        .modal()
-        .choices()
-        .iter()
-        .enumerate()
-        .map(|(index, choice)| modal_button(*choice, index, modal.focus() == index))
-        .collect::<Vec<_>>();
+    let mut buttons: Vec<Element<'_, Message>> = vec![Space::new().width(Length::Fill).into()];
+    buttons.extend(
+        modal
+            .modal()
+            .choices()
+            .iter()
+            .enumerate()
+            .map(|(index, choice)| modal_button(*choice, index, modal.focus() == index)),
+    );
 
-    iced::widget::column(buttons)
+    iced::widget::row(buttons)
         .spacing(MODAL_BUTTON_GAP)
+        .align_y(Alignment::Center)
         .into()
 }
 
@@ -2849,9 +2862,8 @@ fn modal_button(choice: ModalChoice, index: usize, focused: bool) -> Element<'st
         availability_color(choice)
     };
     button(text(choice.label()).size(13).color(label))
-        .width(Length::Fill)
         .height(Length::Fixed(MODAL_BUTTON_HEIGHT))
-        .padding(0)
+        .padding([0, 16])
         .on_press(Message::ModalButton(index))
         .style(move |_theme: &Theme, status| {
             dock_style(focused, status, availability_color(choice))
@@ -2864,19 +2876,6 @@ fn modal_button(choice: ModalChoice, index: usize, focused: bool) -> Element<'st
 /// like a working primary action.
 fn availability_color(choice: ModalChoice) -> Color {
     if choice.is_cancel() { TEXT } else { MUTED }
-}
-
-fn modal_hints(state: &Silo) -> &'static str {
-    let lists_archives = matches!(
-        state.modal().map(ModalState::modal),
-        Some(Modal::Backup | Modal::Restore)
-    );
-    match (lists_archives, state.controller().is_some()) {
-        (true, true) => "← →  Backup      ↑ ↓  Buttons      A  Select      B  Close",
-        (true, false) => "← →  Backup      ↑ ↓  Buttons      Enter  Select      Esc  Close",
-        (false, true) => "A  Select      B  Close",
-        (false, false) => "Enter  Select      Esc  Close",
-    }
 }
 
 fn content(state: &Silo, metrics: Metrics) -> Element<'_, Message> {

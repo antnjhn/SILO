@@ -2177,6 +2177,9 @@ impl Silo {
                     Ok("statistics") => self.open_stats(),
                     Ok("keyboard") => self.update(Message::OskOpen(crate::osk::OskTarget::ApiKey)),
                     Ok("close-dialog") => self.close_requested(),
+                    // The Backup Manager, which normally needs a click on the
+                    // Settings row.
+                    Ok("backup") => self.open_backup_manager(),
                     _ => Task::none(),
                 };
                 Task::batch([load_task, self.recovered(recovery), start, probe])
