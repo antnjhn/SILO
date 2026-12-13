@@ -6254,9 +6254,10 @@ fn store_tile(
 ) -> Element<'static, Message> {
     let button = button(
         container(
+            // `.set-stores .ob-card-mark`: half the 84px plate.
             iced::widget::svg(iced::widget::svg::Handle::from_memory(mark))
-                .width(Length::Fixed(52.0 * scale))
-                .height(Length::Fixed(52.0 * scale))
+                .width(Length::Fixed(42.0 * scale))
+                .height(Length::Fixed(42.0 * scale))
                 // The reference draws the mark in the tile's ink: dark on the
                 // accent fill, light on the dark tile.
                 .style(move |_: &Theme, _status| iced::widget::svg::Style {
