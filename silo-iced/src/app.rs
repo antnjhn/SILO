@@ -2184,6 +2184,12 @@ impl Silo {
                     Ok("filter") => self.update(Message::ToggleFilterPanel),
                     // A typed search, so a capture shows the results state.
                     Ok("search") => self.update(Message::SearchChanged("creed".to_string())),
+                    // The details panel with its action dock, which normally
+                    // needs a card click or ENTER on the rail.
+                    Ok("details") => {
+                        self.nav.enter_details();
+                        Task::none()
+                    }
                     // The category wheel, which a capture cannot open without
                     // a controller or the keyboard's LEFT.
                     Ok("wheel") => self.open_categories(),

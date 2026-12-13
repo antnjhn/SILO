@@ -1248,3 +1248,78 @@ and DONE.
 | Art picker stage | 1 · Choose the game | 1 · Choose the game |
 | Keyboard width | 752 | 752 |
 | Keyboard rows | 5 × 10 | 5 × 10 |
+
+## Pass 41 — titlebar
+
+The three window controls sat on 4% white, which reads as glass over the
+wallpaper. The reference puts them on `--surface-1` (`#0A0A0A`), so their fills
+now measure (10,10,10) in both draws. The wordmark had lost its 6px letter
+spacing and drew 22px wide; the letters carry the spacing as a row now. Both
+hairlines fade out at the window edges, so each is drawn as 16 segments stepping
+0 to 25%.
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| Control plate | 28 × 24, radius 6 | 28 × 24, radius 6 |
+| Plate fill | (10,10,10) | (10,10,10) |
+| Plate lefts | 1435 / 1465 / 1495 | 1437 / 1467 / 1498 |
+| Plate gap | 2 | 2 |
+
+## Pass 42 — navigation states
+
+Two states were compared, both at 1536×864.
+
+*Idle*: the bar is gone in both draws. The reference's row is `opacity: 0` until
+it is revealed; the shell's colours carry a zero alpha at the same point.
+
+*Revealed*: with a panel open, the four item centres agree within 1px.
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| Home icon centre | 519 | 519 |
+| Statistics icon centre | 684 | 685 |
+| Import icon centre | 850 | 850 |
+| Settings icon centre | 1015 | 1016 |
+
+The controller shoulders (`body.gamepad-active .topnav-shoulder`) need a pad
+to appear, so they are not in this table.
+
+## Pass 43 — action dock (still open)
+
+`SILO_PROBE=details` opens the details panel and its dock, and the fixture's
+`modal=details` calls `openDetails()`, so both sides can be captured. The dock's
+states are not yet matched: the details column is wider in the shell, which
+pushes the dock left and squeezes it.
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| Dock left edge | 480 | 410 |
+| Dock width | 560 | 466 |
+| Metadata groups | 2 | 4 |
+
+## Pass 44 — category wheel
+
+The rail was centred on its own 380px height and stepped 74px. The reference
+centres on the viewport height (`H / 2 - spacing / 2`) and steps 78px, so the
+focused entry now sits where the reference's does. The label's own leading is
+taken out of the offset, since an Iced text line is taller than the CSS box.
+`SILO_PROBE=wheel` opens the wheel for a capture.
+
+| Item | Reference | Iced |
+| --- | --- | --- |
+| CATEGORY row | 72–79 | 72–79 |
+| Focused entry rows | 395–426 | 393–423 |
+| Second entry rows | 473–496 | 469–491 |
+| Wash at (200,100) | 34,34,36 | 36,36,38 |
+| Wash at (200,300) | 23,23,24 | 24,25,26 |
+
+## Pass 45 — the category dots
+
+The reference builds the dots only when the categories panel opens
+(`rebuildCategoryDots`), so a fresh window has an empty panel; the shell drew
+three dots from the first frame. They now wait for a category that is not
+`ALL GAMES`, which is the state that leaves them on screen in the reference.
+
+The rail's neighbour logo is still different: the reference draws the next
+game's logo at 0.66 scale beside the focused one, and the shell shows a clipped
+fragment of the same file at that spot.
