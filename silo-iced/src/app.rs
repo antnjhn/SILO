@@ -2184,6 +2184,12 @@ impl Silo {
                     Ok("filter") => self.update(Message::ToggleFilterPanel),
                     // A typed search, so a capture shows the results state.
                     Ok("search") => self.update(Message::SearchChanged("creed".to_string())),
+                    // The art picker, normally reached from the Add game page.
+                    Ok("art") => {
+                        let add = self.open_add_game();
+                        let art = self.update(Message::OpenOnlineArt);
+                        Task::batch([add, art])
+                    }
                     _ => Task::none(),
                 };
                 Task::batch([load_task, self.recovered(recovery), start, probe])

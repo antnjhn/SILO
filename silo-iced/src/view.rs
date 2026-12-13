@@ -1502,8 +1502,8 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
         // `#migrate-modal` is 560px wide, the same as the other library dialogs.
         (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 560.0)
     } else if modal.modal() == Modal::OnlineArt {
-        // `#online-art-modal` is wider than the rest: its gallery is a grid.
-        (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 720.0)
+        // `#online-art-modal`: a fixed 560px shell; only its results scroll.
+        (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 560.0)
     } else if modal.modal() == Modal::BackupManager {
         // `#backup-manager-modal` is 540px wide.
         (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 540.0)
@@ -7444,7 +7444,7 @@ fn online_art_body<'a>(state: &'a Silo) -> Element<'a, Message> {
     let mut rows: Vec<Element<'a, Message>> = vec![search.into()];
 
     let stage_line = match picker.stage() {
-        Stage::Search => "1 · Search".to_string(),
+        Stage::Search => "1 · Choose the game".to_string(),
         Stage::Gallery => picker.gallery_line(),
     };
     rows.push(text(stage_line).size(11).color(FAINT).into());
