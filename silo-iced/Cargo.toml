@@ -26,6 +26,9 @@ iced = { version = "0.14", default-features = false, features = [
     # The page list scrolls its focused row into view, which needs the widget
     # tree operation API.
     "advanced",
+    # The store tiles draw the stores' own marks, which the reference carries as
+    # SVG paths.
+    "svg",
 ] }
 
 # The library domain and its on-disk JSON, shared with the Tauri application.

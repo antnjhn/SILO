@@ -1573,7 +1573,7 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
                 .align_x(Alignment::Start),
             body,
             modal_status(state),
-            modal_buttons(modal),
+            modal_buttons(state, modal),
         ]
         .spacing(12)
         // The reference's card is left aligned: a centred column floats the
@@ -2108,14 +2108,9 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
         // `#scan-results-overlay`: every candidate in one checklist, ticked to
         // start with, and a count of what is ticked now.
         let discovery = &state.settings().discovery;
-        let total = discovery.candidates.len();
-        let ticked = discovery.selected.len();
-        let mut rows: Vec<Element<'a, Message>> = vec![
-            text(format!("{ticked} of {total} selected"))
-                .size(12)
-                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.5))
-                .into(),
-        ];
+        // The count sits in the footer, left of the choices, like
+        // `#scan-selected-count`.
+        let mut rows: Vec<Element<'a, Message>> = Vec::new();
         for (index, candidate) in discovery.candidates.iter().enumerate() {
             let on = discovery.selected.contains(&candidate.key);
             let file_name = candidate
@@ -2591,8 +2586,9 @@ fn manager_list_height(state: &Silo) -> f32 {
 
 /// A small bordered button, the reference's `.glass-btn.small`.
 fn manager_button(label: &'static str, ink: Color, message: Message) -> Element<'static, Message> {
-    button(text(label).size(10).color(ink))
-        .padding([5, 9])
+    button(text(label).size(11).color(ink))
+        .height(Length::Fixed(32.0))
+        .padding([0, 12])
         .on_press(message)
         .style(move |_theme: &Theme, status| {
             let background = match status {
@@ -2672,7 +2668,7 @@ fn manager_row(backup: &silo_platform::backup_manager::BackupSummary) -> Element
         .spacing(8)
         .align_y(Alignment::Center),
     )
-    .padding([8, 10])
+    .padding([7, 10])
     .width(Length::Fill)
     .style(|_theme: &Theme| iced::widget::container::Style {
         background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.35))),
@@ -2842,8 +2838,22 @@ fn modal_status<'a>(state: &'a Silo) -> Element<'a, Message> {
 
 /// `.modal-actions`: the choices in one row, right aligned, each as wide as its
 /// label needs.
-fn modal_buttons(modal: &ModalState) -> Element<'_, Message> {
-    let mut buttons: Vec<Element<'_, Message>> = vec![Space::new().width(Length::Fill).into()];
+fn modal_buttons<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Message> {
+    let mut buttons: Vec<Element<'a, Message>> = Vec::new();
+    if modal.modal() == Modal::ScanResults {
+        let discovery = &state.settings().discovery;
+        buttons.push(
+            text(format!(
+                "{} of {} selected",
+                discovery.selected.len(),
+                discovery.candidates.len()
+            ))
+            .size(12)
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.5))
+            .into(),
+        );
+    }
+    buttons.push(Space::new().width(Length::Fill).into());
     buttons.extend(
         modal
             .modal()
@@ -2862,19 +2872,40 @@ fn modal_buttons(modal: &ModalState) -> Element<'_, Message> {
 fn modal_button(choice: ModalChoice, index: usize, focused: bool) -> Element<'static, Message> {
     // Set the label colour explicitly: the filled (focused) button would
     // otherwise inherit the light body text, which vanishes on the accent.
-    let label = if focused {
-        ACCENT_INK
-    } else {
-        availability_color(choice)
-    };
-    button(text(choice.label()).size(13).color(label))
-        .height(Length::Fixed(MODAL_BUTTON_HEIGHT))
-        .padding([0, 16])
-        .on_press(Message::ModalButton(index))
-        .style(move |_theme: &Theme, status| {
-            dock_style(focused, status, availability_color(choice))
-        })
-        .into()
+    button(
+        text(choice.label())
+            .size(13)
+            .color(availability_color(choice)),
+    )
+    .height(Length::Fixed(MODAL_BUTTON_HEIGHT))
+    .padding([0, 16])
+    .on_press(Message::ModalButton(index))
+    .style(move |_theme: &Theme, status| {
+        dialog_button_style(focused, status, availability_color(choice))
+    })
+    .into()
+}
+
+/// `.glass-btn:focus-visible`: the reference marks the focused dialog choice
+/// with a 2px accent ring and leaves the fill alone, so the button does not
+/// change size or weight as focus moves.
+fn dialog_button_style(focused: bool, status: button::Status, idle: Color) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(Background::Color(if hovered && !focused {
+            DOCK_HOVER
+        } else {
+            Color::TRANSPARENT
+        })),
+        text_color: idle,
+        border: Border {
+            color: if focused { ACCENT } else { HAIRLINE },
+            width: if focused { 2.0 } else { 1.0 },
+            radius: 8.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: false,
+    }
 }
 
 /// How a dialog choice is coloured when it is not focused. Every choice is
@@ -5693,9 +5724,18 @@ fn settings_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, 
 
     // `.set-stores`: three square tiles, one per store.
     let tiles = [
-        ("S", Row::StoreSteam),
-        ("E", Row::StoreEpic),
-        ("G", Row::StoreGog),
+        (
+            include_bytes!("../assets/stores/steam.svg").as_slice(),
+            Row::StoreSteam,
+        ),
+        (
+            include_bytes!("../assets/stores/epic.svg").as_slice(),
+            Row::StoreEpic,
+        ),
+        (
+            include_bytes!("../assets/stores/gog.svg").as_slice(),
+            Row::StoreGog,
+        ),
     ]
     .into_iter()
     .map(|(mark, row)| store_tile(mark, index_of(row), focused(row), scale))
@@ -6196,17 +6236,16 @@ fn settings_button_opt(
 
 /// `.ob-card.set-store`: an 84px square with the store's mark.
 fn store_tile(
-    mark: &'static str,
+    mark: &'static [u8],
     index: Option<usize>,
     focused: bool,
     scale: f32,
 ) -> Element<'static, Message> {
     let button = button(
         container(
-            text(mark)
-                .size(52.0 * scale)
-                .font(crate::ui_font(iced::font::Weight::Bold))
-                .color(if focused { ACCENT_INK } else { TEXT }),
+            iced::widget::svg(iced::widget::svg::Handle::from_memory(mark))
+                .width(Length::Fixed(52.0 * scale))
+                .height(Length::Fixed(52.0 * scale)),
         )
         .width(Length::Fill)
         .height(Length::Fill)
