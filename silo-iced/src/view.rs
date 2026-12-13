@@ -146,20 +146,32 @@ fn titlebar(viewport: iced::Size) -> Element<'static, Message> {
     )
     .on_press(Message::TitlebarDrag);
 
-    let label = container(
-        text("SILO")
+    // `#app-title`: 9px, weight 900, 6px of letter spacing. Iced has no letter
+    // spacing, so the letters carry it as a row instead.
+    let app_title = |glyph: &'static str| {
+        text(glyph)
             .size(9.0)
             .font(crate::ui_font(iced::font::Weight::Bold))
-            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.40)),
+            .color(Color::from_rgba(1.0, 1.0, 1.0, 0.40))
+    };
+    let label = container(
+        row![
+            app_title("S"),
+            app_title("I"),
+            app_title("L"),
+            app_title("O"),
+        ]
+        .spacing(6.0)
+        .align_y(Alignment::Center),
     )
     .width(Length::Fixed(128.0))
     .align_x(Alignment::Center);
 
     let row = row![
         Space::new().width(Length::Fixed(12.0)),
-        titlebar_rule(left_rule),
+        titlebar_rule(left_rule, true),
         label,
-        titlebar_rule(right_rule),
+        titlebar_rule(right_rule, false),
         Space::new().width(Length::Fixed(8.0)),
         row![
             titlebar_control("─", false, Message::TitlebarMinimise),
@@ -184,15 +196,32 @@ fn titlebar(viewport: iced::Size) -> Element<'static, Message> {
     .into()
 }
 
-/// One of the reference's titlebar hairlines: 1px, 25% white.
-fn titlebar_rule(width: f32) -> Element<'static, Message> {
-    container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
-        .width(Length::Fixed(width))
+/// One of the reference's titlebar hairlines: 1px, 25% white, faded out at the
+/// window edge. Iced has no line gradient, so the rule is drawn as a row of
+/// short segments whose alpha steps from 0 to 25% (or the other way).
+fn titlebar_rule(width: f32, fade_from_left: bool) -> Element<'static, Message> {
+    const SEGMENTS: usize = 16;
+    let segment = (width / SEGMENTS as f32).max(1.0);
+    let mut rule = row![].spacing(0);
+    for index in 0..SEGMENTS {
+        let t = index as f32 / (SEGMENTS - 1) as f32;
+        let alpha = if fade_from_left { t } else { 1.0 - t } * 0.25;
+        rule = rule.push(
+            container(
+                Space::new()
+                    .width(Length::Fixed(segment))
+                    .height(Length::Fixed(1.0)),
+            )
+            .width(Length::Fixed(segment))
+            .height(Length::Fixed(1.0))
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, alpha))),
+                ..container::Style::default()
+            }),
+        );
+    }
+    rule.width(Length::Fixed(width))
         .height(Length::Fixed(1.0))
-        .style(|_theme: &Theme| container::Style {
-            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.25))),
-            ..container::Style::default()
-        })
         .into()
 }
 
@@ -220,7 +249,8 @@ fn titlebar_control(
             } else if hovered {
                 Color::from_rgba(1.0, 1.0, 1.0, 0.12)
             } else {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.04)
+                // `--surface-1`, the opaque plate the reference's controls sit on.
+                Color::from_rgb(10.0 / 255.0, 10.0 / 255.0, 10.0 / 255.0)
             })),
             text_color: if hovered {
                 Color::WHITE
