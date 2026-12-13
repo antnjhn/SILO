@@ -1323,3 +1323,39 @@ three dots from the first frame. They now wait for a category that is not
 The rail's neighbour logo is still different: the reference draws the next
 game's logo at 0.66 scale beside the focused one, and the shell shows a clipped
 fragment of the same file at that spot.
+
+## Final inventory — every page at 1536×864
+
+| Page | State | Result |
+| --- | --- | --- |
+| Home | idle | wash 77,78,81 / 3,26,39 against 76,76,79 / 4,26,39; logo and metadata in place |
+| Home | mid band | 6,35,50 at (700,700) against 3,37,53 |
+| Home | rail neighbour | open: the second logo is a clipped fragment |
+| Search | typed query | bar reads "1 GAME" for "creed", like the reference |
+| Statistics | overview and games | content and rows measured in passes 26–30 |
+| Import (Add game) | form | measured in passes 31–33 |
+| Import (Add game) | art picker | 560 wide, stage and footer as the reference |
+| Settings | home, categories, stores | rule 47/48, titles 113/113 and 172/172, marks 42 on 84 |
+| Backup manager | list and rows | 540 wide, one right-aligned choice row |
+| Dialogs | restore, migrate, uninstall | left-aligned card column, ring outside the box |
+| Filters | panel and chips | right edge 1502, top 106, red `#f6254d` |
+| Top bar | idle / revealed | bar gone at idle; item centres within 1px when revealed |
+| Titlebar | idle | plates (10,10,10), 28 × 24, gaps 2; wordmark spaced |
+| Details | open | open: the dock starts at 410 against 480 |
+| Category wheel | open | CATEGORY 72–79; entries within 4px |
+| Category dots | idle / after a pick | hidden until a category is chosen |
+| On-screen keyboard | open | 752 wide, 5 rows of 10, wide keys in capitals |
+
+### What Iced cannot draw, and what stands in for it
+
+| Reference | Why Iced cannot match it | Stand-in |
+| --- | --- | --- |
+| layer `opacity` on a stack | no layer alpha; only per-colour alpha | alpha baked into the pixels (`dim_wallpaper`) |
+| `letter-spacing: 6px` | no letter spacing on text | a row of single letters with 6px spacing |
+| `text-shadow: 0 0 16px` | no text shadow | a dim halo behind the word |
+| `box-shadow` blur | no blurred shadow | a soft drawn disc or ring |
+| `outline-offset: 2px` | no outline offset | a padded wrapper drawing the ring |
+| `clip-path` cut corner | no polygon clip | left square; the corner stays filled |
+| radial gradients | linear only | the same stops laid out linearly |
+| `backdrop-filter: blur` | no backdrop filter | a pre-baked wash colour |
+| CSS transitions | no CSS | hand-eased progress values |
