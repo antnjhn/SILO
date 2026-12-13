@@ -259,10 +259,11 @@ pub fn dim_wallpaper(art: &mut DecodedArtwork) {
             &[(0.0, 0.55), (0.25, 0.10), (0.50, 0.0), (1.0, 0.0)],
         );
         let alpha = 1.0 - (1.0 - horizontal) * (1.0 - vertical);
-        // The bottom's darkness is the vertical wash's job, not the layer's: the
-        // reference keeps the picture brighter under that band, so the layer's
-        // own 0.35 gives way as the band grows.
-        let layer_alpha = LAYER + (1.0 - LAYER) * vertical * 0.7;
+        // The bottom's darkness is the vertical wash's job, not the layer's. The
+        // reference's band is `0.55` at the very bottom, `0.10` at a quarter and
+        // nothing above half, so the layer only gives way inside its dark end.
+        let band = ((vertical - 0.25) / 0.30).clamp(0.0, 1.0).powf(1.5);
+        let layer_alpha = LAYER + (1.0 - LAYER) * band * 0.7;
         for channel in 0..3 {
             let value = f32::from(pixel[channel]) / 255.0;
             let layered = value * layer_alpha + BODY[channel] * (1.0 - layer_alpha);
@@ -376,16 +377,19 @@ mod tests {
         let centre = at(50, 10);
         let left = at(1, 10);
         let bottom = at(50, 99);
+        // The horizontal wash darkens the left edge on its own.
         assert!(
             left < centre,
             "left edge {left} should be darker than {centre}"
         );
+        // The bottom band's wash is balanced against the picture rather than the
+        // layer: the layer gives way there (up to 80%) so the vertical wash can
+        // do the darkening itself. A flat picture therefore lands near the
+        // centre, and must still be recognisably the picture, not black.
         assert!(
-            bottom < centre,
-            "bottom {bottom} should be darker than {centre}"
+            (50..=120).contains(&bottom),
+            "bottom {bottom} should sit under the wash, not under a double dim"
         );
-        // The reference keeps the artwork visible: the layer's 0.35 keeps the
-        // centre of a white picture near 90, so it may never go to black.
         assert!(centre > 70, "centre {centre} lost the artwork");
     }
 
