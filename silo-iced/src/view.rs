@@ -2871,30 +2871,48 @@ fn modal_buttons<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
 }
 
 fn modal_button(choice: ModalChoice, index: usize, focused: bool) -> Element<'static, Message> {
-    button(text(choice.label()).size(13).color(availability_color(choice)))
-        .height(Length::Fixed(MODAL_BUTTON_HEIGHT))
-        .padding([0, 16])
-        .on_press(Message::ModalButton(index))
-        .style(move |_theme: &Theme, status| {
-            dialog_button_style(focused, status, availability_color(choice))
+    // `.glass-btn:focus-visible` is `outline: 2px solid var(--accent)` with
+    // `outline-offset: 2px`: the ring sits 2px outside the button's own box and
+    // takes no room in the layout. Iced has no outline, so a wrapper with 2px
+    // of padding and a 2px border draws the same mark, and the button inside is
+    // 8px shorter so the row keeps `MODAL_BUTTON_HEIGHT`.
+    let inner = button(
+        text(choice.label())
+            .size(13)
+            .color(availability_color(choice)),
+    )
+    .height(Length::Fixed(MODAL_BUTTON_HEIGHT - 8.0))
+    .padding([0, 14])
+    .on_press(Message::ModalButton(index))
+    .style(move |_theme: &Theme, status| dialog_button_style(status, availability_color(choice)));
+
+    container(inner)
+        .padding(2)
+        .style(move |_: &Theme| container::Style {
+            border: Border {
+                color: if focused { ACCENT } else { Color::TRANSPARENT },
+                width: 2.0,
+                radius: 10.0.into(),
+            },
+            ..container::Style::default()
         })
         .into()
 }
 
-/// `.glass-btn:focus-visible`: the reference marks the focused dialog choice
-/// with a 2px accent ring and leaves the fill alone.
-fn dialog_button_style(focused: bool, status: button::Status, idle: Color) -> button::Style {
+/// `.glass-btn`: a 1px hairline, a hover fill, and no fill for focus — the ring
+/// outside the button is what marks the focused choice.
+fn dialog_button_style(status: button::Status, idle: Color) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(Background::Color(if hovered && !focused {
+        background: Some(Background::Color(if hovered {
             DOCK_HOVER
         } else {
             Color::TRANSPARENT
         })),
         text_color: idle,
         border: Border {
-            color: if focused { ACCENT } else { HAIRLINE },
-            width: if focused { 2.0 } else { 1.0 },
+            color: HAIRLINE,
+            width: 1.0,
             radius: 8.0.into(),
         },
         shadow: Shadow::default(),
@@ -6239,7 +6257,12 @@ fn store_tile(
         container(
             iced::widget::svg(iced::widget::svg::Handle::from_memory(mark))
                 .width(Length::Fixed(52.0 * scale))
-                .height(Length::Fixed(52.0 * scale)),
+                .height(Length::Fixed(52.0 * scale))
+                // The reference draws the mark in the tile's ink: dark on the
+                // accent fill, light on the dark tile.
+                .style(move |_: &Theme, _status| iced::widget::svg::Style {
+                    color: Some(if focused { ACCENT_INK } else { TEXT }),
+                }),
         )
         .width(Length::Fill)
         .height(Length::Fill)
