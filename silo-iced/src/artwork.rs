@@ -259,9 +259,13 @@ pub fn dim_wallpaper(art: &mut DecodedArtwork) {
             &[(0.0, 0.55), (0.25, 0.10), (0.50, 0.0), (1.0, 0.0)],
         );
         let alpha = 1.0 - (1.0 - horizontal) * (1.0 - vertical);
+        // The bottom's darkness is the vertical wash's job, not the layer's: the
+        // reference keeps the picture brighter under that band, so the layer's
+        // own 0.35 gives way as the band grows.
+        let layer_alpha = LAYER + (1.0 - LAYER) * vertical * 0.7;
         for channel in 0..3 {
             let value = f32::from(pixel[channel]) / 255.0;
-            let layered = value * LAYER + BODY[channel] * (1.0 - LAYER);
+            let layered = value * layer_alpha + BODY[channel] * (1.0 - layer_alpha);
             pixel[channel] = ((layered * (1.0 - alpha) + TINT[channel] * alpha) * 255.0)
                 .round()
                 .clamp(0.0, 255.0) as u8;
