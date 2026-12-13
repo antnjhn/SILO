@@ -239,6 +239,12 @@ impl ArtworkCache {
 /// falloff with no per-frame quad over the artwork.
 pub fn dim_wallpaper(art: &mut DecodedArtwork) {
     const TINT: [f32; 3] = [6.0 / 255.0, 6.0 / 255.0, 12.0 / 255.0];
+    // `#bg-wallpaper` is set to `opacity: 0.35` over the body's own colour. Iced
+    // composites a widget's opacity with the framebuffer's blend state, which
+    // does not land on the CSS result, so the layer's compositing is baked into
+    // the pixels: `0.35 * image + 0.65 * body`, exactly what the browser draws.
+    const LAYER: f32 = 0.35;
+    const BODY: [f32; 3] = [5.0 / 255.0, 6.0 / 255.0, 10.0 / 255.0];
     let columns = art.width.max(1) as usize;
     let width = columns as f32;
     let height = art.height.max(1) as f32;
@@ -255,7 +261,8 @@ pub fn dim_wallpaper(art: &mut DecodedArtwork) {
         let alpha = 1.0 - (1.0 - horizontal) * (1.0 - vertical);
         for channel in 0..3 {
             let value = f32::from(pixel[channel]) / 255.0;
-            pixel[channel] = ((value * (1.0 - alpha) + TINT[channel] * alpha) * 255.0)
+            let layered = value * LAYER + BODY[channel] * (1.0 - LAYER);
+            pixel[channel] = ((layered * (1.0 - alpha) + TINT[channel] * alpha) * 255.0)
                 .round()
                 .clamp(0.0, 255.0) as u8;
         }
@@ -321,6 +328,32 @@ mod tests {
     }
 
     #[test]
+    fn dim_wallpaper_bakes_the_reference_layer_opacity() {
+        use super::{DecodedArtwork, dim_wallpaper};
+
+        // A white picture at the layer's own 0.35 over the body's 5,6,10 is
+        // 0.35*255 + 0.65*5 = 92.5 on red; the centre's wash takes it to about
+        // 89.
+        let (width, height) = (101u32, 101u32);
+        let mut art = DecodedArtwork {
+            width,
+            height,
+            pixels: vec![255u8; (width * height * 4) as usize],
+        };
+        dim_wallpaper(&mut art);
+        let index = ((50 * width + 50) * 4) as usize;
+        assert!(
+            (85..=100).contains(&art.pixels[index]),
+            "baked red {} should be about 89",
+            art.pixels[index]
+        );
+        assert!(
+            art.pixels[index] <= art.pixels[index + 1],
+            "the body is slightly blue"
+        );
+    }
+
+    #[test]
     fn dim_wallpaper_darkens_edges_more_than_the_centre() {
         use super::{DecodedArtwork, dim_wallpaper};
 
@@ -347,8 +380,9 @@ mod tests {
             bottom < centre,
             "bottom {bottom} should be darker than {centre}"
         );
-        // The reference keeps the artwork visible: no region may go pure black.
-        assert!(centre > 150, "centre {centre} lost the artwork");
+        // The reference keeps the artwork visible: the layer's 0.35 keeps the
+        // centre of a white picture near 90, so it may never go to black.
+        assert!(centre > 70, "centre {centre} lost the artwork");
     }
 
     use super::*;

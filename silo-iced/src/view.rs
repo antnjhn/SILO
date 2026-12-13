@@ -1277,14 +1277,15 @@ fn backdrop(state: &Silo) -> Element<'_, Message> {
             continue;
         }
         painted = true;
-        // `crossfadeWallpaper` sets the layer to `opacity: 0.35`, not 1: the
-        // artwork is a wash over the dark body, not a full-brightness picture.
+        // `crossfadeWallpaper` sets the layer to `opacity: 0.35`, not 1; the
+        // decode bakes that into the pixels (see `dim_wallpaper`), so only the
+        // crossfade's own opacity is left for the widget.
         layers = layers.push(
             image(handle.clone())
                 .width(Length::Fixed(viewport.width))
                 .height(Length::Fixed(viewport.height))
                 .content_fit(ContentFit::Cover)
-                .opacity(alpha * 0.35),
+                .opacity(alpha),
         );
     }
     if !painted {
@@ -2870,25 +2871,18 @@ fn modal_buttons<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
 }
 
 fn modal_button(choice: ModalChoice, index: usize, focused: bool) -> Element<'static, Message> {
-    // Set the label colour explicitly: the filled (focused) button would
-    // otherwise inherit the light body text, which vanishes on the accent.
-    button(
-        text(choice.label())
-            .size(13)
-            .color(availability_color(choice)),
-    )
-    .height(Length::Fixed(MODAL_BUTTON_HEIGHT))
-    .padding([0, 16])
-    .on_press(Message::ModalButton(index))
-    .style(move |_theme: &Theme, status| {
-        dialog_button_style(focused, status, availability_color(choice))
-    })
-    .into()
+    button(text(choice.label()).size(13).color(availability_color(choice)))
+        .height(Length::Fixed(MODAL_BUTTON_HEIGHT))
+        .padding([0, 16])
+        .on_press(Message::ModalButton(index))
+        .style(move |_theme: &Theme, status| {
+            dialog_button_style(focused, status, availability_color(choice))
+        })
+        .into()
 }
 
 /// `.glass-btn:focus-visible`: the reference marks the focused dialog choice
-/// with a 2px accent ring and leaves the fill alone, so the button does not
-/// change size or weight as focus moves.
+/// with a 2px accent ring and leaves the fill alone.
 fn dialog_button_style(focused: bool, status: button::Status, idle: Color) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
