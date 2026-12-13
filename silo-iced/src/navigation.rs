@@ -120,10 +120,8 @@ impl Modal {
             }
             Modal::BackupName => "Optional. Leave blank to use the timestamp.",
             Modal::ScanResults => "Select the games you want to add.",
-            Modal::OnlineArt => {
-                "Search SteamGridDB for a game, then choose its wallpaper or logo. The \
-                 downloaded image fills the form's artwork slot."
-            }
+            // `#online-art-sub`, word for word.
+            Modal::OnlineArt => "Search a game, then pick its logo.",
             Modal::Migration => {
                 "This library was recorded on another machine, so its save folders still point \n                 at paths that do not exist here. Nothing is moved or deleted — each step only \n                 points a game at where its saves live on this PC."
             }
@@ -189,7 +187,8 @@ impl Modal {
             Modal::BackupName => &[ModalChoice::ConfirmBackup, ModalChoice::Cancel],
             Modal::ScanResults => &[ModalChoice::AddScanned, ModalChoice::Cancel],
             Modal::Migration => &[ModalChoice::CloseMigration],
-            Modal::OnlineArt => &[ModalChoice::CloseOnlineArt],
+            // `#online-art-footer`: Cancel, then Use this logo.
+            Modal::OnlineArt => &[ModalChoice::CloseOnlineArt, ModalChoice::UseThisLogo],
             Modal::ExportLibrary => &[ModalChoice::WriteArchive, ModalChoice::Cancel],
             Modal::ImportLibrary => &[
                 ModalChoice::InspectImport,
@@ -244,8 +243,10 @@ pub enum ModalChoice {
     AddScanned,
     /// `#btn-migrate-close`.
     CloseMigration,
-    /// `#btn-online-art-close`.
+    /// `#btn-online-art-cancel`.
     CloseOnlineArt,
+    /// `#btn-art-apply`: fills the form's artwork slot with the chosen art.
+    UseThisLogo,
     WriteArchive,
     InspectImport,
     ImportLibrary,
@@ -274,7 +275,8 @@ impl ModalChoice {
             ModalChoice::ConfirmBackup => "Backup",
             ModalChoice::AddScanned => "Add selected",
             ModalChoice::CloseMigration => "Close",
-            ModalChoice::CloseOnlineArt => "Close",
+            ModalChoice::CloseOnlineArt => "Cancel",
+            ModalChoice::UseThisLogo => "Use this logo",
             ModalChoice::WriteArchive => "Write archive",
             ModalChoice::InspectImport => "Inspect archive",
             ModalChoice::ImportLibrary => "Import library",

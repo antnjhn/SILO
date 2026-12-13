@@ -4257,6 +4257,7 @@ impl Silo {
                 self.close_modal();
                 Task::none()
             }
+            ModalChoice::UseThisLogo => self.update(Message::OnlineArtApply),
             ModalChoice::RestoreSnapshot => {
                 let Some(name) = self
                     .settings
