@@ -14,12 +14,16 @@
 //! The view builds every slot from [`parts`] and the accent layer from the same
 //! array, so the two cannot disagree.
 
+/// `.action-bar`'s 1px border, counted on both sides by its `border-box` sizing.
+pub const BORDER: f32 = 1.0;
 /// The bar's inner padding, as `.action-bar` uses `padding: 0 6px`.
 pub const PAD: f32 = 6.0;
 /// The gap between parts, as `.action-bar` uses `gap: 2px`.
 pub const GAP: f32 = 2.0;
-/// The star and the delete tile: 56×56.
+/// The delete tile: 56×56.
 pub const TILE: f32 = 56.0;
+/// `#details-actions .action-bar .dock-fav`: the star is a 44×44 tile.
+pub const FAV: f32 = 44.0;
 /// `.action-divider`: a 1px rule with 5px either side.
 pub const DIVIDER_W: f32 = 11.0;
 /// The bar's height: the 44px parts plus the bar's own 6px padding each side.
@@ -37,15 +41,49 @@ pub const AFFORDANCE: f32 = 26.0;
 const PAD_X: f32 = 14.0;
 const GLYPH: f32 = 18.0;
 const GLYPH_GAP: f32 = 9.0;
-/// The narrowest a part may compute to, so a short label still reads as a button.
-const PART_MIN: f32 = 84.0;
-/// The advance of the UI font at 13.5px semibold.
-const ADVANCE: f32 = 7.3;
+/// The starting width of a part before its label is measured.
+const DEFAULT_PART: f32 = 84.0;
+/// `letter-spacing: 0.01em` at 13.5px, added once per glyph.
+const LETTER_SPACING: f32 = 0.135;
+
+/// The UI font's glyph advances at 13.5px semibold, calibrated against the
+/// reference capture's dock labels. The reference lets every part size to its
+/// own text (`width: auto; min-width: 0`), so a short label like Edit is
+/// narrower than a long one instead of sharing one average width.
+fn glyph_advance(glyph: char) -> f32 {
+    match glyph {
+        'L' => 8.0,
+        'a' => 8.1,
+        'u' => 8.1,
+        'n' => 7.6,
+        'c' => 6.8,
+        'h' => 7.6,
+        'E' => 8.4,
+        'd' => 8.0,
+        'i' => 3.4,
+        't' => 4.8,
+        'R' => 9.0,
+        'e' => 7.6,
+        's' => 7.0,
+        'o' => 8.2,
+        'r' => 6.0,
+        'B' => 9.0,
+        'k' => 8.0,
+        'p' => 8.7,
+        _ => 7.3,
+    }
+}
+
+/// The label's advance: its glyphs plus the letter spacing between them.
+fn label_width(label: &str) -> f32 {
+    let glyphs = label.chars();
+    let count = glyphs.clone().count() as f32;
+    glyphs.map(glyph_advance).sum::<f32>() + LETTER_SPACING * count
+}
 
 /// One part's width, as `width: auto` settles it: glyph, gap, label, paddings.
 pub fn auto_width(label: &str) -> f32 {
-    let text = label.chars().count() as f32 * ADVANCE;
-    (PAD_X * 2.0 + GLYPH + GLYPH_GAP + text).max(PART_MIN)
+    PAD_X * 2.0 + GLYPH + GLYPH_GAP + label_width(label)
 }
 
 /// The four labelled parts' widths, in dock order.
@@ -57,7 +95,8 @@ pub fn parts<'a>(labels: impl IntoIterator<Item = &'a str>) -> [f32; 4] {
     widths
 }
 
-/// The bar's width: padding, the parts, five gaps, the divider and the star.
+/// The bar's width: border, padding, the parts, five gaps, the divider and the
+/// 44px star.
 pub fn bar_width(parts: &[f32; 4]) -> f32 {
     bar_width_for(parts, parts.len(), false)
 }
@@ -66,9 +105,9 @@ pub fn bar_width(parts: &[f32; 4]) -> f32 {
 pub fn bar_width_for(parts: &[f32; 4], count: usize, more: bool) -> f32 {
     let used: f32 = parts.iter().take(count).sum();
     if more {
-        PAD * 2.0 + used + GAP * count as f32 + AFFORDANCE
+        BORDER * 2.0 + PAD * 2.0 + used + GAP * count as f32 + AFFORDANCE
     } else {
-        PAD * 2.0 + used + GAP * 5.0 + DIVIDER_W + TILE
+        BORDER * 2.0 + PAD * 2.0 + used + GAP * 5.0 + DIVIDER_W + FAV
     }
 }
 
@@ -97,15 +136,15 @@ pub fn dock_width(parts: &[f32; 4]) -> f32 {
 /// Where focus `index` puts the accent layer, as `(left, width)`. The delete
 /// tile sits outside the bar and never takes the layer, like `.dock-delete`.
 pub fn geometry(index: usize, parts: &[f32; 4]) -> Option<(f32, f32)> {
-    let mut left = PAD;
+    let mut left = BORDER + PAD;
     for (slot, width) in parts.iter().enumerate() {
         if slot == index {
             return Some((left - OVERSCALE, width + OVERSCALE * 2.0));
         }
         left += width + GAP;
     }
-    let star = PAD + parts.iter().sum::<f32>() + GAP * 4.0 + DIVIDER_W + GAP;
-    (index == 4).then_some((star - OVERSCALE, TILE + OVERSCALE * 2.0))
+    let star = BORDER + PAD + parts.iter().sum::<f32>() + GAP * 4.0 + DIVIDER_W + GAP;
+    (index == 4).then_some((star - OVERSCALE, FAV + OVERSCALE * 2.0))
 }
 
 const STIFFNESS: f32 = 420.0;
@@ -138,7 +177,7 @@ impl Default for Fill {
             goal_left: 0.0,
             goal_width: 0.0,
             visible: false,
-            parts: [PART_MIN; 4],
+            parts: [DEFAULT_PART; 4],
             last: None,
         }
     }
@@ -290,29 +329,37 @@ mod tests {
 
     #[test]
     fn auto_width_follows_the_label() {
-        assert!(auto_width("Edit") >= PART_MIN);
-        assert!(auto_width("Restore") > auto_width("Edit"));
+        // Measured part widths in the reference capture: Edit 80, Launch 102,
+        // Backup 104, Restore 106.
+        assert!(auto_width("Edit") < 81.0, "Edit is {}", auto_width("Edit"));
+        assert!(auto_width("Restore") > auto_width("Backup"));
+        assert!(auto_width("Backup") > auto_width("Launch"));
+        assert!((bar_width(&labels()) - 471.8).abs() < 0.6);
+        // The reference places the 44px star tile 22px left of the 56px delete
+        // tile at x=976, which puts the dock's right edge at 1031.
+        let right = 482.0 + dock_width(&labels());
+        assert!((1031.0..1032.0).contains(&right), "dock ends at {right}");
     }
 
     #[test]
     fn the_accent_layer_uses_the_same_widths_the_tiles_get() {
         let widths = labels();
-        let mut left = PAD;
+        let mut left = BORDER + PAD;
         for (index, width) in widths.iter().enumerate() {
             let (layer_left, layer_width) = geometry(index, &widths).expect("a part box");
             assert_eq!(layer_left, left - OVERSCALE);
             assert_eq!(layer_width, width + OVERSCALE * 2.0);
             left += width + GAP;
         }
-        assert_eq!(geometry(4, &widths).map(|box_| box_.1), Some(TILE + 8.0));
+        assert_eq!(geometry(4, &widths).map(|box_| box_.1), Some(FAV + 8.0));
         assert_eq!(geometry(5, &widths), None, "the delete tile has no box");
         // The delete tile sits outside the clipped bar: the bar, the 22px gap,
         // then the tile.
         assert_eq!(dock_width(&widths), bar_width(&widths) + GAP_DELETE + TILE);
         // The star is the bar's last box, so it ends inside the clip.
         assert!(
-            geometry(4, &widths).expect("the star box").0 + TILE
-                <= bar_width(&widths) - PAD + 0.001
+            geometry(4, &widths).expect("the star box").0 + FAV + OVERSCALE
+                <= bar_width(&widths) - PAD - BORDER + 0.001
         );
     }
 
@@ -342,7 +389,7 @@ mod tests {
         let mut fill = Fill::new();
         fill.layout(labels());
         fill.retarget(2);
-        let narrow = [PART_MIN; 4];
+        let narrow = [DEFAULT_PART; 4];
         fill.layout(narrow);
         assert_eq!(
             (fill.left(), fill.width()),

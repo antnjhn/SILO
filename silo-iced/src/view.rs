@@ -19,7 +19,7 @@ use silo_core::Game;
 use silo_core::saveguard::BackupSnapshot;
 use std::sync::OnceLock;
 
-use crate::action::LibraryMode;
+use crate::action::{LibraryMode, UiAction};
 use crate::app::{
     DockAction, EditDraft, EditField, LaunchTargetChoice, LibraryStatus, Message, Silo,
 };
@@ -62,17 +62,18 @@ const HEADER_HEIGHT: f32 = 18.0;
 const FOOTER_HEIGHT: f32 = 16.0;
 /// The reference logo box measured at 1536×864 is 326×168, so the slot is that
 /// size and the art keeps its own aspect inside it.
-// `#details-logo-img` has `max-width: 480px` and `max-height: 280px`, so the
-// reference draws the stored logo at its own size — 269x128 for this asset —
-// instead of scaling it to a slot.
-const LOGO_WIDTH: f32 = 269.0;
-const LOGO_HEIGHT: f32 = 128.0;
+// The parked rail logo is the `130px` sidebar item: `object-fit: contain`
+// draws the 6790x3213 asset 130px tall, and the reference capture's ink box is
+// 129..399 x 385..514.
+const LOGO_WIDTH: f32 = 272.0;
+const LOGO_HEIGHT: f32 = 130.0;
 /// `#details-actions .action-bar .action-dock-btn` height.
 /// The bar the buttons sit in (`#details-actions > .action-bar`).
 /// `#details-stats` gap.
 /// Where the stage's column starts, measured from the playtime's: the
-/// reference draws the hidden sessions and last-played blocks' space.
-const STAT_COLUMN: f32 = 398.0;
+/// reference draws the hidden sessions and last-played blocks' space. Fresh
+/// capture: playtime ink starts at 482, the stage value at 887.
+const STAT_COLUMN: f32 = 405.0;
 /// `--ink-shadow: 0 1px 12px rgba(0, 0, 0, 0.60)`. Iced has no text shadow, so
 /// the glyphs are drawn twice: one `rgba(0,0,0,0.60)` copy `INK_SHADOW_OFFSET`
 /// down, then the real text on top. The reference's 12px blur is approximated
@@ -83,17 +84,20 @@ const INK_SHADOW_OFFSET: f32 = 1.0;
 // panel's 60px padding and the logo: the logo's ink starts at 129 and the
 // content column at 482 in the capture.
 const LOGO_INSET: f32 = 89.0;
-const ROW_GAP: f32 = 84.0;
+/// Keeps the content column at the measured x=482: 40 (padding) + 89 + 272
+/// (logo) + 81 = 482.
+const ROW_GAP: f32 = 81.0;
 /// Kept free at the right edge so a long value cannot touch the window border.
 /// Upper bound for the details column: statistics, dock and hints.
 const ROW_HEIGHT_ESTIMATE: f32 = 190.0;
-/// Reference `#details-panel` at 1536×864: the statistics ink begins at y=548,
-/// the dock bar at y=672 and the hint at y=758. Measured, not derived: 301 put
-/// the statistics ink at y=514 and 335 put it at y=559, so 324 lands on 548.
-const DETAILS_ROW_TOP: f32 = 324.0;
-/// Reference logo box ends at y=644. A 166px lift put the Iced logo at y=580,
-/// so the lift is reduced by the 64px it overshot.
-const LOGO_LIFT: f32 = 149.0;
+/// Reference `#details-panel` at 1536×864: the statistics ink begins at y=449,
+/// the dock bar spans y=523..578, the hint ink sits at y=593..601 and the BACK
+/// control at y=646..653. 324 put the statistics ink at 431, so 342 lands on
+/// 449 and the paddings below put each block on its measured row.
+const DETAILS_ROW_TOP: f32 = 342.0;
+/// The rail logo sits at y=385..514 in the reference. Measured from the
+/// capture, a 141.5px lift with the 130px box puts the ink on 385..514.
+const LOGO_LIFT: f32 = 141.5;
 /// Bottom inset, measured from the window edge, for the hint line.
 const BOTTOM_RESERVE: f32 = 44.0;
 
@@ -6869,28 +6873,62 @@ fn details<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a,
     ))
     .width(Length::Fixed(STAT_COLUMN))
     .align_x(Alignment::Start);
-    let stats = row![playtime, stat(game.stage().to_string(), "STAGE", block(2)),]
+    let stats = row![playtime, stage_stat(game.stage().to_string(), block(2)),]
         .spacing(0.0)
         .align_y(Alignment::Start)
         .width(Length::Fixed(metrics.details_width));
 
-    // `#details-content { gap: 24px }`, and `#details-actions` carries
-    // `padding-top: var(--rail-block-gap, 26px)` on top of that gap. Both were
-    // 16px here, which put the whole block about 40px lower than the reference.
+    // `#details-panel:not(.is-preview)`: `#details-content` gap 14px plus
+    // `#details-actions` padding-top 10px, and `.controller-instructions`
+    // margin-top 10px. The measured rows: label ink ends at 496, bar top 523,
+    // hint ink 593..601, BACK ink 646..653.
     let dock = container(dock(state, metrics)).padding(Padding {
-        top: 26.0,
+        top: 23.0,
         ..Padding::ZERO
     });
-    // The reference hint ink is at y=758 and the dock bar ends at y=734, so a
-    // 16px top inset over the 24px gap puts the hint on the measured line.
     let hint = container(instructions(state)).padding(Padding {
-        top: 16.0,
+        top: 12.0,
         ..Padding::ZERO
     });
-    iced::widget::column![stats, dock, hint]
-        .spacing(24)
+    let back = container(details_back()).padding(Padding {
+        top: 39.0,
+        ..Padding::ZERO
+    });
+    iced::widget::column![stats, dock, hint, back]
+        .spacing(0.0)
         .width(Length::Fixed(metrics.details_width))
         .align_x(Alignment::Start)
+        .into()
+}
+
+/// `#btn-close-details`: a 10px semibold `← BACK` with 2px letter spacing and
+/// `--text-muted`. Iced has no letter spacing, so the letters carry it as a row.
+fn details_back() -> Element<'static, Message> {
+    let glyph = |ch: &'static str| {
+        text(ch)
+            .size(10.0)
+            .font(crate::ui_font(iced::font::Weight::Semibold))
+            .color(MUTED)
+    };
+    let label = row![
+        glyph("←"),
+        Space::new().width(Length::Fixed(4.0)),
+        glyph("B"),
+        glyph("A"),
+        glyph("C"),
+        glyph("K"),
+    ]
+    .spacing(2.0)
+    .align_y(Alignment::Center);
+    button(label)
+        .padding(0)
+        .on_press(Message::Action(UiAction::Back))
+        .style(|_theme: &Theme, _status| button::Style {
+            background: None,
+            text_color: MUTED,
+            border: Border::default(),
+            ..button::Style::default()
+        })
         .into()
 }
 
@@ -6933,6 +6971,80 @@ fn stat(value: String, label: &'static str, enter: f32) -> Element<'static, Mess
         top: 12.0 * (1.0 - enter),
         ..Padding::ZERO
     })
+    .width(Length::FillPortion(1))
+    .into()
+}
+
+/// The stage select's chevron: the reference's 12×12 SVG triangle, filled at
+/// 55% white so it matches the `fill-opacity="0.55"` in its data URI.
+struct StageChevron {
+    alpha: f32,
+}
+
+impl<Message> iced::widget::canvas::Program<Message> for StageChevron {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
+        let path = iced::widget::canvas::Path::new(|builder| {
+            builder.move_to(iced::Point::new(6.0, 8.0));
+            builder.line_to(iced::Point::new(1.0, 3.0));
+            builder.line_to(iced::Point::new(11.0, 3.0));
+            builder.close();
+        });
+        frame.fill(
+            &path,
+            Color::from_rgba(1.0, 1.0, 1.0, self.alpha.clamp(0.0, 1.0)),
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
+/// The stage block: `.status-select` draws its value with a 12px down chevron
+/// at the right edge, 8px past the text. The reference's chevron ink measures
+/// 988..995 for a stage value at 887..976.
+fn stage_stat(value: String, enter: f32) -> Element<'static, Message> {
+    // `.status-select`'s chevron is a 12×12 SVG triangle (M6 8L1 3h10z) at 55%
+    // white; no UI font carries a triangle flat enough, so it is drawn.
+    let chevron = iced::widget::canvas::Canvas::new(StageChevron {
+        alpha: 0.55 * enter,
+    })
+    .width(Length::Fixed(12.0))
+    .height(Length::Fixed(12.0));
+    let line = row![
+        shadowed_text(
+            value,
+            27.0,
+            crate::ui_font(iced::font::Weight::Medium),
+            Color {
+                a: enter,
+                ..Color::WHITE
+            },
+        ),
+        chevron,
+    ]
+    .spacing(6.0)
+    .align_y(Alignment::Center);
+    iced::widget::column![
+        container(line).padding(Padding {
+            top: 3.0 * (1.0 - enter),
+            ..Padding::ZERO
+        }),
+        shadowed_text(
+            "STAGE".to_string(),
+            10.0,
+            crate::mono_font(),
+            Color::from_rgba(1.0, 1.0, 1.0, 0.50 * enter)
+        ),
+    ]
+    .spacing(8)
     .width(Length::FillPortion(1))
     .into()
 }
@@ -7152,7 +7264,7 @@ fn strip<'a>(
         parts.push(slot(dock_more(), crate::dockfill::AFFORDANCE, height));
     } else {
         parts.push(slot(action_divider(), crate::dockfill::DIVIDER_W, height));
-        parts.push(slot(favourite_button(state), crate::dockfill::TILE, height));
+        parts.push(slot(favourite_button(state), crate::dockfill::FAV, height));
     }
 
     container(
@@ -7164,9 +7276,9 @@ fn strip<'a>(
     .height(Length::Fixed(height))
     .padding(Padding {
         top: 0.0,
-        right: crate::dockfill::PAD,
+        right: crate::dockfill::PAD + crate::dockfill::BORDER,
         bottom: 0.0,
-        left: crate::dockfill::PAD,
+        left: crate::dockfill::PAD + crate::dockfill::BORDER,
     })
     .align_y(Alignment::Center)
     .into()
@@ -7284,10 +7396,18 @@ fn favourite_button(state: &Silo) -> Element<'static, Message> {
     .expect("the star always has an icon");
 
     let tile = button(
-        image(handle)
-            .width(Length::Fixed(20.0))
-            .height(Length::Fixed(20.0))
-            .content_fit(ContentFit::Contain),
+        // The button spreads its content to the tile's left edge, so the star
+        // is centred in the 44px box explicitly or it sits 12px too far left.
+        container(
+            image(handle)
+                .width(Length::Fixed(20.0))
+                .height(Length::Fixed(20.0))
+                .content_fit(ContentFit::Contain),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -7426,19 +7546,22 @@ fn instructions(state: &Silo) -> Element<'_, Message> {
         .spacing(6)
         .into();
     }
+    // The reference shows no second line at rest: only a launch status, or the
+    // reason the focused action is unavailable, earns one below the hints.
     let secondary = if let Some(status) = state.launch_status() {
-        status.line()
+        Some(status.line().to_string())
     } else {
         state
             .dock_availability(state.dock_action())
             .reason()
-            .unwrap_or("This action is ready.")
-            .to_string()
+            .map(str::to_string)
     };
-
-    iced::widget::column![hint, text(secondary).size(11).color(FAINT)]
-        .spacing(6)
-        .into()
+    match secondary {
+        Some(line) => iced::widget::column![hint, text(line).size(11).color(FAINT)]
+            .spacing(6)
+            .into(),
+        None => hint.into(),
+    }
 }
 
 fn footer(state: &Silo) -> Element<'_, Message> {
