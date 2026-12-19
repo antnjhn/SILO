@@ -66,6 +66,19 @@ impl DecodedArtwork {
 /// never turned into a blank image.
 pub fn decode(path: &Path, max_dimension: u32) -> Result<DecodedArtwork, String> {
     let image = image::open(path).map_err(|error| format!("could not decode artwork: {error}"))?;
+    Ok(bounded(image, max_dimension))
+}
+
+/// Decode an image already in memory: a remote logo fetched from its stored
+/// `http`/`https` URL, which the reference draws with a plain `<img src>`.
+pub fn decode_bytes(bytes: &[u8], max_dimension: u32) -> Result<DecodedArtwork, String> {
+    let image = image::load_from_memory(bytes)
+        .map_err(|error| format!("could not decode artwork: {error}"))?;
+    Ok(bounded(image, max_dimension))
+}
+
+/// Scale down so neither side exceeds `max_dimension`, then hand back RGBA8.
+fn bounded(image: image::DynamicImage, max_dimension: u32) -> DecodedArtwork {
     let limit = max_dimension.max(1);
     let scaled = if image.width() > limit || image.height() > limit {
         image.thumbnail(limit, limit)
@@ -73,11 +86,11 @@ pub fn decode(path: &Path, max_dimension: u32) -> Result<DecodedArtwork, String>
         image
     };
     let rgba = scaled.to_rgba8();
-    Ok(DecodedArtwork {
+    DecodedArtwork {
         width: rgba.width(),
         height: rgba.height(),
         pixels: rgba.into_raw(),
-    })
+    }
 }
 
 struct Entry {
@@ -420,6 +433,24 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn remote_bytes_decode_like_a_file() {
+        let root = temp("remote");
+        let path = root.join("logo.png");
+        write(&path, 4, 4);
+        let bytes = std::fs::read(&path).unwrap();
+        let from_bytes = super::decode_bytes(&bytes, 2).unwrap();
+        let from_file = super::decode(&path, 2).unwrap();
+        assert_eq!(from_bytes.width, from_file.width);
+        assert_eq!(from_bytes.height, from_file.height);
+        assert_eq!(from_bytes.pixels, from_file.pixels);
+        assert!(
+            super::decode_bytes(b"not an image", 1024).is_err(),
+            "garbage bytes must not turn into a blank picture"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

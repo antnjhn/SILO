@@ -696,6 +696,11 @@ pub enum Message {
         decoded: Option<Arc<DecodedArtwork>>,
         error: Option<String>,
     },
+    /// A logo stored as a web address finished downloading, or failed.
+    RemoteLogoDecoded {
+        url: String,
+        handle: Option<Handle>,
+    },
     /// One rendering frame, used only while a wallpaper is fading in.
     Tick,
     /// `siloBackgroundBreathe`: advance the halo's 24-second loop by one step.
@@ -708,6 +713,13 @@ pub enum Message {
 /// actions and the navigation mode around each one.
 pub(crate) fn trace_input() -> bool {
     std::env::var_os("SILO_INPUT_TRACE").is_some_and(|value| value != "0")
+}
+
+/// The stored `logoPath` when it is a web address. The reference hands such a
+/// path straight to `<img src>`, so the shell downloads the same URL.
+fn remote_logo_url(game: &Game) -> Option<String> {
+    let path = game.logo_path.as_deref()?.trim();
+    (path.starts_with("http://") || path.starts_with("https://")).then(|| path.to_string())
 }
 
 /// A trimmed optional text field: empty means "no value", never an empty path.
@@ -972,6 +984,13 @@ pub struct Silo {
     /// Every rail logo, keyed by the path it was decoded from. The rail shows
     /// each game's own artwork, not just the selection's.
     rail_logos: std::collections::HashMap<std::path::PathBuf, Handle>,
+    /// Logos stored as web addresses, decoded and keyed by the URL. The
+    /// reference hands those straight to `<img src>`; the shell fetches them.
+    remote_logos: std::collections::HashMap<String, Handle>,
+    /// URLs being fetched, or that failed once, so a refresh neither repeats a
+    /// request in flight nor retries a dead link on every frame.
+    remote_pending: std::collections::HashSet<String>,
+    remote_failed: std::collections::HashSet<String>,
     /// The two wallpaper layers and the fade between them. Each record's own
     /// artwork goes here, so a selection change crossfades instead of blanking.
     wallpaper: Wallpaper,
@@ -1162,6 +1181,9 @@ impl Silo {
             artwork: ArtworkCache::with_default_budget(),
             logo: None,
             rail_logos: std::collections::HashMap::new(),
+            remote_logos: std::collections::HashMap::new(),
+            remote_pending: std::collections::HashSet::new(),
+            remote_failed: std::collections::HashSet::new(),
             wallpaper_path: None,
             logo_path: None,
             wallpaper: Wallpaper::new(),
@@ -1291,8 +1313,11 @@ impl Silo {
 
     /// The rail's logo for a game, once it has been decoded.
     pub fn rail_logo(&self, game: &Game) -> Option<&Handle> {
-        let path = self.repository.artwork(game).logo?;
-        self.rail_logos.get(&path)
+        if let Some(path) = self.repository.artwork(game).logo {
+            return self.rail_logos.get(&path);
+        }
+        let url = remote_logo_url(game)?;
+        self.remote_logos.get(&url)
     }
 
     /// The index of the focused game in the library's stored order.
@@ -1301,7 +1326,15 @@ impl Silo {
     }
 
     pub fn logo(&self) -> Option<&Handle> {
-        self.logo.as_ref()
+        if let Some(handle) = self.logo.as_ref() {
+            return Some(handle);
+        }
+        let game = self.selected()?;
+        if self.repository.artwork(game).logo.is_some() {
+            return None;
+        }
+        let url = remote_logo_url(game)?;
+        self.remote_logos.get(&url)
     }
 
     pub fn artwork_cache(&self) -> &ArtworkCache {
@@ -2352,6 +2385,18 @@ impl Silo {
                 decoded,
                 error,
             } => self.receive_artwork(role, path, decoded, error),
+            Message::RemoteLogoDecoded { url, handle } => {
+                self.remote_pending.remove(&url);
+                match handle {
+                    Some(handle) => {
+                        self.remote_logos.insert(url, handle);
+                    }
+                    None => {
+                        self.remote_failed.insert(url);
+                    }
+                }
+                Task::none()
+            }
             Message::PointerMoved(y) => {
                 self.topnav.pointer_moved(y, std::time::Instant::now());
                 Task::none()
@@ -6253,6 +6298,42 @@ impl Silo {
             } else if !self.artwork.is_pending(&path) {
                 tasks.push(self.queue_decode(ArtworkRole::Rail, &path, false));
             }
+        }
+
+        // A record can store its logo as an `https` address instead of a file.
+        // The reference gives that address to `<img src>`; the shell downloads
+        // and decodes it once per URL, for the hero and every rail slot alike.
+        let remote_urls: Vec<String> = self
+            .games
+            .iter()
+            .filter(|game| self.repository.artwork(game).logo.is_none())
+            .filter_map(remote_logo_url)
+            .collect();
+        for url in remote_urls {
+            if self.remote_logos.contains_key(&url)
+                || self.remote_pending.contains(&url)
+                || self.remote_failed.contains(&url)
+            {
+                continue;
+            }
+            self.remote_pending.insert(url.clone());
+            let request = url.clone();
+            tasks.push(Task::perform(
+                async move {
+                    let decoded = silo_platform::metadata::fetch_artwork(&request)
+                        .map_err(|error| error.to_string())
+                        .and_then(|bytes| {
+                            artwork::decode_bytes(&bytes, artwork::LOGO_MAX_DIMENSION)
+                        });
+                    Message::RemoteLogoDecoded {
+                        url: request,
+                        handle: decoded.ok().map(|image| {
+                            Handle::from_rgba(image.width, image.height, image.pixels)
+                        }),
+                    }
+                },
+                |message| message,
+            ));
         }
 
         tasks.extend(self.preload_next_wallpaper());
