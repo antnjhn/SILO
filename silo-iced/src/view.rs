@@ -62,19 +62,28 @@ const HEADER_HEIGHT: f32 = 18.0;
 const FOOTER_HEIGHT: f32 = 16.0;
 /// The reference logo box measured at 1536×864 is 326×168, so the slot is that
 /// size and the art keeps its own aspect inside it.
-const LOGO_WIDTH: f32 = 326.0;
-const LOGO_HEIGHT: f32 = 168.0;
+// `#details-logo-img` has `max-width: 480px` and `max-height: 280px`, so the
+// reference draws the stored logo at its own size — 269x128 for this asset —
+// instead of scaling it to a slot.
+const LOGO_WIDTH: f32 = 269.0;
+const LOGO_HEIGHT: f32 = 128.0;
 /// `#details-actions .action-bar .action-dock-btn` height.
 /// The bar the buttons sit in (`#details-actions > .action-bar`).
 /// `#details-stats` gap.
-const STAT_GAP: f32 = 56.0;
+/// Where the stage's column starts, measured from the playtime's: the
+/// reference draws the hidden sessions and last-played blocks' space.
+const STAT_COLUMN: f32 = 398.0;
 /// `--ink-shadow: 0 1px 12px rgba(0, 0, 0, 0.60)`. Iced has no text shadow, so
 /// the glyphs are drawn twice: one `rgba(0,0,0,0.60)` copy `INK_SHADOW_OFFSET`
 /// down, then the real text on top. The reference's 12px blur is approximated
 /// separately by [`details_scrim`].
 const INK_SHADOW: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.60);
 const INK_SHADOW_OFFSET: f32 = 1.0;
-const ROW_GAP: f32 = 32.0;
+// `#details-inner`'s 40px gap, plus the space the reference leaves between the
+// panel's 60px padding and the logo: the logo's ink starts at 129 and the
+// content column at 482 in the capture.
+const LOGO_INSET: f32 = 89.0;
+const ROW_GAP: f32 = 84.0;
 /// Kept free at the right edge so a long value cannot touch the window border.
 /// Upper bound for the details column: statistics, dock and hints.
 const ROW_HEIGHT_ESTIMATE: f32 = 190.0;
@@ -84,7 +93,7 @@ const ROW_HEIGHT_ESTIMATE: f32 = 190.0;
 const DETAILS_ROW_TOP: f32 = 324.0;
 /// Reference logo box ends at y=644. A 166px lift put the Iced logo at y=580,
 /// so the lift is reduced by the 64px it overshot.
-const LOGO_LIFT: f32 = 102.0;
+const LOGO_LIFT: f32 = 149.0;
 /// Bottom inset, measured from the window edge, for the hint line.
 const BOTTOM_RESERVE: f32 = 44.0;
 
@@ -112,7 +121,8 @@ impl Metrics {
             (usable_height * 0.5).min((usable_height - group_height - BOTTOM_RESERVE).max(0.0));
 
         // `#details-inner`: the logo, a 40px gap, then the content column.
-        let details_width = (size.width - PADDING * 2.0 - LOGO_WIDTH - ROW_GAP).max(360.0);
+        let details_width =
+            (size.width - PADDING * 2.0 - LOGO_INSET - LOGO_WIDTH - ROW_GAP).max(360.0);
 
         Self {
             row_top,
@@ -6603,8 +6613,11 @@ fn library(state: &Silo, metrics: Metrics) -> Element<'_, Message> {
             // Measured: the reference logo box ends at y=644 and the Iced one at
             // y=810, so it is drawn 166px higher without changing the row's
             // height (a bottom inset would have grown the row instead).
-            let logo = iced::widget::float(logo)
-                .translate(|_bounds, _viewport| iced::Vector::new(0.0, -LOGO_LIFT));
+            let logo = iced::widget::float(container(logo).padding(Padding {
+                left: LOGO_INSET,
+                ..Padding::ZERO
+            }))
+            .translate(|_bounds, _viewport| iced::Vector::new(0.0, -LOGO_LIFT));
             row![logo, panel]
                 .spacing(ROW_GAP)
                 .align_y(Alignment::End)
@@ -6844,29 +6857,22 @@ fn details<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a,
         let start = 0.060 * index as f32;
         ease_out_cubic(((state.hero() * 0.560 - start) / 0.460).clamp(0.0, 1.0))
     };
-    let stats = row![
-        hover_stat(
-            crate::app::StatMetric::Playtime,
-            format::playtime(game.playtime_minutes),
-            "PLAYTIME",
-            block(0)
-        ),
-        hover_stat(
-            crate::app::StatMetric::Sessions,
-            game.session_count.to_string(),
-            "SESSIONS",
-            block(1)
-        ),
-        stat(
-            format::last_played(game.last_played.as_deref()),
-            "LAST PLAYED",
-            block(2)
-        ),
-        stat(game.stage().to_string(), "STAGE", block(3)),
-    ]
-    .spacing(STAT_GAP)
-    .align_y(Alignment::Start)
-    .width(Length::Fixed(metrics.details_width));
+    // The reference shows two groups at rest: the playtime and the stage. The
+    // sessions and last-played blocks are hidden there, and their columns stay
+    // where the four-column grid would have put them: the stage's ink starts
+    // 398px past the playtime's (483 and 881 in the capture).
+    let playtime = container(hover_stat(
+        crate::app::StatMetric::Playtime,
+        format::playtime(game.playtime_minutes),
+        "PLAYTIME",
+        block(0),
+    ))
+    .width(Length::Fixed(STAT_COLUMN))
+    .align_x(Alignment::Start);
+    let stats = row![playtime, stat(game.stage().to_string(), "STAGE", block(2)),]
+        .spacing(0.0)
+        .align_y(Alignment::Start)
+        .width(Length::Fixed(metrics.details_width));
 
     // `#details-content { gap: 24px }`, and `#details-actions` carries
     // `padding-top: var(--rail-block-gap, 26px)` on top of that gap. Both were
@@ -7733,8 +7739,12 @@ mod tests {
             "logo, gap and details column need {used}px of {}",
             viewport.width
         );
-        let column = (metrics.details_width - STAT_GAP * 3.0) / 4.0;
-        assert!(column > 100.0, "each statistic gets {column}px");
+        // Two groups: the playtime's fixed column, then the stage beside it.
+        let stage = metrics.details_width - STAT_COLUMN;
+        assert!(
+            stage > 100.0,
+            "the stage gets {stage}px past the playtime's column"
+        );
     }
 
     #[test]
