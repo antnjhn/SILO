@@ -3385,9 +3385,9 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     // It is the first layer, so the row sits on top of it.
     let wash = container(Space::new().width(Length::Fill).height(Length::Fill))
         .width(Length::Fixed(viewport.width))
-        .height(Length::Fixed(viewport.height * 0.30))
+        .height(Length::Fixed(viewport.height))
         .style(move |_: &Theme| container::Style {
-            background: Some(Background::Gradient(topnav_wash(fade))),
+            background: Some(Background::Gradient(topnav_wash(fade, viewport.height))),
             ..container::Style::default()
         });
 
@@ -3780,16 +3780,50 @@ enum NavItem {
     Settings,
 }
 
-/// `.topnav-gradient`: `to bottom`, darkest at the very top, gone by 30vh.
-fn topnav_wash(fade: f32) -> Gradient {
-    let stop = |alpha: f32| Color::from_rgba(6.0 / 255.0, 7.0 / 255.0, 9.0 / 255.0, alpha * fade);
-    let linear = iced::gradient::Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0.0, stop(0.82))
-        .add_stop(0.26, stop(0.52))
-        .add_stop(0.52, stop(0.26))
-        .add_stop(0.74, stop(0.10))
-        .add_stop(0.88, stop(0.03))
-        .add_stop(1.0, stop(0.0));
+/// `.topnav-gradient`: `to bottom`, darkest at the very top, gone by 30vh,
+/// under the reference's `mask-image` (full to 42% of the band, gone at 96%).
+/// The two alpha ramps multiply, so the stops below are the product at each
+/// break of either one. `Linear` holds only eight stops, so the 30vh band is
+/// written as a fraction of the viewport, which the wash box spans.
+fn topnav_wash(fade: f32, viewport_height: f32) -> Gradient {
+    let to_linear = |c: f32| {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    // Iced blends the quad in linear light and the reference blends its
+    // gradient in sRGB, so the same alpha reads lighter here. Raise it to the
+    // value that gives the reference's result on the bright art under the bar
+    // (sRGB 88 over the wash colour 7): 0.52 becomes 0.74.
+    let blended = |alpha: f32| {
+        let bg = to_linear(88.0 / 255.0);
+        let fg = to_linear(7.0 / 255.0);
+        let out = to_linear((88.0 * (1.0 - alpha) + 7.0 * alpha) / 255.0);
+        (bg - out) / (bg - fg)
+    };
+    let stop =
+        |alpha: f32| Color::from_rgba(6.0 / 255.0, 7.0 / 255.0, 9.0 / 255.0, blended(alpha) * fade);
+    let band = (viewport_height * 0.30).max(1.0) / viewport_height.max(1.0);
+    // (band fraction, gradient alpha, mask alpha): CSS stops 0/26/52/74/88/100%
+    // times the mask's 0..42% full, then linear to zero at 96%.
+    let profile = [
+        (0.0, 0.82, 1.0),
+        (0.26, 0.52, 1.0),
+        (0.42, 0.36, 1.0),
+        (0.52, 0.26, (0.96 - 0.52) / 0.54),
+        (0.74, 0.10, (0.96 - 0.74) / 0.54),
+        // The CSS stop is 0.03; the tail is raised a little so its last
+        // visible level (rounding) lands on the reference's edge row.
+        (0.88, 0.05, (0.96 - 0.88) / 0.54),
+        (0.96, 0.01, 0.0),
+    ];
+    let mut linear = iced::gradient::Linear::new(Radians(std::f32::consts::PI));
+    for (t, gradient, mask) in profile {
+        linear = linear.add_stop(band * t, stop(gradient * mask));
+    }
+    let linear = linear.add_stop(1.0, stop(0.0));
     Gradient::Linear(linear)
 }
 
