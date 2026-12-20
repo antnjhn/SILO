@@ -4100,6 +4100,11 @@ impl<'a> PageFrame<'a> {
             });
 
         let radius = 17.0 * scale;
+        // `.settings-footer` overrides the shared `.page-foot` padding with
+        // 16px 32px 32px 32px in reference pixels. The panel's lower edge cuts
+        // the last 16px of that bottom padding, so the rule reads at row 761
+        // and the buttons at 778..815.
+        let settings_foot = self.title == "Settings";
         let foot = container(
             row![
                 self.footer_left,
@@ -4111,10 +4116,10 @@ impl<'a> PageFrame<'a> {
         )
         .width(Length::Fill)
         .padding(Padding {
-            top: 18.0 * scale,
-            right: pad,
-            bottom: 18.0 * scale,
-            left: pad,
+            top: if settings_foot { 16.0 } else { 18.0 * scale },
+            right: if settings_foot { 34.0 } else { pad },
+            bottom: if settings_foot { 17.0 } else { 18.0 * scale },
+            left: if settings_foot { 32.0 } else { pad },
         })
         .style(move |_: &Theme| container::Style {
             background: Some(Background::Color(Color::BLACK)),
@@ -4382,6 +4387,64 @@ fn page_button_opt(
         left: 18.0 * scale,
         ..Padding::ZERO
     });
+    let button = match message {
+        Some(message) => button.on_press(message),
+        None => button,
+    };
+    button
+        .style(move |_theme: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if primary {
+                    ACCENT
+                } else if hovered {
+                    Color::from_rgb(0.0627, 0.0627, 0.0784)
+                } else {
+                    Color::TRANSPARENT
+                })),
+                text_color: if primary { ACCENT_INK } else { PAGE_GHOST },
+                border: Border {
+                    color: if primary { ACCENT } else { PAGE_GHOST_LINE },
+                    width: 1.0,
+                    radius: (10.0 * scale).into(),
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            }
+        })
+        .into()
+}
+
+/// `.page-btn` at the page's own UI scale, for the Settings footer: the
+/// reference's `uiScale()` reads 0.86 at 1536x864, so its Back and Save changes
+/// buttons are 38px tall with a 82px minimum width. `fixed_width` carries that
+/// minimum for Back; Save changes takes the width its label needs.
+fn settings_footer_button(
+    scale: f32,
+    label: &str,
+    primary: bool,
+    message: Option<Message>,
+    fixed_width: Option<f32>,
+) -> Element<'static, Message> {
+    let label = label.to_string();
+    let button = button(
+        text(label)
+            .size(13.0 * scale)
+            .font(crate::ui_font(iced::font::Weight::Semibold))
+            .color(if primary { ACCENT_INK } else { PAGE_GHOST }),
+    )
+    .height(Length::Fixed(44.0 * scale))
+    .padding(Padding {
+        // The label runs 4px wider in Iced's face than in the reference's, so
+        // two pixels a side take Save changes from 105 to its 109px box.
+        right: 18.0 * scale + 2.0,
+        left: 18.0 * scale + 2.0,
+        ..Padding::ZERO
+    });
+    let button = match fixed_width {
+        Some(width) => button.width(Length::Fixed(width)),
+        None => button,
+    };
     let button = match message {
         Some(message) => button.on_press(message),
         None => button,
@@ -6159,7 +6222,28 @@ fn settings_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, 
         })
         .into(),
         footer_left: status,
-        footer_right: back_button(scale, Message::Settings(SettingsMessage::Close)),
+        footer_right: {
+            // `pagescroll.js` `uiScale()`: the page screens scale with the
+            // window, 0.86 at 1536x864.
+            let foot = (viewport.height / 1080.0)
+                .min(viewport.width / 1920.0)
+                .clamp(0.86, 1.2);
+            row![
+                settings_footer_button(
+                    foot,
+                    "Back",
+                    false,
+                    Some(Message::Settings(SettingsMessage::Close)),
+                    Some(96.0 * foot),
+                ),
+                // Inert in this pass: the label and box are the reference's,
+                // the save behaviour comes later.
+                settings_footer_button(foot, "Save changes", true, None, None),
+            ]
+            .spacing(10.0 * foot)
+            .align_y(Alignment::Center)
+            .into()
+        },
     };
 
     page_area(panel.into_element(), viewport, scale, page_width(viewport))
