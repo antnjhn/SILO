@@ -1269,6 +1269,10 @@ impl Silo {
         self.nav.dock_index()
     }
 
+    pub fn dock_focused(&self) -> bool {
+        self.nav.dock_focused()
+    }
+
     pub fn dock_action(&self) -> DockAction {
         self.nav.dock()
     }
@@ -1718,7 +1722,10 @@ impl Silo {
             self.nav_focus = None;
             self.nav_hover = None;
         }
-        if self.nav.mode() == LibraryMode::Details && !self.nav.is_modal_open() {
+        if self.nav.mode() == LibraryMode::Details
+            && !self.nav.is_modal_open()
+            && self.nav.dock_focused()
+        {
             self.dock_fill.layout(crate::view::dock_parts());
             self.dock_fill.retarget(self.nav.dock_index());
         } else {
@@ -2203,7 +2210,11 @@ impl Silo {
                     _ => Task::none(),
                 };
                 if std::env::var("SILO_PROBE_NAV").as_deref() == Ok("1") {
-                    self.topnav.reveal(std::time::Instant::now());
+                    // Pinned, as the reference fixture's `modal=nav` keeps the
+                    // bar revealed: the shell's idle timer would otherwise hide
+                    // it before the screenshot is taken.
+                    let now = std::time::Instant::now();
+                    self.topnav.set_pinned(true, now);
                 }
                 let probe = match std::env::var("SILO_PROBE").as_deref() {
                     Ok("migration") => self.open_migration(),

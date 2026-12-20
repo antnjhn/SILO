@@ -1324,6 +1324,150 @@ The rail's neighbour logo is still different: the reference draws the next
 game's logo at 0.66 scale beside the focused one, and the shell shows a clipped
 fragment of the same file at that spot.
 
+## Pass 46 — the fresh full-page inventory
+
+Every pair here was captured in this pass at 1536×864 and nothing older is
+reused. Reference: headless Chrome on the renderer fixture (`127.0.0.1:8766`,
+`?page=home`, `?page=home&modal=nav`, `?page=stats`, `?page=settings`,
+`?page=import`, `?page=home&modal=details`; the fixture serves copies of the
+same library JSON the shell reads). Shell: `target/release/silo-iced.exe` with
+`SILO_PROBE_START=browse|stats|settings|add`, `SILO_PROBE_NAV=1` (browse),
+`SILO_PROBE=details` (details), captured with `.verify/shot.ps1 -Wait 800`
+after 7s. `SILO_PROBE_NAV=1` now pins the bar revealed, as the fixture's
+`modal=nav` does; the shell's 2.6s idle rule used to hide it before the shot.
+
+Tolerance: a position matches within ±2px, a colour within ±2 per channel.
+Text that cannot be read from pixels is marked **not measured**.
+
+Files: `/tmp/r-{home,browse,stats,settings,add,details}.png` and
+`/tmp/i-{home,browse,stats,settings,add,details}.png`.
+
+### Home (`r-home` / `i-home`)
+
+| Item | Reference | Iced | Result |
+| --- | --- | --- | --- |
+| Wash at (1200,300) | 34,37,44 | 35,38,44 | matched |
+| Wash at (1200,500) | 10,14,20 | 10,14,20 | matched |
+| Wash at (900,300) | 88,89,91 | 88,89,91 | matched |
+| Wash at (300,200) | 76,76,79 | 77,77,80 | matched |
+| Logo ink box (left, top) | 211, 389 | 205, 384 | unmatched: 6px left, 5px high |
+| Titlebar plate lefts | 1437 / 1467 / 1497 | 1439 / 1469 / 1499 | matched (+2 each) |
+| Rail neighbour logo | present | present | not measured: threshold picks up soft edges, no comparable box |
+
+### Browse, top bar revealed (`r-browse` / `i-browse`)
+
+| Item | Reference | Iced | Result |
+| --- | --- | --- | --- |
+| Home icon centre x | 519.1 | 518.8 | matched |
+| Statistics icon centre x | 685.9 | 687.6 | matched |
+| Import icon centre x | 850.3 | 850.3 | matched |
+| Settings icon centre x | 1015.6 | 1016.0 | matched |
+| Tools ink right edge | 1434 | 1489 | unmatched: 55px right |
+| Wash at (1200,300) | 34,37,44 | 26,28,34 | unmatched: 8-10 dark |
+| Wash at (300,200) | 74,74,77 | 54,54,56 | unmatched: 20 dark |
+| Wash at (1200,500) | 10,14,20 | 12,15,20 | matched |
+| Logo ink box (left, top) | 211, 389 | 206, 403 | unmatched: 14px low |
+| Titlebar plate lefts | 1437 / 1467 / 1497 | 1439 / 1469 / 1499 | matched |
+| Rail neighbour logo | present | present | not measured |
+
+The shell's top-bar wash is taller or stronger than the reference's: the bar
+is a 30vh gradient in the CSS, and the shell is still 20 levels darker at
+y=200 and 8-10 at y=300 where the reference is already clear.
+
+### Statistics (`r-stats` / `i-stats`)
+
+| Item | Reference | Iced | Result |
+| --- | --- | --- | --- |
+| Panel left / right | 169 / 1366 | 170 / 1365 | matched |
+| Panel top / bottom | 141 / 830 | 142 / 830 | matched |
+| Title ink left | 205 | 209 | unmatched: 4px right |
+| Title ink top | 164 | 165 | matched |
+| Back ink box | 226,793..266,800 (left) | 1261,773..1310,783 (right) | unmatched: on the wrong side |
+| Tabs ink left | 1162 | 1132 | unmatched: 30px left |
+| "Playtime per day" ink (left, top) | 204, 274 | 211, 284 | unmatched: 7px right, 10px low |
+| First chart plot top / bottom | 314 / 472 | 313 / 473 | matched |
+| Chart baseline y | 470 | 471 | matched |
+
+### Settings (`r-settings` / `i-settings`)
+
+| Item | Reference | Iced | Result |
+| --- | --- | --- | --- |
+| Panel left / right | 169 / 1366 | 170 / 1365 | matched |
+| Panel top / bottom | 141 / 830 | 142 / 830 | matched |
+| Title ink left | 205 | 209 | unmatched: 4px right |
+| Title ink top | 164 | 165 | matched |
+| Header rule y (width) | 222 (1080 px) | 208 (181 px) | unmatched: 14px high, much fainter |
+| Store marks left | 204 | 209 | unmatched: 5px right |
+| Store marks top | 254 | 255 | matched |
+| Store marks width | 163 | 189 | unmatched: 26px wider |
+| Footer Back ink | 1162..1186 (dark pill) | 1261..1310 (right) | unmatched: 75px left in the reference |
+| Footer Save changes | cyan pill 1224..1332 by 778..815 | not drawn | unmatched |
+
+### Add game (`r-add` / `i-add`)
+
+| Item | Reference | Iced | Result |
+| --- | --- | --- | --- |
+| Panel left / right | 169 / 1366 | 60 / 1475 | unmatched: 1420 wide against 1200 |
+| Panel top | 141 | 142 | matched |
+| Panel bottom | 830 | 751 | unmatched: form is 79px shorter |
+| Title ink left | 204 | 180 | unmatched: 24px left |
+| Title ink top | 163 | 171 | unmatched: 8px low |
+| Footer buttons ink | 1182..1332, 778..815 | 1300..1341, 773..782 | unmatched |
+| Preview column heading | dim text | dim text | not measured (threshold unreliable) |
+
+### Details dock (`r-details` / `i-details`)
+
+| Item | Reference | Iced | Result |
+| --- | --- | --- | --- |
+| Bar fill at (495,545) | 41,42,47 | 41,43,46 | matched |
+| Bar fill at (520,550) | 40,42,47 | 42,43,46 | matched |
+| Bar fill at (700,560) | 37,42,47 | 39,43,46 | matched |
+| Bar fill at (820,545) | 36,42,47 | 38,42,45 | matched |
+| Bar fill at (860,560) | 37,43,47 | 37,40,44 | unmatched: 3 dark in green and blue |
+| Playtime value | "≥ 16m", ink top 544 | "0h 0m", ink top 525 | unmatched: wrong value, 19px high |
+| Stage value ink top | 534 | 530 | unmatched: 4px high |
+| Wash at (1200,300) | 34,37,44 | 31,34,39 | unmatched: 3-5 dark |
+| Wash at (900,300) | 88,89,91 | 84,85,86 | unmatched: 4-5 dark |
+
+The dark wash on the details page is 3-5 levels too strong on the right: the
+shell's ink-shadow scrim spans more of the window than the reference's.
+
+### The fix this pass — the resting dock
+
+The biggest visible mismatch was on Details: the Launch tile was a solid
+accent block (232,232,238) while the reference shows the dark glass bar with
+white labels. Two causes, both measured before the edit:
+
+1. The shell always had a focused dock action (Launch) and painted it accent.
+   The reference's `openDetails()` sets no dock focus; the accent fill only
+   appears after `focusDock` runs (arrow key, shoulder, pad or a click).
+2. With the fill gone the bar showed pale at the left end: `glass_gradient`
+   used `FRAC_PI_2`, which in Iced is "to right", not "to bottom", so the
+   sheen ran left to right. The bar now uses the reference's own
+   `rgba(14, 14, 16, 0.55)` tint; Iced blends alpha in linear light, so at
+   0.55 it read 53,54,58 and at 0.72 it reads 41,42,47.
+
+Change: `Navigation` gained `dock_focused` (false on entering details, true
+on `step_dock`/`focus_dock`, reset on leaving), the view and the accent layer
+follow it, and the bar keeps the tint alone without the backdrop blur.
+Test: `entering_details_clears_the_dock_fill_until_the_cursor_moves`.
+
+| Reading | Reference | Before | After |
+| --- | --- | --- | --- |
+| Bar fill at (520,550) | 40,42,47 | 232,232,238 | 42,43,46 |
+| Bar fill at (700,560) | 37,42,47 | 232,232,238 on the tile side, 58,65,74 right | 39,43,46 |
+| Bar fill at (820,545) | 36,42,47 | 58,65,74 | 38,42,45 |
+
+Next: the Add game panel is 1420 wide at x=58 against the reference's 1200 at
+x=169, then the browse top-bar wash and the Settings footer.
+
+### Count
+
+- Matched: 30
+- Unmatched: 27
+- Not measured: 3
+- Total items: 60
+
 ## Final inventory — every page at 1536×864
 
 | Page | State | Result |

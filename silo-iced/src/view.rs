@@ -7155,11 +7155,18 @@ fn dock_bar<'a>(
         .height(Length::Fixed(height))
         .style(|_: &Theme| container::Style {
             // `.action-bar::before`: rgba(14, 14, 16, 0.55) with a 20px backdrop
-            // blur. Iced has no backdrop blur, so a vertical tint gradient stands
-            // in for it: the blur pools the wallpaper's light at the bar's top
-            // edge, and the gradient keeps that light before darkening down. This
-            // is an approximation, not the reference's filter.
-            background: Some(Background::Gradient(glass_gradient())),
+            // blur. Iced has no backdrop blur and blends alpha in linear light:
+            // at the reference's 0.55 the tint read 53,54,58 where the reference
+            // reads 41,42,47, so 0.72 carries the same colour in linear light.
+            // (The earlier sheen gradient was also rotated a quarter turn: Iced
+            // measures from straight up, so FRAC_PI_2 ran it left to right and
+            // made the bar's left end pale.)
+            background: Some(Background::Color(Color::from_rgba(
+                14.0 / 255.0,
+                14.0 / 255.0,
+                16.0 / 255.0,
+                0.72,
+            ))),
             border: Border {
                 color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
                 width: 1.0,
@@ -7282,7 +7289,7 @@ fn dock_button(action: DockAction, state: &Silo) -> Element<'static, Message> {
         .iter()
         .position(|candidate| *candidate == action)
         .unwrap_or(0);
-    let focused = state.dock_index() == index;
+    let focused = state.dock_focused() && state.dock_index() == index;
     let availability = state.dock_availability(action);
     let label = action.label();
     let color = if focused {
@@ -7331,18 +7338,6 @@ fn dock_button(action: DockAction, state: &Silo) -> Element<'static, Message> {
         .into()
 }
 
-/// The stand-in for `backdrop-filter: blur(20px)`, which Iced cannot do: a 10%
-/// white sheen at the top fading into the reference's 55% dark tint by two
-/// thirds down, so the bar picks up the light the blur would spread.
-fn glass_gradient() -> Gradient {
-    Gradient::Linear(
-        iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
-            .add_stop(0.0, Color::from_rgba(0.78, 0.82, 0.88, 0.26))
-            .add_stop(0.45, Color::from_rgba(0.20, 0.21, 0.24, 0.42))
-            .add_stop(1.0, Color::from_rgba(0.055, 0.055, 0.063, 0.60)),
-    )
-}
-
 /// The dock's part widths, for the accent layer's geometry in `app`.
 pub fn dock_parts() -> [f32; 4] {
     crate::dockfill::parts(DockAction::LABELLED.iter().map(|action| action.label()))
@@ -7365,7 +7360,7 @@ fn action_divider() -> Element<'static, Message> {
 
 /// The star: a 56×56 tile inside the bar, 20px glyph, no label.
 fn favourite_button(state: &Silo) -> Element<'static, Message> {
-    let focused = state.dock_action() == DockAction::Favourite;
+    let focused = state.dock_focused() && state.dock_action() == DockAction::Favourite;
     let collected = state.selected().is_some_and(|game| game.favorite);
     let handle = if focused {
         dock_icon_ink(DockAction::Favourite)
@@ -7421,7 +7416,7 @@ fn favourite_button(state: &Silo) -> Element<'static, Message> {
 /// `#details-actions > .dock-delete`: a 56×56 tile outside the bar, on
 /// `--surface-1` with a 12px radius and a hairline.
 fn delete_button(state: &Silo) -> Element<'static, Message> {
-    let focused = state.dock_action() == DockAction::Delete;
+    let focused = state.dock_focused() && state.dock_action() == DockAction::Delete;
     let handle = dock_icon(DockAction::Delete).expect("delete always has an icon");
     button(
         image(handle)

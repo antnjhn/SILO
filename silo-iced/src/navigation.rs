@@ -369,6 +369,10 @@ pub struct Navigation {
     route: Route,
     mode: LibraryMode,
     dock: DockAction,
+    /// Whether the dock's accent fill is shown. The reference enters details
+    /// with no dock button focused (`openDetails` only clears the indicator),
+    /// and shows the fill once `focusDock` runs, so the resting dock is dark.
+    dock_focused: bool,
     modals: Vec<ModalState>,
 }
 
@@ -384,6 +388,7 @@ impl Navigation {
             route: Route::Library,
             mode: LibraryMode::Browsing,
             dock: DockAction::Launch,
+            dock_focused: false,
             modals: Vec::new(),
         }
     }
@@ -398,6 +403,11 @@ impl Navigation {
 
     pub fn dock(&self) -> DockAction {
         self.dock
+    }
+
+    /// Whether the dock draws its accent fill on the focused button.
+    pub fn dock_focused(&self) -> bool {
+        self.dock_focused
     }
 
     /// Position of the focused dock button, for the existing view code.
@@ -450,12 +460,14 @@ impl Navigation {
     pub fn enter_details(&mut self) {
         if self.mode == LibraryMode::Browsing {
             self.dock = DockAction::Launch;
+            self.dock_focused = false;
         }
         self.mode = LibraryMode::Details;
     }
 
     pub fn leave_details(&mut self) {
         self.mode = LibraryMode::Browsing;
+        self.dock_focused = false;
     }
 
     pub fn go_route(&mut self, route: Route) {
@@ -467,10 +479,12 @@ impl Navigation {
         let len = DockAction::ALL.len() as isize;
         let index = (self.dock_index() as isize + delta).rem_euclid(len);
         self.dock = DockAction::ALL[index as usize];
+        self.dock_focused = true;
     }
 
     pub fn focus_dock(&mut self, action: DockAction) {
         self.dock = action;
+        self.dock_focused = true;
     }
 
     /// Push a dialog.
@@ -551,6 +565,27 @@ mod tests {
         assert_eq!(nav.mode(), LibraryMode::Browsing);
         assert_eq!(nav.focus(), FocusTarget::Library);
         assert!(!nav.is_modal_open());
+    }
+
+    #[test]
+    fn entering_details_clears_the_dock_fill_until_the_cursor_moves() {
+        let mut nav = Navigation::new();
+        nav.enter_details();
+        assert_eq!(nav.dock(), DockAction::Launch);
+        assert!(!nav.dock_focused(), "no accent fill at rest");
+
+        nav.step_dock(2);
+        assert!(nav.dock_focused(), "moving the cursor shows the fill");
+
+        nav.leave_details();
+        nav.enter_details();
+        assert!(!nav.dock_focused(), "a fresh details view is dark again");
+
+        nav.focus_dock(DockAction::Backup);
+        assert!(
+            nav.dock_focused(),
+            "a click or a restored focus shows the fill"
+        );
     }
 
     #[test]
