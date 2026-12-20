@@ -4261,12 +4261,6 @@ fn save_list(found: &[(String, String)], scale: f32) -> Element<'_, Message> {
         .into()
 }
 
-/// `#modal.add-game-panel { width: min(1420px, 100%) }`.
-fn add_page_width(viewport: iced::Size) -> f32 {
-    let side = (viewport.width * 0.02).clamp(16.0, 32.0);
-    (viewport.width - side * 2.0).min(1420.0)
-}
-
 /// A one-pixel horizontal rule, for the seams the reference draws with a
 /// `border-bottom` on one element only.
 fn page_rule(color: Color) -> Element<'static, Message> {
@@ -4754,7 +4748,7 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
 
     let panel = PageFrame {
         scale,
-        width: add_page_width(viewport),
+        width: page_width(viewport),
         title: "Add game",
         sub: "Add it by hand, or let SILO find it.",
         trailing: None,
@@ -4778,12 +4772,7 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
         .into(),
     };
 
-    page_area(
-        panel.into_element(),
-        viewport,
-        scale,
-        add_page_width(viewport),
-    )
+    page_area(panel.into_element(), viewport, scale, page_width(viewport))
 }
 
 /// The reference's `Preview` card: the chosen logo on a dark tile, or the game
