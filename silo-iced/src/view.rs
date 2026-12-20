@@ -1349,32 +1349,11 @@ fn backdrop(state: &Silo) -> Element<'_, Message> {
     if !painted {
         return Space::new().width(Length::Fill).height(Length::Fill).into();
     }
-    // `#bg-overlay`: a black wash, stronger at the left, and a second one that
-    // darkens the bottom edge. Both sit over the artwork.
-    let wash = |gradient: Gradient| -> Element<'static, Message> {
-        container(Space::new().width(Length::Fill).height(Length::Fill))
-            .width(Length::Fixed(viewport.width))
-            .height(Length::Fixed(viewport.height))
-            .style(move |_: &Theme| container::Style {
-                background: Some(Background::Gradient(gradient)),
-                ..container::Style::default()
-            })
-            .into()
-    };
-    let ink = |alpha: f32| Color::from_rgba(6.0 / 255.0, 6.0 / 255.0, 12.0 / 255.0, alpha);
-    let across = iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
-        .add_stop(0.0, ink(0.30))
-        .add_stop(0.40, ink(0.05))
-        .add_stop(0.70, ink(0.02))
-        .add_stop(1.0, ink(0.10));
-    let up = iced::gradient::Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0.0, ink(0.0))
-        .add_stop(0.5, ink(0.0))
-        .add_stop(0.75, ink(0.10))
-        .add_stop(1.0, ink(0.55));
+    // `#bg-overlay` and its `::after` are already in the pixels (see
+    // `artwork::dim_wallpaper`), where they were composed in sRGB values for
+    // the window. Iced blends a gradient widget in linear light, so drawing
+    // them again here would both double the wash and apply it wrongly.
     layers
-        .push(wash(Gradient::Linear(across)))
-        .push(wash(Gradient::Linear(up)))
         .width(Length::Fixed(viewport.width))
         .height(Length::Fixed(viewport.height))
         .into()

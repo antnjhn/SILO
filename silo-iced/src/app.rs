@@ -6351,13 +6351,14 @@ impl Silo {
         self.artwork.mark_pending(path);
         let path = path.to_path_buf();
         let max_dimension = role.max_dimension();
+        let viewport = self.viewport;
 
         Task::perform(
             async move {
                 match artwork::decode(&path, max_dimension) {
                     Ok(mut decoded) => {
                         if role == ArtworkRole::Wallpaper {
-                            artwork::dim_wallpaper(&mut decoded);
+                            artwork::dim_wallpaper(&mut decoded, viewport.width, viewport.height);
                             if dull {
                                 artwork::dull_wallpaper(&mut decoded);
                             }

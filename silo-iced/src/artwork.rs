@@ -243,28 +243,41 @@ impl ArtworkCache {
     }
 }
 
-/// Reproduce the renderer's wallpaper overlays in the pixels themselves.
+/// Reproduce the wallpaper's CSS stack in the pixels themselves.
 ///
-/// `#bg-overlay` is a left-to-right wash
+/// `#bg-wallpaper` is a layer at `opacity: 0.35` over the page's `#05060A`,
+/// then `#bg-overlay` is a left-to-right wash
 /// (`rgba(6,6,12,.30)` → `.05` at 40% → `.02` at 70% → `.10` at 100%) and its
-/// `::after` layer darkens from the bottom (`rgba(6,6,12,.55)` → `.10` at 25% →
-/// transparent at 50%). Compositing them once per decode keeps the exact
-/// falloff with no per-frame quad over the artwork.
-pub fn dim_wallpaper(art: &mut DecodedArtwork) {
+/// `::after` darkens from the bottom (`rgba(6,6,12,.55)` → `.10` at 25% →
+/// transparent at 50%). Iced blends a widget's opacity and its gradient
+/// backgrounds in linear light, which does not land on the CSS result, so the
+/// whole stack is baked in sRGB values into the pixels.
+///
+/// The two washes are fixed to the window (`position: fixed; inset: 0`), not to
+/// the artwork. A `Cover` cropped picture shows only part of its width — this
+/// 3840×1240 wallpaper shows its middle 57% — so each pixel is mapped through
+/// the cover transform to its window position before the stops are read.
+pub fn dim_wallpaper(art: &mut DecodedArtwork, viewport_width: f32, viewport_height: f32) {
     const TINT: [f32; 3] = [6.0 / 255.0, 6.0 / 255.0, 12.0 / 255.0];
-    // `#bg-wallpaper` is set to `opacity: 0.35` over the body's own colour. Iced
-    // composites a widget's opacity with the framebuffer's blend state, which
-    // does not land on the CSS result, so the layer's compositing is baked into
-    // the pixels: `0.35 * image + 0.65 * body`, exactly what the browser draws.
-    const LAYER: f32 = 0.35;
-    const BODY: [f32; 3] = [5.0 / 255.0, 6.0 / 255.0, 10.0 / 255.0];
+    const BODY: [f32; 3] = [5.0, 6.0, 10.0];
+    // Chrome stores the `opacity: 0.35` layer with an 8-bit premultiplied
+    // alpha of 89/255 and floors the body showing through it; that quantisation
+    // is visible as one level on white pixels.
+    let layer_alpha: f32 = (0.35_f32 * 255.0).floor() / 255.0;
+    let under = BODY.map(|channel| (channel * (1.0 - layer_alpha)).floor());
     let columns = art.width.max(1) as usize;
     let width = columns as f32;
     let height = art.height.max(1) as f32;
+    // `background-size: cover; background-position: center`.
+    let cover = (viewport_width / width).max(viewport_height / height);
+    let offset_x = (viewport_width - width * cover) / 2.0;
+    let offset_y = (viewport_height - height * cover) / 2.0;
     let (pixels, _) = art.pixels.as_chunks_mut::<4>();
     for (index, pixel) in pixels.iter_mut().enumerate() {
-        let x = (index % columns) as f32 / width;
-        let y = (index / columns) as f32 / height;
+        let column = (index % columns) as f32;
+        let row = (index / columns) as f32;
+        let x = (column * cover + offset_x) / viewport_width;
+        let y = (row * cover + offset_y) / viewport_height;
         let horizontal = gradient_alpha(x, &[(0.0, 0.30), (0.40, 0.05), (0.70, 0.02), (1.0, 0.10)]);
         // CSS `to top`: offset 0 is the bottom edge.
         let vertical = gradient_alpha(
@@ -272,15 +285,10 @@ pub fn dim_wallpaper(art: &mut DecodedArtwork) {
             &[(0.0, 0.55), (0.25, 0.10), (0.50, 0.0), (1.0, 0.0)],
         );
         let alpha = 1.0 - (1.0 - horizontal) * (1.0 - vertical);
-        // The bottom's darkness is the vertical wash's job, not the layer's. The
-        // reference's band is `0.55` at the very bottom, `0.10` at a quarter and
-        // nothing above half, so the layer only gives way inside its dark end.
-        let band = ((vertical - 0.25) / 0.30).clamp(0.0, 1.0).powf(1.5);
-        let layer_alpha = LAYER + (1.0 - LAYER) * band * 0.7;
         for channel in 0..3 {
-            let value = f32::from(pixel[channel]) / 255.0;
-            let layered = value * layer_alpha + BODY[channel] * (1.0 - layer_alpha);
-            pixel[channel] = ((layered * (1.0 - alpha) + TINT[channel] * alpha) * 255.0)
+            let value = f32::from(pixel[channel]);
+            let layered = (value * layer_alpha).floor() + under[channel];
+            pixel[channel] = (layered * (1.0 - alpha) + TINT[channel] * 255.0 * alpha)
                 .round()
                 .clamp(0.0, 255.0) as u8;
         }
@@ -346,64 +354,59 @@ mod tests {
     }
 
     #[test]
-    fn dim_wallpaper_bakes_the_reference_layer_opacity() {
+    fn dim_wallpaper_bakes_the_window_washes_through_the_cover_crop() {
         use super::{DecodedArtwork, dim_wallpaper};
 
-        // A white picture at the layer's own 0.35 over the body's 5,6,10 is
-        // 0.35*255 + 0.65*5 = 92.5 on red; the centre's wash takes it to about
-        // 89.
-        let (width, height) = (101u32, 101u32);
+        // A 400×100 white picture in a 200×200 window is cover-scaled ×2 to
+        // 800×200 and centred: its own x=100..300 is what the window shows.
+        let (width, height) = (400u32, 100u32);
         let mut art = DecodedArtwork {
             width,
             height,
             pixels: vec![255u8; (width * height * 4) as usize],
         };
-        dim_wallpaper(&mut art);
-        let index = ((50 * width + 50) * 4) as usize;
-        assert!(
-            (85..=100).contains(&art.pixels[index]),
-            "baked red {} should be about 89",
-            art.pixels[index]
-        );
-        assert!(
-            art.pixels[index] <= art.pixels[index + 1],
-            "the body is slightly blue"
-        );
-    }
-
-    #[test]
-    fn dim_wallpaper_darkens_edges_more_than_the_centre() {
-        use super::{DecodedArtwork, dim_wallpaper};
-
-        let (width, height) = (100u32, 100u32);
-        let mut art = DecodedArtwork {
-            width,
-            height,
-            pixels: vec![255u8; (width * height * 4) as usize],
-        };
-        dim_wallpaper(&mut art);
-
+        dim_wallpaper(&mut art, 200.0, 200.0);
         let at = |x: u32, y: u32| {
             let index = ((y * width + x) * 4) as usize;
-            u32::from(art.pixels[index])
+            [
+                art.pixels[index],
+                art.pixels[index + 1],
+                art.pixels[index + 2],
+            ]
         };
-        let centre = at(50, 10);
-        let left = at(1, 10);
-        let bottom = at(50, 99);
-        // The horizontal wash darkens the left edge on its own.
-        assert!(
-            left < centre,
-            "left edge {left} should be darker than {centre}"
+        // Window centre (image x=200, y=50): the horizontal wash is 0.04 there
+        // and the vertical wash is 0. The layer lands at (92, 92, 95), then
+        // 92*0.96 + 6*0.04 = 88.6 on red and 95*0.96 + 12*0.04 = 91.7 on blue.
+        assert_eq!(at(200, 50), [89, 89, 92]);
+        // The cropped-away left edge is the first stop (0.30), and the visible
+        // right edge is at window x=1.0 (0.10): the wash follows the window,
+        // not the picture's own x.
+        // Image x=0..100 falls outside the window and clamps to the first stop
+        // (0.30). The window centre is at x=0.5 (alpha 0.04) and the visible
+        // right edge at x=1.0 reads the last stop (0.10), so the middle is the
+        // lightest point and both ends are darker.
+        let left = at(0, 50);
+        let centre = at(200, 50);
+        let right = at(399, 50);
+        assert_eq!(
+            left,
+            at(100, 50),
+            "the cropped-away part clamps to the left stop"
         );
-        // The bottom band's wash is balanced against the picture rather than the
-        // layer: the layer gives way there (up to 80%) so the vertical wash can
-        // do the darkening itself. A flat picture therefore lands near the
-        // centre, and must still be recognisably the picture, not black.
         assert!(
-            (50..=120).contains(&bottom),
-            "bottom {bottom} should sit under the wash, not under a double dim"
+            left[0] < centre[0],
+            "the left stop is darker than the centre"
         );
-        assert!(centre > 70, "centre {centre} lost the artwork");
+        assert!(
+            right[0] < centre[0],
+            "the right stop is darker than the centre"
+        );
+        // The bottom of the window is darkened by the vertical wash.
+        let bottom = at(200, 99);
+        assert!(
+            bottom[0] < at(200, 50)[0],
+            "bottom {bottom:?} sits under the wash"
+        );
     }
 
     use super::*;
