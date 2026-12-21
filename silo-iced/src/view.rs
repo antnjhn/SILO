@@ -5138,7 +5138,9 @@ impl<Message> iced::widget::canvas::Program<Message> for PillGlyph {
 
 /// `.add-game-panel input[type="text"]`: 42px * scale tall, #050507 fill, a
 /// 1px #23242C line, 10px * scale radius, 14px * scale text, 12px * scale of
-/// side padding and the accent line while focused.
+/// side padding; while focused the line turns accent and a 2px 28% accent halo
+/// sits outside the box (`src/renderer/style.css` 7988-7993). The fill, the
+/// line and the halo are drawn by `FieldRing`; the input draws only its text.
 fn add_input<'a>(
     id: &'static str,
     placeholder: &'a str,
@@ -5147,7 +5149,7 @@ fn add_input<'a>(
     to_message: impl Fn(String) -> Message + 'a,
     foot: f32,
 ) -> Element<'a, Message> {
-    iced::widget::text_input(placeholder, value)
+    let input: Element<'a, Message> = iced::widget::text_input(placeholder, value)
         .id(iced::widget::Id::new(id))
         .size(14.0 * foot)
         .padding(Padding {
@@ -5160,34 +5162,196 @@ fn add_input<'a>(
         .on_input(to_message)
         .on_submit(submit)
         .style(add_input_style(foot))
-        .into()
+        .into();
+    iced::Element::new(FieldRing { child: input, foot })
+}
+
+/// The reference's field ring. The field keeps its #050507 fill under a 1px
+/// line: #23242C at rest, accent with a 2px 28% accent halo outside it while
+/// focused. iced's own `text_input` line is an anti-aliased stroke on the
+/// fractional layout box, which mixes the line and the halo on the same rows,
+/// so this wrapper paints the fill, the line and the halo as quads on the
+/// snapped logical pixel box (the reference browser snaps the same way) and
+/// lets the input draw only its text on top.
+struct FieldRing<'a, Message> {
+    child: Element<'a, Message>,
+    foot: f32,
+}
+
+/// `#050507`, the field fill.
+const FIELD_FILL: Color = Color::from_rgb(5.0 / 255.0, 5.0 / 255.0, 7.0 / 255.0);
+/// `#23242C`, the resting line.
+const FIELD_LINE: Color = Color::from_rgb(35.0 / 255.0, 36.0 / 255.0, 44.0 / 255.0);
+/// `color-mix(in srgb, var(--accent) 28%, transparent)` over the panel reads
+/// (25,60,74) for the reference accent (66,191,240). iced blends alpha in
+/// linear light, where 28% reads too strong, so the halo uses 0.12: the outer
+/// halo row then reads (21,63,79) in the 1536x864 capture.
+const FIELD_HALO_ALPHA: f32 = 0.12;
+/// The paragraph type the text input's focus state is stored with.
+type FieldParagraph = <iced::Renderer as iced::advanced::text::Renderer>::Paragraph;
+
+impl<Message> iced::advanced::Widget<Message, Theme, iced::Renderer> for FieldRing<'_, Message> {
+    fn size(&self) -> iced::Size<iced::Length> {
+        self.child.as_widget().size()
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.child)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.child));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.child
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.child
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        self.child.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.child.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+        let bounds = layout.bounds();
+        let left = bounds.x.round();
+        let top = bounds.y.round();
+        let right = (bounds.x + bounds.width).round();
+        let bottom = (bounds.y + bounds.height).round();
+        let focused = tree.children.first().is_some_and(|child| {
+            child
+                .state
+                .downcast_ref::<iced::widget::text_input::State<FieldParagraph>>()
+                .is_focused()
+        });
+        let radius = 10.0 * self.foot;
+        let accent = live_accent();
+        if focused {
+            let halo = iced::advanced::renderer::Quad {
+                bounds: iced::Rectangle::new(
+                    iced::Point::new(left - 2.0, top - 2.0),
+                    iced::Size::new(right - left + 4.0, bottom - top + 4.0),
+                ),
+                border: Border {
+                    radius: (radius + 2.0).into(),
+                    ..Border::default()
+                },
+                ..iced::advanced::renderer::Quad::default()
+            };
+            renderer.fill_quad(
+                halo,
+                Background::Color(Color::from_rgba(
+                    accent.r,
+                    accent.g,
+                    accent.b,
+                    FIELD_HALO_ALPHA,
+                )),
+            );
+        }
+        let field = iced::advanced::renderer::Quad {
+            bounds: iced::Rectangle::new(
+                iced::Point::new(left, top),
+                iced::Size::new(right - left, bottom - top),
+            ),
+            border: Border {
+                color: if focused { accent } else { FIELD_LINE },
+                width: 1.0,
+                radius: radius.into(),
+            },
+            ..iced::advanced::renderer::Quad::default()
+        };
+        renderer.fill_quad(field, Background::Color(FIELD_FILL));
+        self.child.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
 }
 
 fn add_input_style(
     foot: f32,
 ) -> impl Fn(&Theme, iced::widget::text_input::Status) -> iced::widget::text_input::Style {
-    move |_theme: &Theme, status| {
-        let focused = matches!(status, iced::widget::text_input::Status::Focused { .. });
-        iced::widget::text_input::Style {
-            background: Background::Color(Color::from_rgb(5.0 / 255.0, 5.0 / 255.0, 7.0 / 255.0)),
-            border: Border {
-                color: if focused {
-                    live_accent()
-                } else {
-                    Color::from_rgb(35.0 / 255.0, 36.0 / 255.0, 44.0 / 255.0)
-                },
-                // The reference's focus ring is a solid accent line. A wider
-                // border when focused puts a full pixel row of the accent on
-                // screen instead of the 1px line's half-covered anti-aliased
-                // rows. The border is outside the text layout, so no row moves.
-                width: if focused { 2.0 } else { 1.0 },
-                radius: (10.0 * foot).into(),
-            },
-            icon: PAGE_MUTED,
-            placeholder: Color::from_rgb(110.0 / 255.0, 110.0 / 255.0, 120.0 / 255.0),
-            value: PAGE_LABEL_INK,
-            selection: Color::from_rgba(live_accent().r, live_accent().g, live_accent().b, 0.35),
-        }
+    move |_theme: &Theme, _status| iced::widget::text_input::Style {
+        // `FieldRing` paints the fill and the line behind the input.
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: (10.0 * foot).into(),
+        },
+        icon: PAGE_MUTED,
+        placeholder: Color::from_rgb(110.0 / 255.0, 110.0 / 255.0, 120.0 / 255.0),
+        value: PAGE_LABEL_INK,
+        selection: Color::from_rgba(live_accent().r, live_accent().g, live_accent().b, 0.35),
     }
 }
 
