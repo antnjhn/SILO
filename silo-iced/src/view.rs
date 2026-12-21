@@ -4036,27 +4036,34 @@ fn frame_probe(title: &str, scale: f32, width: f32, pad: f32, viewport: iced::Si
 impl<'a> PageFrame<'a> {
     fn into_element(self) -> Element<'a, Message> {
         let scale = self.scale;
-        let pad = 40.0 * scale;
-        frame_probe(
-            self.title,
-            scale,
-            self.width,
-            pad,
-            iced::Size::new(
-                f32::from_bits(PROBE_W.load(std::sync::atomic::Ordering::Relaxed)),
-                f32::from_bits(PROBE_H.load(std::sync::atomic::Ordering::Relaxed)),
-            ),
+        let viewport = iced::Size::new(
+            f32::from_bits(PROBE_W.load(std::sync::atomic::Ordering::Relaxed)),
+            f32::from_bits(PROBE_H.load(std::sync::atomic::Ordering::Relaxed)),
         );
+        // `.page-head` and `.page-body` sizes are written at their 1080p
+        // values and multiplied by `--ui-scale`, which reads 0.86 at 1536x864.
+        // The Add game page draws at that scale so its heading lands on the
+        // reference's ink box; the other pages still draw at 1.
+        let add_frame = self.title == "Add game";
+        let page_scale = if add_frame {
+            (viewport.height / 1080.0)
+                .min(viewport.width / 1920.0)
+                .clamp(0.86, 1.2)
+        } else {
+            scale
+        };
+        let pad = 40.0 * page_scale;
+        frame_probe(self.title, scale, self.width, pad, viewport);
 
         let mut head_line: Vec<Element<'a, Message>> = vec![
             iced::widget::column![
                 text(self.title)
-                    .size(30.0 * scale)
+                    .size(30.0 * page_scale)
                     .font(crate::ui_font(iced::font::Weight::Bold))
                     .color(PAGE_TITLE_INK),
-                text(self.sub).size(14.0 * scale).color(PAGE_MUTED),
+                text(self.sub).size(14.0 * page_scale).color(PAGE_MUTED),
             ]
-            .spacing(4.0 * scale)
+            .spacing(4.0 * page_scale)
             .width(Length::Fill)
             .into(),
         ];
@@ -4069,14 +4076,26 @@ impl<'a> PageFrame<'a> {
 
         let head = container(
             row(head_line)
-                .spacing(20.0 * scale)
+                .spacing(20.0 * page_scale)
                 .align_y(Alignment::Center),
         )
         .width(Length::Fill)
         .padding(Padding {
-            top: 16.0 * scale,
+            // `.page-head`: 22px top, 14px bottom at the page's UI scale.
+            // Iced's line box adds 5px of leading above the bold title, so
+            // the Add game head starts 5px higher to put the title ink on
+            // the reference's rows 163..187.
+            top: if add_frame {
+                22.0 * page_scale - 5.0
+            } else {
+                16.0 * scale
+            },
             right: pad,
-            bottom: 8.0 * scale,
+            bottom: if add_frame {
+                14.0 * page_scale
+            } else {
+                8.0 * scale
+            },
             left: pad,
         });
 
@@ -4091,11 +4110,19 @@ impl<'a> PageFrame<'a> {
                 // lands at y=113 like the reference's.
                 top: if self.title == "Settings" {
                     13.0 * scale
+                } else if add_frame {
+                    // `.page-body`: 18px top, 22px bottom at the page's UI scale,
+                    // plus the 5px the head gives back so the body keeps its rows.
+                    18.0 * page_scale + 5.0
                 } else {
                     9.0 * scale
                 },
                 right: pad,
-                bottom: 4.0 * scale,
+                bottom: if add_frame {
+                    22.0 * page_scale
+                } else {
+                    4.0 * scale
+                },
                 left: pad,
             });
 
@@ -4105,7 +4132,7 @@ impl<'a> PageFrame<'a> {
         // the last 16px of that bottom padding, so the rule reads at row 761
         // and the buttons at 778..815. The statistics footer reads the same
         // rows, so it gets the same padding.
-        let settings_foot = matches!(self.title, "Settings" | "Statistics");
+        let settings_foot = matches!(self.title, "Settings" | "Statistics" | "Add game");
         let foot = container(
             row![
                 self.footer_left,
@@ -4831,18 +4858,34 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
             .width(Length::Shrink)
             .height(Length::Shrink)
             .into(),
-        footer_right: row![
-            page_button(scale, "Cancel", false, Message::AddCancel),
-            page_button_opt(
-                scale,
-                "Save",
-                true,
-                (!draft.saving).then_some(Message::AddCommit)
-            ),
-        ]
-        .spacing(10.0 * scale)
-        .align_y(Alignment::Center)
-        .into(),
+        footer_right: {
+            // `.page-foot-actions`: the 0.86-scaled ghost Cancel and primary
+            // Save, both at the 82px minimum width, rows 778..815.
+            let foot = (viewport.height / 1080.0)
+                .min(viewport.width / 1920.0)
+                .clamp(0.86, 1.2);
+            row![
+                settings_footer_button(
+                    foot,
+                    "Cancel",
+                    false,
+                    Some(Message::AddCancel),
+                    Some(96.0 * foot),
+                    false
+                ),
+                settings_footer_button(
+                    foot,
+                    "Save",
+                    true,
+                    (!draft.saving).then_some(Message::AddCommit),
+                    Some(96.0 * foot),
+                    false
+                ),
+            ]
+            .spacing(10.0 * foot)
+            .align_y(Alignment::Center)
+            .into()
+        },
     };
 
     page_area(panel.into_element(), viewport, scale, page_width(viewport))
