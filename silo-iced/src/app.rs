@@ -2848,6 +2848,13 @@ impl Silo {
                 _ => {}
             }
         }
+        // The art browser opens with its search field focused: typing, Enter and
+        // the page shortcuts belong to the field, and only Escape leaves it.
+        if self.nav.modal().map(ModalState::modal) == Some(Modal::OnlineArt)
+            && !matches!(action, UiAction::Back | UiAction::Quit)
+        {
+            return Task::none();
+        }
         match action {
             // A bar item holds the focus until A or Escape: the shoulder moved
             // it, so A must not fall through to the library underneath.
@@ -3435,7 +3442,9 @@ impl Silo {
         self.online_art = Some(picker);
         self.nav
             .push_modal(Modal::OnlineArt, FocusOrigin::Dock(self.nav.dock()));
-        Task::none()
+        // `openArtPicker` calls `search.focus()` when the overlay opens, so the
+        // search field holds the keyboard and draws the focus ring.
+        iced::widget::operation::focus(iced::widget::Id::new("online-art-search"))
     }
 
     /// The key both stages need, or the reason the overlay cannot ask.
@@ -8300,6 +8309,27 @@ mod tests {
             "the Background wallpaper group opens heroes"
         );
         assert_eq!(picker.kind().sgdb(), "heroes");
+    }
+
+    #[test]
+    fn the_art_browser_keeps_keys_for_its_search_field() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::OpenImport));
+        std::mem::drop(silo.update(Message::OpenOnlineArt(Role::Logo)));
+        // "/" and "c" are page shortcuts and Enter presses the focused modal
+        // button; with the search field focused all three reach the field.
+        std::mem::drop(silo.apply(UiAction::FocusSearch));
+        std::mem::drop(silo.apply(UiAction::OpenCategories));
+        std::mem::drop(silo.apply(UiAction::Select));
+        assert!(silo.wheel.is_none(), "C does not open the category rail");
+        assert_eq!(
+            silo.nav.modal().map(|state| state.modal()),
+            Some(Modal::OnlineArt),
+            "Enter does not press a footer button behind the field"
+        );
+        // Escape still closes the overlay.
+        std::mem::drop(silo.apply(UiAction::Back));
+        assert!(silo.nav.modal().is_none());
     }
 
     #[test]

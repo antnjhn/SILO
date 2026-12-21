@@ -5186,7 +5186,16 @@ fn add_input<'a>(
         .on_submit(submit)
         .style(add_input_style(foot))
         .into();
-    iced::Element::new(FieldRing { child: input, foot })
+    iced::Element::new(FieldRing {
+        child: input,
+        look: FieldLook {
+            body: true,
+            fill: FIELD_FILL,
+            line: FIELD_LINE,
+            radius: 10.0 * foot,
+            halo_alpha: FIELD_HALO_ALPHA,
+        },
+    })
 }
 
 /// The reference's field ring. The field keeps its #050507 fill under a 1px
@@ -5198,8 +5207,25 @@ fn add_input<'a>(
 /// lets the input draw only its text on top.
 struct FieldRing<'a, Message> {
     child: Element<'a, Message>,
-    foot: f32,
+    look: FieldLook,
 }
+
+/// What a [`FieldRing`] paints around its input.
+struct FieldLook {
+    /// Whether the wrapper paints the fill and the 1px line behind the child.
+    /// `add_input` needs it because its input is transparent; the online-art
+    /// search input draws its own (`page_input_style`).
+    body: bool,
+    fill: Color,
+    line: Color,
+    radius: f32,
+    halo_alpha: f32,
+}
+
+/// `#online-art-search:focus` (style.css:5442): `color-mix(in srgb, var(--accent)
+/// 45%, transparent)` over the card body. iced blends alpha in linear light,
+/// so 45% reads true at about 0.2.
+const SEARCH_HALO_ALPHA: f32 = 0.2;
 
 /// `#050507`, the field fill.
 const FIELD_FILL: Color = Color::from_rgb(5.0 / 255.0, 5.0 / 255.0, 7.0 / 255.0);
@@ -5311,7 +5337,7 @@ impl<Message> iced::advanced::Widget<Message, Theme, iced::Renderer> for FieldRi
                 .downcast_ref::<iced::widget::text_input::State<FieldParagraph>>()
                 .is_focused()
         });
-        let radius = 10.0 * self.foot;
+        let radius = self.look.radius;
         let accent = live_accent();
         if focused {
             let halo = iced::advanced::renderer::Quad {
@@ -5331,23 +5357,25 @@ impl<Message> iced::advanced::Widget<Message, Theme, iced::Renderer> for FieldRi
                     accent.r,
                     accent.g,
                     accent.b,
-                    FIELD_HALO_ALPHA,
+                    self.look.halo_alpha,
                 )),
             );
         }
-        let field = iced::advanced::renderer::Quad {
-            bounds: iced::Rectangle::new(
-                iced::Point::new(left, top),
-                iced::Size::new(right - left, bottom - top),
-            ),
-            border: Border {
-                color: if focused { accent } else { FIELD_LINE },
-                width: 1.0,
-                radius: radius.into(),
-            },
-            ..iced::advanced::renderer::Quad::default()
-        };
-        renderer.fill_quad(field, Background::Color(FIELD_FILL));
+        if self.look.body {
+            let field = iced::advanced::renderer::Quad {
+                bounds: iced::Rectangle::new(
+                    iced::Point::new(left, top),
+                    iced::Size::new(right - left, bottom - top),
+                ),
+                border: Border {
+                    color: if focused { accent } else { self.look.line },
+                    width: 1.0,
+                    radius: radius.into(),
+                },
+                ..iced::advanced::renderer::Quad::default()
+            };
+            renderer.fill_quad(field, Background::Color(self.look.fill));
+        }
         self.child.as_widget().draw(
             &tree.children[0],
             renderer,
@@ -8691,17 +8719,32 @@ fn online_art_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, M
     // `.online-art-search-row`: 38px tall, 8px gap, 16px below. The field is
     // `height: 38px; padding: 0 13px` and takes the rest of the row; the button
     // is `min-width: 96px` and stretches to the row.
+    let search: Element<'a, Message> =
+        iced::widget::text_input("Search game title…", picker.query.as_str())
+            .id(iced::widget::Id::new("online-art-search"))
+            .size(14)
+            .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(38.0)))
+            .padding([0, 13])
+            .width(Length::Fill)
+            .on_input(Message::OnlineArtQuery)
+            .on_submit(Message::OnlineArtSearch)
+            .style(page_input_style)
+            .into();
+    // `#online-art-search:focus` (style.css:5442) is an accent line under a
+    // 2px accent halo; `page_input_style` draws the line, the ring draws the halo.
+    let search = iced::Element::new(FieldRing {
+        child: search,
+        look: FieldLook {
+            body: false,
+            fill: Color::TRANSPARENT,
+            line: Color::TRANSPARENT,
+            radius: 8.0,
+            halo_alpha: SEARCH_HALO_ALPHA,
+        },
+    });
     let search_row = container(
         row![
-            iced::widget::text_input("Search game title…", picker.query.as_str())
-                .id(iced::widget::Id::new("online-art-search"))
-                .size(14)
-                .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(38.0)))
-                .padding([0, 13])
-                .width(Length::Fill)
-                .on_input(Message::OnlineArtQuery)
-                .on_submit(Message::OnlineArtSearch)
-                .style(page_input_style),
+            search,
             button(text("Search").size(14).color(Color::WHITE))
                 .width(Length::Fixed(96.0))
                 .height(Length::Fixed(38.0))
@@ -8762,7 +8805,6 @@ fn online_art_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, M
         buttons.push(online_art_button(
             *choice,
             index,
-            modal.focus() == index,
             label,
             online_art_button_width(*choice, kind),
             side,
@@ -8807,11 +8849,11 @@ fn online_art_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, M
 /// One `#online-art-footer` button: 39px tall, 14px text, 8px radius, on the
 /// reference's own width (`padding: 10px 16px`, 24px for Apply, plus the 14px
 /// Inter label and the 1px hairline): Cancel 80.5px, "Use this logo" 137.5px,
-/// "Use this wallpaper" 174.5px. The focused choice wears the accent ring.
+/// "Use this wallpaper" 174.5px. No button wears a ring: the reference focuses
+/// the search field when the overlay opens.
 fn online_art_button(
     choice: ModalChoice,
     index: usize,
-    focused: bool,
     label: &'static str,
     width: f32,
     side: f32,
@@ -8827,15 +8869,7 @@ fn online_art_button(
         })
         .on_press(Message::ModalButton(index))
         .style(move |_theme: &Theme, status| {
-            let mut style = dialog_button_style(status, availability_color(choice));
-            if focused {
-                style.border = Border {
-                    color: live_accent(),
-                    width: 2.0,
-                    radius: 8.0.into(),
-                };
-            }
-            style
+            dialog_button_style(status, availability_color(choice))
         })
         .into()
 }
@@ -8867,15 +8901,8 @@ fn online_art_body<'a>(state: &'a Silo) -> Element<'a, Message> {
     match picker.stage() {
         Stage::Search => {
             // The matches, best first: a row each, with the release year when
-            // SteamGridDB gives one.
-            if picker.games.is_empty() {
-                rows.push(
-                    text("Search a title to see its matches.")
-                        .size(12)
-                        .color(MUTED)
-                        .into(),
-                );
-            }
+            // SteamGridDB gives one. An empty field shows nothing here, as the
+            // reference's stage 1 does (`showStageA` hides `#online-art-empty`).
             for (index, game) in picker.games.iter().take(7).enumerate() {
                 let label = match game.year.as_deref() {
                     Some(year) if !year.is_empty() => format!("{}  ·  {year}", game.name),
