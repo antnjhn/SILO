@@ -4824,12 +4824,18 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
     .spacing(14.0 * scale)
     .width(Length::Fill);
 
+    // `pagescroll.js` `uiScale()`: the page screens scale with the window,
+    // 0.86 at 1536x864.
+    let foot = (viewport.height / 1080.0)
+        .min(viewport.width / 1920.0)
+        .clamp(0.86, 1.2);
+
     // `.ag-grid`: the fields on the left, and the reference's `Preview` column
     // on the right — the game itself over the Logo and Background wallpaper
     // slots.
     let side = iced::widget::column![
         text("PREVIEW").size(10.0 * scale).color(FAINT),
-        add_preview(draft, scale),
+        add_preview(draft, foot),
         artwork_section(draft, scale),
     ]
     .spacing(12.0 * scale)
@@ -4861,9 +4867,6 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
         footer_right: {
             // `.page-foot-actions`: the 0.86-scaled ghost Cancel and primary
             // Save, both at the 82px minimum width, rows 778..815.
-            let foot = (viewport.height / 1080.0)
-                .min(viewport.width / 1920.0)
-                .clamp(0.86, 1.2);
             row![
                 settings_footer_button(
                     foot,
@@ -4891,10 +4894,12 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
     page_area(panel.into_element(), viewport, scale, page_width(viewport))
 }
 
-/// The reference's `Preview` card: the chosen logo on a dark tile, or the game
-/// title while no logo is picked. The slot is `min(1420px, 100%)` wide there;
-/// here it takes the side column's 300px budget.
-fn add_preview(draft: &EditDraft, scale: f32) -> Element<'_, Message> {
+/// `.title-preview` at the page's UI scale: the card is 169px * scale tall, the
+/// side column (320px * scale) less its 1px divider and 36px padding, with a
+/// #23242C border, a 10px * scale radius and a #121216 fill. The title sits at
+/// the bottom left, 18px in and 14px up at that scale, or the chosen logo fills
+/// the card.
+fn add_preview(draft: &EditDraft, foot: f32) -> Element<'_, Message> {
     let title = if draft.name.trim().is_empty() {
         "Game Title".to_string()
     } else {
@@ -4908,29 +4913,50 @@ fn add_preview(draft: &EditDraft, scale: f32) -> Element<'_, Message> {
             .into(),
         None => container(
             text(title)
-                .size(22.0 * scale)
+                .size(24.0 * foot)
                 .font(crate::ui_font(iced::font::Weight::Bold))
-                .color(TEXT),
+                .color(Color::from_rgb(0.957, 0.957, 0.965)),
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .align_x(Alignment::Start)
+        .align_y(Alignment::End)
+        .padding(Padding {
+            right: 18.0 * foot,
+            // 14px * scale, less 2px because Iced's line box sits the bold
+            // base line that much higher than the reference's.
+            bottom: 14.0 * foot - 2.0,
+            left: 18.0 * foot,
+            ..Padding::ZERO
+        })
         .into(),
     };
 
-    container(container(face).padding(16.0 * scale))
-        .width(Length::Fill)
-        .height(Length::Fixed(150.0 * scale))
-        .padding(1.0)
-        .style(|_theme: &Theme| container::Style {
-            background: Some(Background::Color(Color::from_rgb(0.06, 0.06, 0.07))),
+    let card = container(face)
+        .width(Length::Fixed(320.0 * foot - 1.0 - 36.0 * foot))
+        .height(Length::Fixed(169.0 * foot))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgb(
+                18.0 / 255.0,
+                18.0 / 255.0,
+                22.0 / 255.0,
+            ))),
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                color: Color::from_rgb(35.0 / 255.0, 36.0 / 255.0, 44.0 / 255.0),
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: (10.0 * foot).into(),
             },
             ..container::Style::default()
+        });
+
+    // The card sits in the reference's side column: 57px right of the shell's
+    // narrower 300px column edge and 34px below the PREVIEW label row, so its
+    // box reads 1089..1332 x 302..446.
+    container(card)
+        .padding(Padding {
+            top: 34.0,
+            left: 57.0,
+            ..Padding::ZERO
         })
         .into()
 }
