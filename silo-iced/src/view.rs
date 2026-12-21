@@ -1629,10 +1629,21 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
 
     let details = modal_details(state, modal);
     let body: Element<'a, Message> = viewport_scroll(details, body);
+    // `#online-art-sub`: the art browser's line names the slot the field
+    // group's button belongs to; every other dialog keeps its one line.
+    let description = if modal.modal() == Modal::OnlineArt {
+        state
+            .online_art()
+            .map(|picker| picker.kind())
+            .unwrap_or(crate::onlineart::Kind::Wallpaper)
+            .sub()
+    } else {
+        modal.modal().description()
+    };
     let card = container(
         iced::widget::column![
             text(modal.modal().title()).size(20).color(TEXT),
-            text(modal.modal().description())
+            text(description)
                 .size(12)
                 .color(MUTED)
                 .width(Length::Fill)
@@ -2934,7 +2945,19 @@ fn modal_buttons<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
             .choices()
             .iter()
             .enumerate()
-            .map(|(index, choice)| modal_button(*choice, index, modal.focus() == index)),
+            .map(|(index, choice)| {
+                // `#btn-art-apply` reads for the slot the overlay was opened
+                // for: "Use this logo" or "Use this wallpaper".
+                let label = match choice {
+                    ModalChoice::UseThisLogo => state
+                        .online_art()
+                        .map(|picker| picker.kind())
+                        .unwrap_or(crate::onlineart::Kind::Wallpaper)
+                        .apply_label(),
+                    _ => choice.label(),
+                };
+                modal_button(*choice, index, modal.focus() == index, label)
+            }),
     );
 
     iced::widget::row(buttons)
@@ -2943,21 +2966,24 @@ fn modal_buttons<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
         .into()
 }
 
-fn modal_button(choice: ModalChoice, index: usize, focused: bool) -> Element<'static, Message> {
+fn modal_button(
+    choice: ModalChoice,
+    index: usize,
+    focused: bool,
+    label: &'static str,
+) -> Element<'static, Message> {
     // `.glass-btn:focus-visible` is `outline: 2px solid var(--accent)` with
     // `outline-offset: 2px`: the ring sits 2px outside the button's own box and
     // takes no room in the layout. Iced has no outline, so a wrapper with 2px
     // of padding and a 2px border draws the same mark, and the button inside is
     // 8px shorter so the row keeps `MODAL_BUTTON_HEIGHT`.
-    let inner = button(
-        text(choice.label())
-            .size(13)
-            .color(availability_color(choice)),
-    )
-    .height(Length::Fixed(MODAL_BUTTON_HEIGHT - 8.0))
-    .padding([0, 14])
-    .on_press(Message::ModalButton(index))
-    .style(move |_theme: &Theme, status| dialog_button_style(status, availability_color(choice)));
+    let inner = button(text(label).size(13).color(availability_color(choice)))
+        .height(Length::Fixed(MODAL_BUTTON_HEIGHT - 8.0))
+        .padding([0, 14])
+        .on_press(Message::ModalButton(index))
+        .style(move |_theme: &Theme, status| {
+            dialog_button_style(status, availability_color(choice))
+        });
 
     container(inner)
         .padding(2)
@@ -4945,8 +4971,9 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
     // side column on the right, 36px * scale away.
     let side = add_side_column(draft, foot);
 
-    // The picker takes the body while it is open: the reference's asset pickers
-    // are a role choice, then the platform's own file browser.
+    // The picker takes the body while it is open: the reference's Change button
+    // opens the platform's own file browser for its slot, then asks the GIF
+    // question when an animated logo comes back.
     let body: Element<'_, Message> = if state.art_picker().is_open() {
         artwork_picker(state.art_picker(), scale)
     } else {
@@ -5560,12 +5587,12 @@ fn add_side_column(draft: &EditDraft, foot: f32) -> Element<'_, Message> {
     .spacing(6.0 * foot);
     let logo = iced::widget::column![
         field_label("Logo", Some("transparent PNG"), foot),
-        side_asset_picker(draft.logo_pick.as_deref(), foot),
+        side_asset_picker(Role::Logo, draft.logo_pick.as_deref(), foot),
     ]
     .spacing(6.0 * foot);
     let wallpaper = iced::widget::column![
         field_label("Background wallpaper", Some("optional"), foot),
-        side_asset_picker(draft.wallpaper_pick.as_deref(), foot),
+        side_asset_picker(Role::Wallpaper, draft.wallpaper_pick.as_deref(), foot),
     ]
     .spacing(6.0 * foot);
 
@@ -5710,8 +5737,13 @@ fn side_title_row(foot: f32) -> Element<'static, Message> {
 }
 
 /// `.asset-picker`: the 48px * scale tile for the role and its Search online
-/// and Change buttons, 10px * scale and 8px * scale apart.
-fn side_asset_picker(pick: Option<&std::path::Path>, foot: f32) -> Element<'_, Message> {
+/// and Change buttons, 10px * scale and 8px * scale apart. Both buttons carry
+/// the field group's own slot, as the reference's four buttons do.
+fn side_asset_picker(
+    role: Role,
+    pick: Option<&std::path::Path>,
+    foot: f32,
+) -> Element<'_, Message> {
     let size = 48.0 * foot;
     let tile: Element<'_, Message> = match pick {
         Some(path) => container(
@@ -5759,8 +5791,8 @@ fn side_asset_picker(pick: Option<&std::path::Path>, foot: f32) -> Element<'_, M
     row![
         tile,
         row![
-            side_action_button("Search online", Message::OpenOnlineArt, foot),
-            side_action_button("Change", Message::OpenArtPicker, foot),
+            side_action_button("Search online", Message::OpenOnlineArt(role), foot),
+            side_action_button("Change", Message::OpenArtPicker(role), foot),
         ]
         .spacing(8.0 * foot),
     ]
@@ -5935,45 +5967,11 @@ impl<Message> iced::widget::canvas::Program<Message> for DashedTile {
     }
 }
 
-/// The open picker: the role choice first, the animated-logo question second.
+/// The open picker: the platform file browser is open for the button's slot,
+/// and an animated logo asks its play policy. The reference has no role
+/// dialog before the browser.
 fn artwork_picker(picker: &ArtPicker, scale: f32) -> Element<'_, Message> {
     match picker.step {
-        Step::ChooseRole => {
-            let rows: Vec<Element<'_, Message>> = Role::ALL
-                .into_iter()
-                .map(|role| {
-                    button(
-                        iced::widget::column![
-                            row![
-                                text(role.label()).size(13.0 * scale).color(TEXT),
-                                Space::new().width(Length::Fill),
-                                text(role.requirement()).size(10.0 * scale).color(FAINT),
-                            ],
-                            text(role.detail()).size(11.0 * scale).color(FAINT),
-                        ]
-                        .spacing(2.0 * scale),
-                    )
-                    .width(Length::Fill)
-                    .padding([8, 10])
-                    .on_press(Message::ArtRole(role))
-                    .style(move |_theme: &Theme, status| dock_style(false, status, TEXT))
-                    .into()
-                })
-                .collect();
-
-            iced::widget::column![
-                text("What is the image for?")
-                    .size(14.0 * scale)
-                    .color(TEXT),
-                iced::widget::column(rows).spacing(6.0 * scale),
-                button(text("Cancel").size(11.0 * scale).color(TEXT))
-                    .padding([4, 10])
-                    .on_press(Message::ArtPickerCancel)
-                    .style(move |_theme: &Theme, status| dock_style(false, status, TEXT)),
-            ]
-            .spacing(8.0 * scale)
-            .into()
-        }
         Step::GifPolicy => iced::widget::column![
             text("Animated logo").size(14.0 * scale).color(TEXT),
             text("This logo is a GIF. Should it play once or keep looping?")
@@ -8660,7 +8658,7 @@ fn footer(state: &Silo) -> Element<'_, Message> {
 /// that game's art. Cards carry their own thumbnail, and Apply downloads the
 /// chosen one into the form's artwork slot.
 fn online_art_body<'a>(state: &'a Silo) -> Element<'a, Message> {
-    use crate::onlineart::{Kind, Stage};
+    use crate::onlineart::Stage;
 
     let Some(picker) = state.online_art() else {
         return Space::new().height(Length::Fixed(0.0)).into();
@@ -8739,37 +8737,8 @@ fn online_art_body<'a>(state: &'a Silo) -> Element<'a, Message> {
             }
         }
         Stage::Gallery => {
-            // The slot segments, with the active one lit.
-            let mut segments: Vec<Element<'a, Message>> = Vec::new();
-            for kind in Kind::ALL {
-                let active = kind == picker.kind();
-                segments.push(
-                    button(text(kind.label()).size(11).color(if active {
-                        Color::WHITE
-                    } else {
-                        MUTED
-                    }))
-                    .padding([6, 12])
-                    .on_press(Message::OnlineArtKind(kind))
-                    .style(move |_theme: &Theme, _status| button::Style {
-                        background: Some(Background::Color(Color::from_rgba(
-                            1.0,
-                            1.0,
-                            1.0,
-                            if active { 0.14 } else { 0.04 },
-                        ))),
-                        text_color: if active { Color::WHITE } else { MUTED },
-                        border: Border {
-                            color: Color::from_rgba(1.0, 1.0, 1.0, 0.12),
-                            width: 1.0,
-                            radius: 6.0.into(),
-                        },
-                        ..button::Style::default()
-                    })
-                    .into(),
-                );
-            }
-            rows.push(row(segments).spacing(6).into());
+            // No kind segment: the overlay's slot is fixed by the button that
+            // opened it, as in the reference's `#online-art-modal`.
 
             // Four cards a row. Each card is the thumbnail when it has arrived,
             // otherwise a plain plate, with the size under it.

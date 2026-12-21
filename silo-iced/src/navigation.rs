@@ -120,7 +120,8 @@ impl Modal {
             }
             Modal::BackupName => "Optional. Leave blank to use the timestamp.",
             Modal::ScanResults => "Select the games you want to add.",
-            // `#online-art-sub`, word for word.
+            // `#online-art-sub`'s logo line. The view picks the slot's line
+            // (logo or wallpaper) from the picker that was opened.
             Modal::OnlineArt => "Search a game, then pick its logo.",
             Modal::Migration => {
                 "This library was recorded on another machine, so its save folders still point \n                 at paths that do not exist here. Nothing is moved or deleted — each step only \n                 points a game at where its saves live on this PC."
@@ -276,6 +277,8 @@ impl ModalChoice {
             ModalChoice::AddScanned => "Add selected",
             ModalChoice::CloseMigration => "Close",
             ModalChoice::CloseOnlineArt => "Cancel",
+            // The view shows "Use this wallpaper" when the overlay was opened
+            // from the Background wallpaper group.
             ModalChoice::UseThisLogo => "Use this logo",
             ModalChoice::WriteArchive => "Write archive",
             ModalChoice::InspectImport => "Inspect archive",

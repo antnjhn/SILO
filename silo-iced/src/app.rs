@@ -401,8 +401,9 @@ pub enum Message {
     OskLine(i32),
     /// The keyboard was dismissed without typing.
     OskClose,
-    /// `#btn-find-art`: open the SteamGridDB browser for the form's game.
-    OpenOnlineArt,
+    /// A field group's `Search online`: open the SteamGridDB browser fixed to
+    /// that group's slot.
+    OpenOnlineArt(Role),
     /// `#online-art-search` changed.
     OnlineArtQuery(String),
     /// `#btn-online-art-go`.
@@ -417,8 +418,6 @@ pub enum Message {
     OnlineArtArts(Result<crate::onlineart::Gallery, String>),
     /// One card in the gallery was chosen.
     OnlineArtSelect(usize),
-    /// The Wallpaper/Logo segments.
-    OnlineArtKind(crate::onlineart::Kind),
     /// `#btn-online-art-apply`: download the card and fill the form's slot.
     OnlineArtApply,
     /// The download finished; the file the slot should hold.
@@ -623,10 +622,9 @@ pub enum Message {
     OpenStats,
     /// Open the Add game page (header Import button).
     OpenImport,
-    /// Open the artwork picker on the Add game page: the role first.
-    OpenArtPicker,
-    /// The role an image is being chosen for; the OS browser opens next.
-    ArtRole(Role),
+    /// A field group's `Change`: open the OS file browser for that group's
+    /// slot straight away.
+    OpenArtPicker(Role),
     /// The OS browser closed, with a file or with nothing.
     ArtBrowsed(Option<std::path::PathBuf>),
     /// The animated-logo question was answered.
@@ -1990,8 +1988,7 @@ impl Silo {
                 }
                 Task::none()
             }
-            Message::OpenArtPicker => self.open_art_picker(),
-            Message::ArtRole(role) => self.choose_art_role(role),
+            Message::OpenArtPicker(role) => self.open_art_picker(role),
             Message::ArtBrowsed(path) => self.accept_art(path),
             Message::ArtGifPolicy(policy) => self.answer_art_policy(policy),
             Message::ArtPickerCancel => {
@@ -2281,9 +2278,15 @@ impl Silo {
                     // a controller or the keyboard's LEFT.
                     Ok("wheel") => self.open_categories(),
                     // The art picker, normally reached from the Add game page.
+                    // `SILO_PROBE_ART=logo` takes the Logo group's button; the
+                    // default is the Background wallpaper group's.
                     Ok("art") => {
                         let add = self.open_add_game();
-                        let art = self.update(Message::OpenOnlineArt);
+                        let role = match std::env::var("SILO_PROBE_ART").as_deref() {
+                            Ok("logo") => Role::Logo,
+                            _ => Role::Wallpaper,
+                        };
+                        let art = self.update(Message::OpenOnlineArt(role));
                         Task::batch([add, art])
                     }
                     _ => Task::none(),
@@ -2536,7 +2539,7 @@ impl Silo {
                 self.osk = None;
                 Task::none()
             }
-            Message::OpenOnlineArt => self.open_online_art(),
+            Message::OpenOnlineArt(role) => self.open_online_art(role),
             Message::OnlineArtQuery(text) => {
                 if let Some(picker) = self.online_art.as_mut() {
                     picker.query = text;
@@ -2599,12 +2602,6 @@ impl Silo {
                     picker.selected = index.min(picker.arts.len().saturating_sub(1));
                 }
                 Task::none()
-            }
-            Message::OnlineArtKind(kind) => {
-                if let Some(picker) = self.online_art.as_mut() {
-                    picker.kind = Some(kind);
-                }
-                self.online_reload_gallery()
             }
             Message::OnlineArtApply => self.online_apply(),
             Message::OnlineArtApplied(Ok((role, path))) => {
@@ -3426,13 +3423,15 @@ impl Silo {
         self.migration.as_ref()
     }
 
-    /// `#online-art-overlay`: open the browser for the form's game name.
-    fn open_online_art(&mut self) -> Task<Message> {
+    /// `#online-art-overlay`: open the browser for the form's game name, fixed
+    /// to the slot of the field group whose button was pressed.
+    fn open_online_art(&mut self, role: Role) -> Task<Message> {
         let Some(draft) = self.add.as_ref() else {
             return Task::none();
         };
-        let mut picker = crate::onlineart::Picker::new();
-        picker.open(draft.name.trim());
+        let kind = crate::onlineart::Kind::of_role(role);
+        let mut picker = crate::onlineart::Picker::new(kind);
+        picker.open(kind, draft.name.trim());
         self.online_art = Some(picker);
         self.nav
             .push_modal(Modal::OnlineArt, FocusOrigin::Dock(self.nav.dock()));
@@ -3568,21 +3567,6 @@ impl Silo {
             },
             Message::OnlineArtArts,
         )
-    }
-
-    /// Reload the gallery after the Wallpaper/Logo segments change.
-    fn online_reload_gallery(&mut self) -> Task<Message> {
-        let Some(picker) = self.online_art.as_mut() else {
-            return Task::none();
-        };
-        let Some(index) = picker
-            .games
-            .iter()
-            .position(|game| Some(game.id.clone()) == picker.game.as_ref().map(|g| g.id.clone()))
-        else {
-            return Task::none();
-        };
-        self.online_load_arts(index)
     }
 
     /// Apply: download the chosen card into the temporary folder and hand the
@@ -5019,20 +5003,15 @@ impl Silo {
         Task::batch([filing, self.refresh_artwork()])
     }
 
-    /// Start the artwork picker. It asks for the role first, like the reference's
-    /// asset pickers, then opens the platform's own file browser.
-    fn open_art_picker(&mut self) -> Task<Message> {
+    /// Start the artwork picker for the pressed button's slot: the platform's
+    /// own file browser opens straight away, as the reference's `pickLogo` and
+    /// `pickWallpaper` do. The dialog blocks until it is answered, so it runs
+    /// off the UI thread.
+    fn open_art_picker(&mut self, role: Role) -> Task<Message> {
         if self.nav.route() != Route::AddGame {
             return Task::none();
         }
-        self.art_picker.open();
-        Task::none()
-    }
-
-    /// The role was chosen: open the OS browser for it. The dialog blocks until
-    /// it is answered, so it runs off the UI thread.
-    fn choose_art_role(&mut self, role: Role) -> Task<Message> {
-        self.art_picker.choose_role(role);
+        self.art_picker.open(role);
         Task::perform(
             async move { artpicker::browse_for(role) },
             Message::ArtBrowsed,
@@ -8281,7 +8260,7 @@ mod tests {
     fn the_online_art_browser_opens_for_the_form_and_refuses_without_a_key() {
         let mut silo = library();
         std::mem::drop(silo.update(Message::OpenImport));
-        std::mem::drop(silo.update(Message::OpenOnlineArt));
+        std::mem::drop(silo.update(Message::OpenOnlineArt(Role::Wallpaper)));
         assert_eq!(
             silo.nav.modal().map(|state| state.modal()),
             Some(crate::navigation::Modal::OnlineArt),
@@ -8297,6 +8276,48 @@ mod tests {
             notice.contains("SteamGridDB"),
             "no key is reported: {notice}"
         );
+    }
+
+    #[test]
+    fn each_search_online_button_opens_the_overlay_on_its_own_slot() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::OpenImport));
+        std::mem::drop(silo.update(Message::OpenOnlineArt(Role::Logo)));
+        let picker = silo.online_art().expect("the overlay is open");
+        assert_eq!(
+            picker.kind(),
+            crate::onlineart::Kind::Logo,
+            "the Logo group opens logos, never heroes"
+        );
+        assert_eq!(picker.kind().sgdb(), "logos");
+
+        std::mem::drop(silo.update(Message::ModalButton(0)));
+        std::mem::drop(silo.update(Message::OpenOnlineArt(Role::Wallpaper)));
+        let picker = silo.online_art().expect("the overlay is open");
+        assert_eq!(
+            picker.kind(),
+            crate::onlineart::Kind::Wallpaper,
+            "the Background wallpaper group opens heroes"
+        );
+        assert_eq!(picker.kind().sgdb(), "heroes");
+    }
+
+    #[test]
+    fn each_change_button_opens_the_browser_for_its_own_slot_with_no_question() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::OpenImport));
+        let _ = silo.update(Message::OpenArtPicker(Role::Logo));
+        assert_eq!(
+            silo.art_picker().step,
+            crate::artpicker::Step::Browsing,
+            "no role dialog comes before the OS browser"
+        );
+        assert_eq!(silo.art_picker().role, Some(Role::Logo));
+
+        std::mem::drop(silo.update(Message::ArtPickerCancel));
+        let _ = silo.update(Message::OpenArtPicker(Role::Wallpaper));
+        assert_eq!(silo.art_picker().step, crate::artpicker::Step::Browsing);
+        assert_eq!(silo.art_picker().role, Some(Role::Wallpaper));
     }
 
     #[test]

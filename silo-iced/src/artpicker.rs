@@ -3,12 +3,11 @@
 //! Ported from `src/renderer/js/modals.js` (`btn-pick-logo`, `btn-pick-wallpaper-modal`)
 //! and the `.asset-picker` block of `src/renderer/index.html`:
 //!
-//! 1. **Pick the role.** The reference asks which slot the image is for — a
-//!    transparent `Logo`, or the `Background wallpaper` — because the two have
-//!    different size limits and different file names on disk.
-//! 2. **Pick the file.** The reference opens the platform's own file browser
-//!    (`pickLogo` / `pickWallpaper`); this build calls the same OS dialog.
-//! 3. **Animated logos ask a policy.** A `.gif` logo cannot simply play forever
+//! 1. **The slot is the button.** Each field group's `Change` button opens the
+//!    platform's own file browser for its own slot — `pickLogo` for the Logo
+//!    group, `pickWallpaper` for the Background wallpaper group. The reference
+//!    asks no role question; there is no role dialog.
+//! 2. **Animated logos ask a policy.** A `.gif` logo cannot simply play forever
 //!    behind a launcher, so the reference stops and asks `Play once` or
 //!    `Loop indefinitely`; the wallpaper slot never asks.
 //!
@@ -26,27 +25,10 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 2] = [Role::Logo, Role::Wallpaper];
-
     pub fn label(self) -> &'static str {
         match self {
             Role::Logo => "Logo",
             Role::Wallpaper => "Background wallpaper",
-        }
-    }
-
-    /// The small note beside the label in the reference's field group.
-    pub fn requirement(self) -> &'static str {
-        match self {
-            Role::Logo => "Transparent PNG",
-            Role::Wallpaper => "Optional",
-        }
-    }
-
-    pub fn detail(self) -> &'static str {
-        match self {
-            Role::Logo => "Drawn over the artwork and in the library rail.",
-            Role::Wallpaper => "Fills the window behind the library.",
         }
     }
 
@@ -85,9 +67,7 @@ impl GifPolicy {
 pub enum Step {
     #[default]
     Closed,
-    /// The reference's role choice: Logo or Background wallpaper.
-    ChooseRole,
-    /// The platform file browser is open for `role`.
+    /// The platform file browser is open for the button's role.
     Browsing,
     /// An animated logo was chosen; the play policy is being asked.
     GifPolicy,
@@ -118,35 +98,28 @@ impl ArtPicker {
         self.step != Step::Closed
     }
 
-    /// Open the role choice. Every opening starts from scratch, so a cancelled
-    /// pick can never leak into the next one.
-    pub fn open(&mut self) {
-        self.step = Step::ChooseRole;
-        self.role = None;
-        self.browsing_role = None;
+    /// Open the file browser for the role the pressed button belongs to. Every
+    /// opening starts from scratch, so a cancelled pick can never leak into the
+    /// next one.
+    pub fn open(&mut self, role: Role) {
+        self.step = Step::Browsing;
+        self.role = Some(role);
+        self.browsing_role = Some(role);
         self.pending_gif = None;
         self.error = None;
     }
 
-    /// The role was chosen: the file browser opens for it.
-    pub fn choose_role(&mut self, role: Role) {
-        self.role = Some(role);
-        self.browsing_role = Some(role);
-        self.step = Step::Browsing;
-        self.error = None;
-    }
-
     /// The browser closed with a file. An animated logo asks its policy first;
-    /// anything else is accepted straight away. A cancelled browser leaves the
-    /// picker where it was so the role can be chosen again.
+    /// anything else is accepted straight away. A cancelled browser closes the
+    /// picker and changes nothing.
     pub fn accept(&mut self, path: Option<PathBuf>) {
         let Some(path) = path else {
-            self.cancel_browse();
+            self.cancel();
             return;
         };
         let Some(role) = self.browsing_role.or(self.role) else {
-            self.error = Some("Choose what the image is for first.".to_string());
-            self.step = Step::ChooseRole;
+            self.error = Some("No artwork slot for this pick.".to_string());
+            self.step = Step::Closed;
             return;
         };
         if role.allows_animation() && is_animated(&path) {
@@ -177,14 +150,6 @@ impl ArtPicker {
         self.browsing_role = None;
         self.pending_gif = None;
         self.error = None;
-    }
-
-    /// The browser closed on nothing: back to the role choice.
-    fn cancel_browse(&mut self) {
-        self.pending_gif = None;
-        self.step = Step::ChooseRole;
-        self.role = None;
-        self.browsing_role = None;
     }
 
     fn finish(&mut self) {
@@ -249,28 +214,28 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_asks_for_the_role_before_it_opens_a_browser() {
+    fn the_picker_opens_the_browser_for_the_given_role() {
         let mut picker = ArtPicker::new();
         assert_eq!(picker.step, Step::Closed);
 
-        picker.open();
-        assert_eq!(picker.step, Step::ChooseRole);
-        assert!(picker.is_open());
-        assert!(
-            picker.role.is_none(),
-            "no role is assumed before the choice"
+        picker.open(Role::Wallpaper);
+        assert_eq!(
+            picker.step,
+            Step::Browsing,
+            "the button's slot opens the browser with no question first"
         );
-
-        picker.choose_role(Role::Wallpaper);
-        assert_eq!(picker.step, Step::Browsing);
+        assert!(picker.is_open());
         assert_eq!(picker.role, Some(Role::Wallpaper));
+
+        picker.cancel();
+        picker.open(Role::Logo);
+        assert_eq!(picker.role, Some(Role::Logo));
     }
 
     #[test]
     fn a_still_image_is_accepted_for_the_role_that_was_chosen() {
         let mut picker = ArtPicker::new();
-        picker.open();
-        picker.choose_role(Role::Logo);
+        picker.open(Role::Logo);
         picker.accept(Some(PathBuf::from("C:/Pictures/logo.png")));
 
         assert_eq!(picker.step, Step::Closed);
@@ -283,8 +248,7 @@ mod tests {
     #[test]
     fn a_gif_logo_asks_its_play_policy_but_a_gif_wallpaper_does_not() {
         let mut picker = ArtPicker::new();
-        picker.open();
-        picker.choose_role(Role::Logo);
+        picker.open(Role::Logo);
         picker.accept(Some(gif()));
         assert_eq!(picker.step, Step::GifPolicy, "the logo stops to ask");
         assert!(
@@ -297,8 +261,7 @@ mod tests {
         assert_eq!(picker.take_chosen().map(|(role, _)| role), Some(Role::Logo));
 
         let mut picker = ArtPicker::new();
-        picker.open();
-        picker.choose_role(Role::Wallpaper);
+        picker.open(Role::Wallpaper);
         picker.accept(Some(gif()));
         assert_eq!(
             picker.step,
@@ -312,17 +275,16 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_the_browser_returns_to_the_role_choice_and_leaks_nothing() {
+    fn cancelling_the_browser_closes_the_picker_and_leaks_nothing() {
         let mut picker = ArtPicker::new();
-        picker.open();
-        picker.choose_role(Role::Logo);
+        picker.open(Role::Logo);
         picker.accept(None);
 
-        assert_eq!(picker.step, Step::ChooseRole);
+        assert_eq!(picker.step, Step::Closed);
         assert!(picker.role.is_none());
         assert!(picker.chosen.is_none());
 
-        picker.choose_role(Role::Wallpaper);
+        picker.open(Role::Wallpaper);
         picker.accept(Some(PathBuf::from("C:/Pictures/bg.png")));
         assert_eq!(
             picker.take_chosen().map(|(role, _)| role),
@@ -334,8 +296,7 @@ mod tests {
     #[test]
     fn closing_the_picker_clears_every_choice() {
         let mut picker = ArtPicker::new();
-        picker.open();
-        picker.choose_role(Role::Logo);
+        picker.open(Role::Logo);
         picker.accept(Some(gif()));
         assert_eq!(picker.step, Step::GifPolicy);
 

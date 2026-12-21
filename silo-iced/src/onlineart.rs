@@ -4,8 +4,9 @@
 //!
 //! 1. **Search.** A title goes to SteamGridDB and the confident matches come
 //!    back as a list. The game the Add/Edit form is showing seeds the field.
-//! 2. **Gallery.** One page of that game's art for the chosen kind (wallpapers
-//!    are `heroes`, logos are `logos`), each card carrying its thumbnail, size
+//! 2. **Gallery.** One page of that game's art for the kind its field group
+//!    opened with (the Background wallpaper group is `heroes`, the Logo group
+//!    is `logos`), each card carrying its thumbnail, size
 //!    and kind. Choosing a card previews it; Apply downloads it and hands the
 //!    file to the form's artwork slot, which the existing filing path copies
 //!    into the artwork folder on save.
@@ -26,12 +27,29 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 2] = [Kind::Wallpaper, Kind::Logo];
+    /// The kind a field group's Search online button opens: the Logo group
+    /// searches logos, the Background wallpaper group searches heroes.
+    pub fn of_role(role: crate::artpicker::Role) -> Kind {
+        match role {
+            crate::artpicker::Role::Logo => Kind::Logo,
+            crate::artpicker::Role::Wallpaper => Kind::Wallpaper,
+        }
+    }
 
-    pub fn label(self) -> &'static str {
+    /// `#online-art-sub`, word for word, for the slot the overlay was opened
+    /// for.
+    pub fn sub(self) -> &'static str {
         match self {
-            Kind::Wallpaper => "Wallpaper",
-            Kind::Logo => "Logo",
+            Kind::Logo => "Search a game, then pick its logo.",
+            Kind::Wallpaper => "Search a game, then pick its wallpaper.",
+        }
+    }
+
+    /// `#btn-art-apply` for the slot the overlay was opened for.
+    pub fn apply_label(self) -> &'static str {
+        match self {
+            Kind::Logo => "Use this logo",
+            Kind::Wallpaper => "Use this wallpaper",
         }
     }
 
@@ -84,17 +102,20 @@ pub struct Picker {
 }
 
 impl Picker {
-    pub fn new() -> Self {
+    /// A fresh picker for one slot. The kind is fixed for the life of the
+    /// overlay: the reference has no kind switch inside it.
+    pub fn new(kind: Kind) -> Self {
         Self {
             stage: Some(Stage::Search),
-            kind: Some(Kind::Wallpaper),
+            kind: Some(kind),
             ..Self::default()
         }
     }
 
-    /// Open with the form's game name in the field, as the reference does.
-    pub fn open(&mut self, name: &str) {
-        *self = Self::new();
+    /// Open for the slot the pressed button belongs to, with the form's game
+    /// name in the field, as the reference does.
+    pub fn open(&mut self, kind: Kind, name: &str) {
+        *self = Self::new(kind);
         self.query = name.to_string();
     }
 
@@ -212,7 +233,7 @@ mod tests {
 
     #[test]
     fn the_next_page_appends_and_keeps_the_selection() {
-        let mut picker = Picker::new();
+        let mut picker = Picker::new(Kind::Wallpaper);
         picker.show_page(vec![art(1, 1920, 620), art(2, 3840, 1240)], 0, true);
         picker.step(1);
         assert_eq!(picker.selected, 1);
@@ -248,17 +269,42 @@ mod tests {
 
     #[test]
     fn opening_the_picker_seeds_the_field_with_the_forms_title() {
-        let mut picker = Picker::new();
-        picker.open("Hollow Knight");
+        let mut picker = Picker::new(Kind::Logo);
+        picker.open(Kind::Logo, "Hollow Knight");
         assert_eq!(picker.query, "Hollow Knight");
         assert_eq!(picker.stage(), Stage::Search);
-        assert_eq!(picker.kind(), Kind::Wallpaper);
+        assert_eq!(picker.kind(), Kind::Logo, "the Logo group opens logos");
         assert!(picker.thumbs.is_empty());
     }
 
     #[test]
+    fn each_slot_brings_its_own_collection_copy_and_apply_label() {
+        assert_eq!(Kind::of_role(crate::artpicker::Role::Logo), Kind::Logo);
+        assert_eq!(
+            Kind::of_role(crate::artpicker::Role::Wallpaper),
+            Kind::Wallpaper
+        );
+        assert_eq!(Kind::Logo.sgdb(), "logos");
+        assert_eq!(Kind::Wallpaper.sgdb(), "heroes");
+        assert_eq!(Kind::Logo.sub(), "Search a game, then pick its logo.");
+        assert_eq!(
+            Kind::Wallpaper.sub(),
+            "Search a game, then pick its wallpaper."
+        );
+        assert_eq!(Kind::Logo.apply_label(), "Use this logo");
+        assert_eq!(Kind::Wallpaper.apply_label(), "Use this wallpaper");
+        let mut picker = Picker::new(Kind::Wallpaper);
+        picker.open(Kind::Wallpaper, "Hollow Knight");
+        assert_eq!(
+            picker.kind(),
+            Kind::Wallpaper,
+            "the wallpaper group opens heroes"
+        );
+    }
+
+    #[test]
     fn the_gallery_clamps_its_selection_and_keeps_a_thumbnail_per_card() {
-        let mut picker = Picker::new();
+        let mut picker = Picker::new(Kind::Wallpaper);
         picker.show_arts(vec![art(1, 1920, 620), art(2, 3840, 1240)]);
         assert_eq!(picker.stage(), Stage::Gallery);
         assert_eq!(picker.thumbs.len(), 2, "one slot per card");
@@ -275,7 +321,7 @@ mod tests {
 
     #[test]
     fn an_empty_gallery_says_so_instead_of_selecting_nothing() {
-        let mut picker = Picker::new();
+        let mut picker = Picker::new(Kind::Wallpaper);
         picker.show_arts(Vec::new());
         assert_eq!(picker.selected_art(), None);
         assert_eq!(
@@ -288,7 +334,7 @@ mod tests {
 
     #[test]
     fn the_caption_reads_the_size_kind_and_style() {
-        let mut picker = Picker::new();
+        let mut picker = Picker::new(Kind::Wallpaper);
         picker.show_arts(vec![art(1, 3840, 1240)]);
         assert_eq!(picker.caption(0), "3840 × 1240 · PNG");
         picker.arts[0].style = Some("alternate".to_string());
@@ -304,7 +350,7 @@ mod tests {
             crate::artpicker::Role::Logo,
             "a logo lands in the logo slot"
         );
-        let mut picker = Picker::new();
+        let mut picker = Picker::new(Kind::Wallpaper);
         picker.game = Some(game("Celeste"));
         picker.gallery_title = "Celeste".to_string();
         assert_eq!(picker.gallery_line(), "2 · Wallpapers for Celeste");
