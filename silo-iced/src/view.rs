@@ -4103,8 +4103,9 @@ impl<'a> PageFrame<'a> {
         // `.settings-footer` overrides the shared `.page-foot` padding with
         // 16px 32px 32px 32px in reference pixels. The panel's lower edge cuts
         // the last 16px of that bottom padding, so the rule reads at row 761
-        // and the buttons at 778..815.
-        let settings_foot = self.title == "Settings";
+        // and the buttons at 778..815. The statistics footer reads the same
+        // rows, so it gets the same padding.
+        let settings_foot = matches!(self.title, "Settings" | "Statistics");
         let foot = container(
             row![
                 self.footer_left,
@@ -4116,10 +4117,10 @@ impl<'a> PageFrame<'a> {
         )
         .width(Length::Fill)
         .padding(Padding {
-            top: if settings_foot { 16.0 } else { 18.0 * scale },
+            top: if settings_foot { 17.0 } else { 18.0 * scale },
             right: if settings_foot { 34.0 } else { pad },
-            bottom: if settings_foot { 17.0 } else { 18.0 * scale },
-            left: if settings_foot { 32.0 } else { pad },
+            bottom: if settings_foot { 16.0 } else { 18.0 * scale },
+            left: if settings_foot { 35.0 } else { pad },
         })
         .style(move |_: &Theme| container::Style {
             background: Some(Background::Color(Color::BLACK)),
@@ -4425,13 +4426,28 @@ fn settings_footer_button(
     primary: bool,
     message: Option<Message>,
     fixed_width: Option<f32>,
+    chevron: bool,
 ) -> Element<'static, Message> {
-    let label = label.to_string();
+    let label = text(label.to_string())
+        .size(13.0 * scale)
+        .font(crate::ui_font(iced::font::Weight::Semibold))
+        .color(if primary { ACCENT_INK } else { PAGE_GHOST });
+    let content: Element<'static, Message> = if chevron {
+        row![back_chevron(scale), label]
+            .spacing(8.0 * scale)
+            .align_y(Alignment::Center)
+            .into()
+    } else {
+        label.into()
+    };
+    // Iced lays a button's child at the top of its padded box; the reference
+    // centres the label and chevron in the 38px height.
     let button = button(
-        text(label)
-            .size(13.0 * scale)
-            .font(crate::ui_font(iced::font::Weight::Semibold))
-            .color(if primary { ACCENT_INK } else { PAGE_GHOST }),
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
     )
     .height(Length::Fixed(44.0 * scale))
     .padding(Padding {
@@ -4477,46 +4493,6 @@ fn settings_footer_button(
 /// (`<path d="M10 3 5 8l5 5" />`, 1.6px round stroke) beside the word, not as a
 /// text glyph, so the angle and weight hold at every scale. This draws the same
 /// three points on the same 16-unit grid.
-fn back_button(scale: f32, message: Message) -> Element<'static, Message> {
-    button(
-        row![
-            back_chevron(scale),
-            text("Back")
-                .size(13.0 * scale)
-                .font(crate::ui_font(iced::font::Weight::Semibold))
-                .color(PAGE_GHOST),
-        ]
-        .spacing(8.0 * scale)
-        .align_y(Alignment::Center),
-    )
-    .height(Length::Fixed(44.0 * scale))
-    .padding(Padding {
-        right: 16.0 * scale,
-        left: 12.0 * scale,
-        ..Padding::ZERO
-    })
-    .on_press(message)
-    .style(move |_theme: &Theme, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(Background::Color(if hovered {
-                Color::from_rgb(0.0627, 0.0627, 0.0784)
-            } else {
-                Color::TRANSPARENT
-            })),
-            text_color: PAGE_GHOST,
-            border: Border {
-                color: PAGE_GHOST_LINE,
-                width: 1.0,
-                radius: (10.0 * scale).into(),
-            },
-            shadow: Shadow::default(),
-            snap: false,
-        }
-    })
-    .into()
-}
-
 fn back_chevron(scale: f32) -> Element<'static, Message> {
     iced::widget::canvas::Canvas::new(BackChevron { scale })
         .width(Length::Fixed(16.0 * scale))
@@ -5143,6 +5119,31 @@ fn stats_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Mes
             .into()
     };
 
+    // `.page-foot` is `justify-content: space-between`, so with only the pad
+    // hint and Back in it: no controller hides the hint and Back sits at the
+    // left edge; with a controller the hint takes the left and Back the right.
+    // Back is the 0.86-scaled ghost button, 82x38 with its chevron.
+    let foot = (viewport.height / 1080.0)
+        .min(viewport.width / 1920.0)
+        .clamp(0.86, 1.2);
+    let back = settings_footer_button(
+        foot,
+        "Back",
+        false,
+        Some(Message::Action(crate::action::UiAction::Back)),
+        Some(96.0 * foot),
+        true,
+    );
+    let empty: Element<'_, Message> = Space::new()
+        .width(Length::Shrink)
+        .height(Length::Shrink)
+        .into();
+    let (footer_left, footer_right): (Element<'_, Message>, Element<'_, Message>) =
+        if state.controller().is_some() {
+            (hint, back)
+        } else {
+            (back, empty)
+        };
     let panel = PageFrame {
         scale,
         width: page_width(viewport),
@@ -5155,8 +5156,8 @@ fn stats_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Mes
             .spacing(14.0 * scale)
             .width(Length::Fill)
             .into(),
-        footer_left: hint,
-        footer_right: back_button(scale, Message::Action(crate::action::UiAction::Back)),
+        footer_left,
+        footer_right,
     };
 
     page_area(panel.into_element(), viewport, scale, page_width(viewport))
@@ -6235,10 +6236,11 @@ fn settings_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, 
                     false,
                     Some(Message::Settings(SettingsMessage::Close)),
                     Some(96.0 * foot),
+                    false,
                 ),
                 // Inert in this pass: the label and box are the reference's,
                 // the save behaviour comes later.
-                settings_footer_button(foot, "Save changes", true, None, None),
+                settings_footer_button(foot, "Save changes", true, None, None, false),
             ]
             .spacing(10.0 * foot)
             .align_y(Alignment::Center)
