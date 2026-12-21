@@ -1558,6 +1558,12 @@ fn keyboard_button<'a>(target: crate::osk::OskTarget, scale: f32) -> Element<'a,
 }
 
 fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Message> {
+    // `#online-art-modal` has its own fixed 560x400 card: min-height 400px,
+    // 24px padding and 1px hairline, with the search row, stage line and
+    // footer on the reference's rows. Only its results region scrolls.
+    if modal.modal() == Modal::OnlineArt {
+        return online_art_layer(state, modal);
+    }
     let size = state.viewport();
     // `#backup-name-modal` is its own narrow panel: 350px, never wider than the
     // window allows.
@@ -1565,9 +1571,6 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
         (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 350.0)
     } else if modal.modal() == Modal::Migration {
         // `#migrate-modal` is 560px wide, the same as the other library dialogs.
-        (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 560.0)
-    } else if modal.modal() == Modal::OnlineArt {
-        // `#online-art-modal`: a fixed 560px shell; only its results scroll.
         (size.width - 32.0).clamp(MODAL_MIN_WIDTH, 560.0)
     } else if modal.modal() == Modal::BackupManager {
         // `#backup-manager-modal` is 540px wide.
@@ -1601,10 +1604,6 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
     }
     // The migration dialog ends with the Steam report, so it takes every pixel
     // the card allows: a fixed 168px body cut the report off below its fold.
-
-    if modal.modal() == Modal::OnlineArt {
-        body = 300.0;
-    }
     // The checklist is as tall as its rows, capped at the reference's 300px list.
     if modal.modal() == Modal::ScanResults {
         let rows = state.settings().discovery.candidates.len() as f32;
@@ -1629,21 +1628,10 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
 
     let details = modal_details(state, modal);
     let body: Element<'a, Message> = viewport_scroll(details, body);
-    // `#online-art-sub`: the art browser's line names the slot the field
-    // group's button belongs to; every other dialog keeps its one line.
-    let description = if modal.modal() == Modal::OnlineArt {
-        state
-            .online_art()
-            .map(|picker| picker.kind())
-            .unwrap_or(crate::onlineart::Kind::Wallpaper)
-            .sub()
-    } else {
-        modal.modal().description()
-    };
-    let card = container(
+    let card: Element<'a, Message> = container(
         iced::widget::column![
             text(modal.modal().title()).size(20).color(TEXT),
-            text(description)
+            text(modal.modal().description())
                 .size(12)
                 .color(MUTED)
                 .width(Length::Fill)
@@ -1662,7 +1650,15 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
     .width(Length::Fixed(card_width))
     .height(Length::Fixed(card_height))
     .padding(MODAL_PADDING)
-    .style(|_: &Theme| container::Style {
+    .style(modal_card_style)
+    .into();
+
+    modal_scrim(card)
+}
+
+/// The flat modal card: `--surface-0` fill under a 1px hairline.
+fn modal_card_style(_: &Theme) -> container::Style {
+    container::Style {
         background: Some(Background::Color(Color::from_rgb(0.055, 0.055, 0.065))),
         border: Border {
             color: HAIRLINE,
@@ -1675,8 +1671,11 @@ fn modal_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Messag
             blur_radius: 48.0,
         },
         ..container::Style::default()
-    });
+    }
+}
 
+/// The modal dimmer with the card centred on it.
+fn modal_scrim<'a>(card: Element<'a, Message>) -> Element<'a, Message> {
     Stack::new()
         .push(
             container(Space::new().width(Length::Fill).height(Length::Fill))
@@ -2372,9 +2371,6 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
             .into(),
         );
         return iced::widget::column(rows).spacing(14).into();
-    }
-    if modal.modal() == Modal::OnlineArt {
-        return online_art_body(state);
     }
     if modal.modal() == Modal::BackupName {
         // `#backup-name-modal`: one optional field. The timestamp is used when
@@ -8654,7 +8650,209 @@ fn footer(state: &Silo) -> Element<'_, Message> {
         .into()
 }
 
-/// `#online-art-overlay`: stage 1 is the title search, stage 2 the gallery of
+/// `#online-art-overlay`: the 560 x 400 card. `#online-art-modal` is
+/// `min-height: 400px` with the 24px `.glass-panel` padding and 1px hairline,
+/// so its content box is 510 x 350: a 60.5px header, a 38px search row with
+/// 16px below, a 14px stage row with 12px below, the scrolling results, and
+/// the 52px footer 16px below them. Iced draws the 1px hairline inside the
+/// box, so the padding is 25px to put the content at x 513, y 257.
+fn online_art_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Message> {
+    use crate::onlineart::Stage;
+
+    let Some(picker) = state.online_art() else {
+        return Space::new().width(Length::Fill).height(Length::Fill).into();
+    };
+    let kind = picker.kind();
+
+    // `.panel-title`: 15px, line 19.5px, 4px below; `#online-art-sub`: 14px,
+    // line 21px, 16px below. Together 60.5px.
+    let header = container(
+        iced::widget::column![
+            container(
+                text(modal.modal().title())
+                    .size(15)
+                    .color(TEXT)
+                    .font(crate::ui_font(iced::font::Weight::Semibold)),
+            )
+            .height(Length::Fixed(19.5))
+            .align_y(Alignment::Center),
+            container(text(kind.sub()).size(14).color(MUTED))
+                .height(Length::Fixed(21.0))
+                .align_y(Alignment::Center),
+        ]
+        .spacing(4.0),
+    )
+    .padding(Padding {
+        bottom: 16.0,
+        ..Padding::ZERO
+    })
+    .width(Length::Fill);
+
+    // `.online-art-search-row`: 38px tall, 8px gap, 16px below. The field is
+    // `height: 38px; padding: 0 13px` and takes the rest of the row; the button
+    // is `min-width: 96px` and stretches to the row.
+    let search_row = container(
+        row![
+            iced::widget::text_input("Search game title…", picker.query.as_str())
+                .id(iced::widget::Id::new("online-art-search"))
+                .size(14)
+                .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(38.0)))
+                .padding([0, 13])
+                .width(Length::Fill)
+                .on_input(Message::OnlineArtQuery)
+                .on_submit(Message::OnlineArtSearch)
+                .style(page_input_style),
+            button(text("Search").size(14).color(Color::WHITE))
+                .width(Length::Fixed(96.0))
+                .height(Length::Fixed(38.0))
+                .padding([0, 16])
+                .on_press(Message::OnlineArtSearch)
+                .style(glass_button_style),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding {
+        bottom: 16.0,
+        ..Padding::ZERO
+    })
+    .width(Length::Fill);
+
+    // `.online-art-stagebar`: one 14px row, 12px below; the monitor sits at
+    // the right end when the gallery is showing.
+    let stage_line = match picker.stage() {
+        Stage::Search => "1 · Choose the game".to_string(),
+        Stage::Gallery => picker.gallery_line(),
+    };
+    let mut stage_children: Vec<Element<'a, Message>> =
+        vec![text(stage_line).size(11).color(FAINT).into()];
+    if picker.stage() == Stage::Gallery {
+        stage_children.push(Space::new().width(Length::Fill).into());
+        let monitor = picker.monitor.as_deref().unwrap_or("Monitor unknown");
+        stage_children.push(text(monitor).size(10).color(FAINT).into());
+    }
+    let stagebar = container(
+        row(stage_children)
+            .spacing(8)
+            .height(Length::Fixed(14.0))
+            .align_y(Alignment::Center),
+    )
+    .padding(Padding {
+        bottom: 12.0,
+        ..Padding::ZERO
+    })
+    .width(Length::Fill);
+
+    // `#online-art-results`: the only part that scrolls, 141.5px at stage 1.
+    let results = viewport_scroll(online_art_body(state), 141.5);
+
+    // `.online-art-footer`: 16px above, a 1px hairline, 12px below it and 39px
+    // buttons at the right edge. `#btn-art-apply` has 24px side padding;
+    // `#btn-online-art-cancel` 16px; the gap is 8px.
+    let mut buttons: Vec<Element<'a, Message>> = vec![Space::new().width(Length::Fill).into()];
+    for (index, choice) in modal.modal().choices().iter().enumerate() {
+        let label = match choice {
+            ModalChoice::UseThisLogo => kind.apply_label(),
+            _ => choice.label(),
+        };
+        let side = match choice {
+            ModalChoice::UseThisLogo => 24.0,
+            _ => 16.0,
+        };
+        buttons.push(online_art_button(
+            *choice,
+            index,
+            modal.focus() == index,
+            label,
+            online_art_button_width(*choice, kind),
+            side,
+        ));
+    }
+    let rule = container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
+        .width(Length::Fill)
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Color(HAIRLINE)),
+            ..container::Style::default()
+        });
+    let footer = container(
+        iced::widget::column![
+            rule,
+            container(row(buttons).spacing(8).align_y(Alignment::Center)).padding(Padding {
+                top: 12.0,
+                ..Padding::ZERO
+            }),
+        ]
+        .spacing(0.0),
+    )
+    .padding(Padding {
+        top: 16.0,
+        ..Padding::ZERO
+    })
+    .width(Length::Fill);
+
+    let card: Element<'a, Message> = container(
+        iced::widget::column![header, search_row, stagebar, results, footer]
+            .spacing(0.0)
+            .align_x(Alignment::Start),
+    )
+    .width(Length::Fixed(560.0))
+    .height(Length::Fixed(400.0))
+    .padding(25.0)
+    .style(modal_card_style)
+    .into();
+
+    modal_scrim(card)
+}
+
+/// One `#online-art-footer` button: 39px tall, 14px text, 8px radius, on the
+/// reference's own width (`padding: 10px 16px`, 24px for Apply, plus the 14px
+/// Inter label and the 1px hairline): Cancel 80.5px, "Use this logo" 137.5px,
+/// "Use this wallpaper" 174.5px. The focused choice wears the accent ring.
+fn online_art_button(
+    choice: ModalChoice,
+    index: usize,
+    focused: bool,
+    label: &'static str,
+    width: f32,
+    side: f32,
+) -> Element<'static, Message> {
+    button(text(label).size(14).color(availability_color(choice)))
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(39.0))
+        .padding(Padding {
+            top: 0.0,
+            right: side,
+            bottom: 0.0,
+            left: side,
+        })
+        .on_press(Message::ModalButton(index))
+        .style(move |_theme: &Theme, status| {
+            let mut style = dialog_button_style(status, availability_color(choice));
+            if focused {
+                style.border = Border {
+                    color: live_accent(),
+                    width: 2.0,
+                    radius: 8.0.into(),
+                };
+            }
+            style
+        })
+        .into()
+}
+
+/// The reference's footer button widths: the `.glass-btn` text at 14px Inter
+/// plus the 1px hairline and the side padding.
+fn online_art_button_width(choice: ModalChoice, kind: crate::onlineart::Kind) -> f32 {
+    match choice {
+        ModalChoice::UseThisLogo => match kind {
+            crate::onlineart::Kind::Logo => 137.5,
+            crate::onlineart::Kind::Wallpaper => 174.5,
+        },
+        _ => 80.5,
+    }
+}
+
+/// `#online-art-results`: stage 1 is the match list, stage 2 the gallery of
 /// that game's art. Cards carry their own thumbnail, and Apply downloads the
 /// chosen one into the form's artwork slot.
 fn online_art_body<'a>(state: &'a Silo) -> Element<'a, Message> {
@@ -8664,32 +8862,7 @@ fn online_art_body<'a>(state: &'a Silo) -> Element<'a, Message> {
         return Space::new().height(Length::Fixed(0.0)).into();
     };
 
-    let search = row![
-        iced::widget::text_input("Search game title…", &picker.query)
-            .id(iced::widget::Id::new("online-art-search"))
-            .size(12)
-            .padding(8)
-            .width(Length::Fill)
-            .on_input(Message::OnlineArtQuery)
-            .on_submit(Message::OnlineArtSearch)
-            .style(page_input_style),
-        small_button("Search", Message::OnlineArtSearch),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
-    let mut rows: Vec<Element<'a, Message>> = vec![search.into()];
-
-    let stage_line = match picker.stage() {
-        Stage::Search => "1 · Choose the game".to_string(),
-        Stage::Gallery => picker.gallery_line(),
-    };
-    rows.push(text(stage_line).size(11).color(FAINT).into());
-    // `#online-art-monitor`: the screen the fit labels are measured against.
-    if picker.stage() == Stage::Gallery {
-        let monitor = picker.monitor.as_deref().unwrap_or("Monitor unknown");
-        rows.push(text(monitor).size(10).color(FAINT).into());
-    }
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
 
     match picker.stage() {
         Stage::Search => {
@@ -8853,7 +9026,27 @@ fn online_art_body<'a>(state: &'a Silo) -> Element<'a, Message> {
     iced::widget::column(rows).spacing(10).into()
 }
 
-/// The small glass button the art overlay uses for Search and Apply.
+/// `.glass-btn`: white 10% fill under an 18% hairline, 16% on hover.
+fn glass_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(Background::Color(Color::from_rgba(
+            1.0,
+            1.0,
+            1.0,
+            if hovered { 0.16 } else { 0.10 },
+        ))),
+        text_color: Color::WHITE,
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
+/// The small glass button the art gallery uses for Show more and Apply.
 fn small_button<'a>(label: &'a str, message: Message) -> Element<'a, Message> {
     button(text(label).size(11).color(Color::WHITE))
         .padding(Padding {
@@ -8863,24 +9056,7 @@ fn small_button<'a>(label: &'a str, message: Message) -> Element<'a, Message> {
             left: 14.0,
         })
         .on_press(message)
-        .style(|_theme: &Theme, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(Color::from_rgba(
-                    1.0,
-                    1.0,
-                    1.0,
-                    if hovered { 0.16 } else { 0.10 },
-                ))),
-                text_color: Color::WHITE,
-                border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..button::Style::default()
-            }
-        })
+        .style(glass_button_style)
         .into()
 }
 
