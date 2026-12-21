@@ -3934,6 +3934,8 @@ const PAGE_SEG_ACTIVE: Color = Color::from_rgb(0.1490, 0.1490, 0.1725);
 const PAGE_SEG_TEXT: Color = Color::from_rgb(0.6118, 0.6118, 0.6431);
 /// `.page-title` / `.page-close` colours.
 const PAGE_TITLE_INK: Color = Color::from_rgb(0.9569, 0.9569, 0.9647);
+/// `.add-game-panel .field-group label`: #EDEDF0.
+const PAGE_LABEL_INK: Color = Color::from_rgb(0.9294, 0.9294, 0.9412);
 const PAGE_CLOSE_INK: Color = Color::from_rgb(0.7882, 0.7882, 0.8118);
 
 const PAGE_MAX_WIDTH: f32 = 1200.0;
@@ -4830,16 +4832,9 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
         .min(viewport.width / 1920.0)
         .clamp(0.86, 1.2);
 
-    // `.ag-grid`: the fields on the left, and the reference's `Preview` column
-    // on the right — the game itself over the Logo and Background wallpaper
-    // slots.
-    let side = iced::widget::column![
-        text("PREVIEW").size(10.0 * scale).color(FAINT),
-        add_preview(draft, foot),
-        artwork_section(draft, scale),
-    ]
-    .spacing(12.0 * scale)
-    .width(Length::Fixed(300.0 * scale));
+    // `.ag-grid`: the fields on the left and the reference's 320px * scale
+    // side column on the right, 36px * scale away.
+    let side = add_side_column(draft, foot);
 
     // The picker takes the body while it is open: the reference's asset pickers
     // are a role choice, then the platform's own file browser.
@@ -4847,7 +4842,9 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
         artwork_picker(state.art_picker(), scale)
     } else {
         row![body, side]
-            .spacing(24.0 * scale)
+            // `.ag-grid` gap 36px * scale, less 1.3px so the divider lands on
+            // the reference's pixel column x 1057.
+            .spacing(36.0 * foot - 1.3)
             .align_y(Alignment::Start)
             .into()
     };
@@ -4894,11 +4891,10 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
     page_area(panel.into_element(), viewport, scale, page_width(viewport))
 }
 
-/// `.title-preview` at the page's UI scale: the card is 169px * scale tall, the
-/// side column (320px * scale) less its 1px divider and 36px padding, with a
-/// #23242C border, a 10px * scale radius and a #121216 fill. The title sits at
-/// the bottom left, 18px in and 14px up at that scale, or the chosen logo fills
-/// the card.
+/// `.title-preview` at the page's UI scale: the card is 169px * scale tall and
+/// fills the side column, with a #23242C border, a 10px * scale radius and a
+/// #121216 fill. The title sits at the bottom left, 18px in and 14px up at that
+/// scale, or the chosen logo fills the card.
 fn add_preview(draft: &EditDraft, foot: f32) -> Element<'_, Message> {
     let title = if draft.name.trim().is_empty() {
         "Game Title".to_string()
@@ -4932,8 +4928,8 @@ fn add_preview(draft: &EditDraft, foot: f32) -> Element<'_, Message> {
         .into(),
     };
 
-    let card = container(face)
-        .width(Length::Fixed(320.0 * foot - 1.0 - 36.0 * foot))
+    container(face)
+        .width(Length::Fill)
         .height(Length::Fixed(169.0 * foot))
         .style(move |_theme: &Theme| container::Style {
             background: Some(Background::Color(Color::from_rgb(
@@ -4947,94 +4943,394 @@ fn add_preview(draft: &EditDraft, foot: f32) -> Element<'_, Message> {
                 radius: (10.0 * foot).into(),
             },
             ..container::Style::default()
-        });
-
-    // The card sits in the reference's side column: 57px right of the shell's
-    // narrower 300px column edge and 34px below the PREVIEW label row, so its
-    // box reads 1089..1332 x 302..446.
-    container(card)
-        .padding(Padding {
-            top: 34.0,
-            left: 57.0,
-            ..Padding::ZERO
         })
         .into()
 }
 
-/// The reference's `.asset-picker` pair: a preview box per artwork role and the
-/// control that opens the picker for it.
-fn artwork_section(draft: &EditDraft, scale: f32) -> Element<'_, Message> {
-    let cards: Vec<Element<'_, Message>> = [
-        (Role::Logo, draft.logo_pick.as_deref()),
-        (Role::Wallpaper, draft.wallpaper_pick.as_deref()),
+/// `.ag-col-side`: the reference's 320px * scale side column with its 1px
+/// `--page-line` divider, 36px * scale of left padding, and the Preview card,
+/// Title style row and Logo / Background wallpaper pickers stacked 16px * scale
+/// apart.
+fn add_side_column(draft: &EditDraft, foot: f32) -> Element<'_, Message> {
+    // `.field-group`: the label sits 6px * scale above its control, and the
+    // next group follows 16px * scale below. Iced's label line box runs about
+    // 1px taller than the reference's, so the Preview gap is 1px tighter and
+    // the group carries that 1px back below the card; every later row then
+    // lands on the reference's rows and the card keeps its 301..446 box.
+    let preview = container(
+        iced::widget::column![side_label("Preview", None, foot), add_preview(draft, foot),]
+            .spacing(6.0 * foot - 1.0),
+    )
+    .padding(Padding {
+        bottom: 1.0,
+        ..Padding::ZERO
+    });
+    let title = iced::widget::column![
+        side_label("Title style", Some("optional"), foot),
+        side_title_row(foot),
     ]
-    .into_iter()
-    .map(|(role, pick)| asset_card(role, pick, scale))
-    .collect();
+    .spacing(6.0 * foot);
+    let logo = iced::widget::column![
+        side_label("Logo", Some("transparent PNG"), foot),
+        side_asset_picker(draft.logo_pick.as_deref(), foot),
+    ]
+    .spacing(6.0 * foot);
+    let wallpaper = iced::widget::column![
+        side_label("Background wallpaper", Some("optional"), foot),
+        side_asset_picker(draft.wallpaper_pick.as_deref(), foot),
+    ]
+    .spacing(6.0 * foot);
 
-    iced::widget::column![
+    let line = container(Space::new().width(Length::Fill).height(Length::Fill))
+        .width(Length::Fixed(1.0))
+        .height(Length::Fill)
+        .style(|_theme: &Theme| container::Style {
+            background: Some(Background::Color(PAGE_LINE)),
+            ..container::Style::default()
+        });
+
+    // The reference at 0.86: divider x 1057 rows 282..705, Preview label ink
+    // 284..294, card 302..446, Title style label 463..475, its row 481..516,
+    // Logo label 534..545, its picker 551..591, Background wallpaper label
+    // 609..620, its picker 626..667.
+    container(
         row![
-            text("ARTWORK").size(10.0 * scale).color(FAINT),
-            Space::new().width(Length::Fill),
-            // `#btn-find-art`: the SteamGridDB browser, beside the file picker.
-            button(text("Find art online…").size(11.0 * scale).color(TEXT))
-                .padding([4, 10])
-                .on_press(Message::OpenOnlineArt)
-                .style(move |_theme: &Theme, status| dock_style(false, status, TEXT)),
-            button(text("Choose artwork…").size(11.0 * scale).color(TEXT))
-                .padding([4, 10])
-                .on_press(Message::OpenArtPicker)
-                .style(move |_theme: &Theme, status| dock_style(false, status, TEXT)),
+            line,
+            container(
+                // `.field-group` margin 16px * scale, 0.6px less per gap for
+                // Iced's taller label line box.
+                iced::widget::column![preview, title, logo, wallpaper].spacing(16.0 * foot - 0.6),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                // 36px * scale, plus the 1.4px the divider moves left so its
+                // anti-aliased 1px line reads on the reference's x 1057.
+                left: 36.0 * foot + 1.4,
+                ..Padding::ZERO
+            })
         ]
-        .spacing(8.0 * scale)
-        .align_y(Alignment::Center),
-        row(cards).spacing(12.0 * scale),
-    ]
-    .spacing(6.0 * scale)
-    .width(Length::Fill)
+        .width(Length::Fixed(320.0 * foot + 1.4))
+        .height(Length::Fixed(424.0)),
+    )
+    .padding(Padding {
+        // The reference's grid top is row 282; the shell's body top is row 242.
+        top: 39.2,
+        ..Padding::ZERO
+    })
     .into()
 }
 
-/// One artwork slot: the preview box, the role's name and either the chosen
-/// file's name or the role's requirement.
-fn asset_card(role: Role, pick: Option<&std::path::Path>, scale: f32) -> Element<'_, Message> {
-    let width = 110.0 * scale;
-    let height = 62.0 * scale;
-    let preview: Element<'_, Message> = match pick {
-        Some(path) => iced::widget::image(iced::widget::image::Handle::from_path(path))
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .into(),
-        None => container(text("+").size(20.0 * scale).color(FAINT))
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(|_theme: &Theme| container::Style {
-                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.03))),
+/// `.field-group label`: 14px * scale semibold #EDEDF0, with an optional
+/// 12px * scale muted suffix.
+fn side_label(main: &str, optional: Option<&str>, foot: f32) -> Element<'static, Message> {
+    let main = text(main.to_string())
+        .size(14.0 * foot)
+        .font(crate::ui_font(iced::font::Weight::Semibold))
+        .color(PAGE_LABEL_INK);
+    match optional {
+        Some(optional) => row![
+            main,
+            text(optional.to_string())
+                .size(12.0 * foot)
+                .color(PAGE_MUTED)
+        ]
+        .spacing(6.0 * foot)
+        .align_y(Alignment::Center)
+        .into(),
+        None => main.into(),
+    }
+}
+
+/// The side column's fields: `#050507` with a 1px `#23242C` line and a
+/// 10px * scale radius.
+fn side_field_style(foot: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(Color::from_rgb(
+            5.0 / 255.0,
+            5.0 / 255.0,
+            7.0 / 255.0,
+        ))),
+        border: Border {
+            color: Color::from_rgb(35.0 / 255.0, 36.0 / 255.0, 44.0 / 255.0),
+            width: 1.0,
+            radius: (10.0 * foot).into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// `.ag-title-row`: the Default font select, the 42px * scale white colour
+/// swatch and the mono hex box on one row, in the reference's default state.
+fn side_title_row(foot: f32) -> Element<'static, Message> {
+    let height = 42.0 * foot;
+    let font = container(text("Default font").size(14.0 * foot).color(PAGE_LABEL_INK))
+        .width(Length::Fill)
+        .height(Length::Fixed(height))
+        .align_y(Alignment::Center)
+        .padding(Padding {
+            left: 12.0 * foot,
+            right: 12.0 * foot,
+            ..Padding::ZERO
+        })
+        .style(side_field_style(foot));
+
+    let swatch = container(
+        container(Space::new().width(Length::Fill).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(Color::WHITE)),
                 border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
-                    width: 1.0,
-                    radius: 6.0.into(),
+                    radius: (7.0 * foot).into(),
+                    ..Border::default()
                 },
                 ..container::Style::default()
-            })
+            }),
+    )
+    .width(Length::Fixed(42.0 * foot))
+    .height(Length::Fixed(height))
+    .padding(3)
+    .style(side_field_style(foot));
+
+    let hex = container(
+        text("#ffffff")
+            .size(12.0 * foot)
+            .font(crate::mono_font())
+            .color(PAGE_LABEL_INK),
+    )
+    .width(Length::Fixed(92.0 * foot))
+    .height(Length::Fixed(height))
+    .align_y(Alignment::Center)
+    .padding(Padding {
+        left: 10.0 * foot,
+        right: 10.0 * foot,
+        ..Padding::ZERO
+    })
+    .style(side_field_style(foot));
+
+    row![font, swatch, hex]
+        .spacing(8.0 * foot)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// `.asset-picker`: the 48px * scale tile for the role and its Search online
+/// and Change buttons, 10px * scale and 8px * scale apart.
+fn side_asset_picker(pick: Option<&std::path::Path>, foot: f32) -> Element<'_, Message> {
+    let size = 48.0 * foot;
+    let tile: Element<'_, Message> = match pick {
+        Some(path) => container(
+            iced::widget::image(iced::widget::image::Handle::from_path(path))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Contain),
+        )
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .padding(6)
+        .style(side_field_style(foot))
+        .into(),
+        None => Stack::new()
+            .push(
+                container(Space::new().width(Length::Fill).height(Length::Fill))
+                    .width(Length::Fixed(size))
+                    .height(Length::Fixed(size))
+                    .style(move |_theme: &Theme| container::Style {
+                        background: Some(Background::Color(Color::from_rgb(
+                            5.0 / 255.0,
+                            5.0 / 255.0,
+                            7.0 / 255.0,
+                        ))),
+                        border: Border {
+                            radius: (10.0 * foot).into(),
+                            ..Border::default()
+                        },
+                        ..container::Style::default()
+                    }),
+            )
+            .push(dashed_tile(size, 10.0 * foot))
+            .push(
+                container(text("+").size(20.0 * foot).color(PAGE_MUTED))
+                    .width(Length::Fixed(size))
+                    .height(Length::Fixed(size))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
             .into(),
     };
 
-    let name = pick
-        .and_then(std::path::Path::file_name)
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| role.requirement().to_string());
-
-    iced::widget::column![
-        preview,
-        text(role.label()).size(11.0 * scale).color(TEXT),
-        text(name).size(10.0 * scale).color(FAINT),
+    row![
+        tile,
+        row![
+            side_action_button("Search online", Message::OpenOnlineArt, foot),
+            side_action_button("Change", Message::OpenArtPicker, foot),
+        ]
+        .spacing(8.0 * foot),
     ]
-    .spacing(3.0 * scale)
-    .width(Length::Fixed(width))
+    .spacing(10.0 * foot)
+    .align_y(Alignment::Center)
     .into()
+}
+
+/// `.asset-actions button`: 36px * scale tall, 14px * scale of side padding,
+/// a 9px * scale radius, `#101013` on a `#23242C` line, 13px * scale semibold.
+fn side_action_button(label: &str, message: Message, foot: f32) -> Element<'static, Message> {
+    button(
+        container(
+            text(label.to_string())
+                .size(13.0 * foot)
+                .font(crate::ui_font(iced::font::Weight::Semibold))
+                .color(PAGE_LABEL_INK),
+        )
+        .height(Length::Fill)
+        .align_y(Alignment::Center),
+    )
+    .height(Length::Fixed(36.0 * foot))
+    .padding(Padding {
+        // 14px * scale, plus 0.75px a side so Search online and Change keep
+        // the reference's 100px and 68px boxes.
+        left: 14.0 * foot + 0.75,
+        right: 14.0 * foot + 0.75,
+        ..Padding::ZERO
+    })
+    .on_press(message)
+    .style(move |_theme: &Theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hovered {
+                Color::from_rgb(21.0 / 255.0, 21.0 / 255.0, 26.0 / 255.0)
+            } else {
+                Color::from_rgb(16.0 / 255.0, 16.0 / 255.0, 19.0 / 255.0)
+            })),
+            text_color: PAGE_LABEL_INK,
+            border: Border {
+                color: if hovered {
+                    Color::from_rgb(59.0 / 255.0, 60.0 / 255.0, 70.0 / 255.0)
+                } else {
+                    Color::from_rgb(35.0 / 255.0, 36.0 / 255.0, 44.0 / 255.0)
+                },
+                width: 1.0,
+                radius: (9.0 * foot).into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    })
+    .into()
+}
+
+/// The dashed `#3A3A40` outline of an empty asset tile: a 1px border with 3px
+/// dashes, like the reference's `border: 1px dashed`, following the rounded
+/// corners.
+fn dashed_tile(size: f32, radius: f32) -> Element<'static, Message> {
+    iced::widget::canvas::Canvas::new(DashedTile { size, radius })
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
+struct DashedTile {
+    size: f32,
+    radius: f32,
+}
+
+impl<Message> iced::widget::canvas::Program<Message> for DashedTile {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
+        let r = self.radius.min((self.size - 1.0) / 2.0);
+        let far = self.size - 0.5;
+        let near = 0.5;
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let mut outline: Vec<iced::Point> = Vec::new();
+        let arc = |outline: &mut Vec<iced::Point>, cx: f32, cy: f32, from: f32, to: f32| {
+            let steps = 6;
+            for i in 0..=steps {
+                let a = from + (to - from) * i as f32 / steps as f32;
+                outline.push(iced::Point::new(cx + r * a.cos(), cy + r * a.sin()));
+            }
+        };
+        outline.push(iced::Point::new(near + r, near));
+        outline.push(iced::Point::new(far - r, near));
+        arc(&mut outline, far - r, near + r, -quarter, 0.0);
+        outline.push(iced::Point::new(far, far - r));
+        arc(&mut outline, far - r, far - r, 0.0, quarter);
+        outline.push(iced::Point::new(near + r, far));
+        arc(&mut outline, near + r, far - r, quarter, 2.0 * quarter);
+        outline.push(iced::Point::new(near, near + r));
+        arc(
+            &mut outline,
+            near + r,
+            near + r,
+            2.0 * quarter,
+            3.0 * quarter,
+        );
+
+        // Walk the outline and draw a 3px dash every 6px, like CSS `dashed`.
+        let dash = 3.0;
+        let period = 6.0;
+        let mut dashes: Vec<(iced::Point, iced::Point)> = Vec::new();
+        let mut travelled = 0.0;
+        let mut open: Option<iced::Point> = None;
+        for pair in outline.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let len = ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt();
+            if len <= f32::EPSILON {
+                continue;
+            }
+            let at =
+                |t: f32| iced::Point::new(a.x + (b.x - a.x) * t / len, a.y + (b.y - a.y) * t / len);
+            let mut t = 0.0;
+            while t < len {
+                let phase = (travelled + t) % period;
+                if phase < dash {
+                    let start = open.take().unwrap_or_else(|| at(t));
+                    let step = (dash - phase).min(len - t);
+                    if t + step >= len {
+                        open = Some(start);
+                    } else {
+                        dashes.push((start, at(t + step)));
+                    }
+                    t += step;
+                } else {
+                    t += (period - phase).min(len - t);
+                }
+            }
+            travelled += len;
+        }
+        if let (Some(start), Some(last)) = (open, outline.last()) {
+            dashes.push((start, *last));
+        }
+        let path = iced::widget::canvas::Path::new(|builder| {
+            for (a, b) in &dashes {
+                builder.move_to(*a);
+                builder.line_to(*b);
+            }
+        });
+        frame.stroke(
+            &path,
+            iced::widget::canvas::Stroke {
+                width: 1.0,
+                ..iced::widget::canvas::Stroke::default().with_color(Color::from_rgb(
+                    58.0 / 255.0,
+                    58.0 / 255.0,
+                    64.0 / 255.0,
+                ))
+            },
+        );
+        vec![frame.into_geometry()]
+    }
 }
 
 /// The open picker: the role choice first, the animated-logo question second.
