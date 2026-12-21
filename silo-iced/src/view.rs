@@ -44,10 +44,39 @@ const TEXT: Color = Color::from_rgb(0.929, 0.929, 0.929);
 const MUTED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.55);
 /// `--text-faint`, used for the small uppercase labels.
 const FAINT: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.42);
-/// `--accent`: the restrained ivory accent used as the focus fill.
-const ACCENT: Color = Color::from_rgb(0.910, 0.910, 0.933);
-/// `--accent-ink`: text drawn on the accent.
-const ACCENT_INK: Color = Color::from_rgb(0.0, 0.0, 0.0);
+/// `--accent`'s neutral fallback, `#e8e8ee`, as RGB bits. `view` publishes the
+/// frame's live accent here from [`Silo::accent_color`] so widget styles,
+/// which cannot see the state, draw the wallpaper-derived accent.
+static LIVE_ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xE8E8EE);
+
+fn publish_accent(color: Color) {
+    let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
+    LIVE_ACCENT.store(
+        (byte(color.r) << 16) | (byte(color.g) << 8) | byte(color.b),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// `--accent`: the focused game's wallpaper colour, or the neutral ivory
+/// fallback (`crate::accent`).
+fn live_accent() -> Color {
+    let bits = LIVE_ACCENT.load(std::sync::atomic::Ordering::Relaxed);
+    Color::from_rgb8(
+        ((bits >> 16) & 0xFF) as u8,
+        ((bits >> 8) & 0xFF) as u8,
+        (bits & 0xFF) as u8,
+    )
+}
+
+/// `--accent-ink`: black or white, whichever reads better on the accent.
+fn accent_ink() -> Color {
+    let color = live_accent();
+    if crate::accent::prefers_black_ink(color.r, color.g, color.b) {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    }
+}
 /// `#f6254d`: the filter panel's edge and its selected chip.
 const FILTER_RED: Color = Color::from_rgb(246.0 / 255.0, 37.0 / 255.0, 77.0 / 255.0);
 /// The reference's `#ff5555`, used for anything destructive.
@@ -284,6 +313,7 @@ fn titlebar_control(
 }
 
 pub fn view(state: &Silo) -> Element<'_, Message> {
+    publish_accent(state.accent_color());
     let viewport = state.viewport();
     let metrics = Metrics::for_viewport(viewport);
     if std::env::var("SILO_PROBE").as_deref() == Ok("frame") {
@@ -587,7 +617,7 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
         }
     }
     if let Some(status) = &setup.status {
-        content.push(text(status.clone()).size(11).color(ACCENT).into());
+        content.push(text(status.clone()).size(11).color(live_accent()).into());
     }
 
     let mut actions: Vec<Element<'a, Message>> = Vec::new();
@@ -755,7 +785,7 @@ fn stat_popover<'a>(state: &'a Silo, metrics: Metrics) -> Option<Element<'a, Mes
         button(
             text(label)
                 .size(9)
-                .color(if active { ACCENT_INK } else { MUTED }),
+                .color(if active { accent_ink() } else { MUTED }),
         )
         .padding([3, 7])
         .on_press(Message::StatRange(days))
@@ -1048,19 +1078,19 @@ fn category_strip(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     // `.category-dot.active` has a two-layer `box-shadow` glow. A 22px soft
     // accent disc behind the dot stands in for it; Iced has no shadow, so this
     // is a drawn halo, not a blur.
-    let halo = Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.14);
+    let halo = Color::from_rgba(live_accent().r, live_accent().g, live_accent().b, 0.14);
     let dots = categories
         .iter()
         .enumerate()
         .map(|(index, category)| {
             let active = category == state.category();
             let fill = if active {
-                ACCENT
+                live_accent()
             } else {
                 Color::from_rgba(1.0, 1.0, 1.0, 0.15)
             };
             let line = if active {
-                ACCENT
+                live_accent()
             } else {
                 Color::from_rgba(1.0, 1.0, 1.0, 0.25)
             };
@@ -1727,14 +1757,18 @@ fn page_input_style(
     iced::widget::text_input::Style {
         background: Background::Color(Color::from_rgb(0.0784, 0.0784, 0.0941)),
         border: Border {
-            color: if focused { ACCENT } else { PAGE_GHOST_LINE },
+            color: if focused {
+                live_accent()
+            } else {
+                PAGE_GHOST_LINE
+            },
             width: 1.0,
             radius: 9.0.into(),
         },
         icon: PAGE_MUTED,
         placeholder: PAGE_MUTED,
         value: PAGE_GHOST,
-        selection: Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.35),
+        selection: Color::from_rgba(live_accent().r, live_accent().g, live_accent().b, 0.35),
     }
 }
 
@@ -1839,7 +1873,7 @@ fn transfer_body<'a>(state: &'a Silo) -> Element<'a, Message> {
         rows.push(
             text(problem.clone())
                 .size(12)
-                .color(ACCENT)
+                .color(live_accent())
                 .width(Length::Fill)
                 .into(),
         );
@@ -2037,7 +2071,7 @@ fn saveguard_body<'a>(state: &'a Silo, game: &'a Game) -> Element<'a, Message> {
         rows.push(
             text(problem.clone())
                 .size(12)
-                .color(ACCENT)
+                .color(live_accent())
                 .width(Length::Fill)
                 .into(),
         );
@@ -2090,9 +2124,9 @@ fn backup_row<'a>(snapshot: &BackupSnapshot, selected: bool, index: usize) -> El
     let kind = if snapshot.is_auto { "AUTO" } else { "MANUAL" };
     // The selected row is filled with the accent, so its text has to use the
     // accent ink; the button style alone cannot reach the child text widgets.
-    let ink = if selected { ACCENT_INK } else { TEXT };
-    let soft = if selected { ACCENT_INK } else { MUTED };
-    let faint = if selected { ACCENT_INK } else { FAINT };
+    let ink = if selected { accent_ink() } else { TEXT };
+    let soft = if selected { accent_ink() } else { MUTED };
+    let faint = if selected { accent_ink() } else { FAINT };
     button(
         row![
             text(kind).size(9).color(faint).width(Length::Fixed(50.0)),
@@ -2168,7 +2202,7 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
                                 .height(Length::Fixed(18.0))
                                 .style(move |_: &Theme| container::Style {
                                     background: if on {
-                                        Some(Background::Color(ACCENT))
+                                        Some(Background::Color(live_accent()))
                                     } else {
                                         Some(Background::Color(Color::TRANSPARENT))
                                     },
@@ -2538,13 +2572,13 @@ fn removal_body<'a>(state: &'a Silo, game: &'a Game, modal: Modal) -> Element<'a
 
     if let Some(removal) = removal {
         if let Some(progress) = &removal.progress {
-            rows.push(text(progress.clone()).size(11).color(ACCENT).into());
+            rows.push(text(progress.clone()).size(11).color(live_accent()).into());
         }
         if let Some(problem) = &removal.problem {
             rows.push(
                 text(problem.clone())
                     .size(11)
-                    .color(ACCENT)
+                    .color(live_accent())
                     .width(Length::Fill)
                     .into(),
             );
@@ -2781,14 +2815,14 @@ fn manager_body<'a>(state: &'a Silo) -> Element<'a, Message> {
         body = body.push(text(status.clone()).size(11).color(if manager.verifying {
             MUTED
         } else {
-            ACCENT
+            live_accent()
         }));
     }
     body.into()
 }
 
 fn snapshot_row(label: &str, index: usize, selected: bool) -> Element<'static, Message> {
-    let ink = if selected { ACCENT_INK } else { TEXT };
+    let ink = if selected { accent_ink() } else { TEXT };
     button(text(label.to_string()).size(12).color(ink))
         .width(Length::Fill)
         .padding([7, 10])
@@ -2798,7 +2832,7 @@ fn snapshot_row(label: &str, index: usize, selected: bool) -> Element<'static, M
 }
 
 fn uninstaller_row(file_name: &str, index: usize, selected: bool) -> Element<'static, Message> {
-    let ink = if selected { ACCENT_INK } else { TEXT };
+    let ink = if selected { accent_ink() } else { TEXT };
     button(text(file_name.to_string()).size(13).color(ink))
         .width(Length::Fill)
         .padding([7, 10])
@@ -2819,7 +2853,7 @@ fn modal_status<'a>(state: &'a Silo) -> Element<'a, Message> {
         .transfer()
         .and_then(|transfer| transfer.progress.clone())
     {
-        return text(progress).size(11).color(ACCENT).into();
+        return text(progress).size(11).color(live_accent()).into();
     }
     if state.notice().is_empty() {
         let hint = match state.modal().map(ModalState::modal) {
@@ -2869,7 +2903,9 @@ fn modal_status<'a>(state: &'a Silo) -> Element<'a, Message> {
         };
         text(hint).size(11).color(FAINT)
     } else {
-        text(state.notice().to_string()).size(11).color(ACCENT)
+        text(state.notice().to_string())
+            .size(11)
+            .color(live_accent())
     }
     .into()
 }
@@ -2927,7 +2963,11 @@ fn modal_button(choice: ModalChoice, index: usize, focused: bool) -> Element<'st
         .padding(2)
         .style(move |_: &Theme| container::Style {
             border: Border {
-                color: if focused { ACCENT } else { Color::TRANSPARENT },
+                color: if focused {
+                    live_accent()
+                } else {
+                    Color::TRANSPARENT
+                },
                 width: 2.0,
                 radius: 10.0.into(),
             },
@@ -3044,25 +3084,25 @@ fn nav_stats_icon() -> image::Handle {
 /// (`assets/icons/*-accent.png`, made by `.verify/ui-parity/tint.py`). The
 /// accent set is closed, so the copies are made once and drawn when the item
 /// is the page on screen or holds the focus.
-fn nav_home_icon_accent() -> image::Handle {
+fn nav_home_icon_live_accent() -> image::Handle {
     static ICON: OnceLock<image::Handle> = OnceLock::new();
     icon(&ICON, include_bytes!("../assets/icons/nav-home-accent.png"))
 }
-fn nav_stats_icon_accent() -> image::Handle {
+fn nav_stats_icon_live_accent() -> image::Handle {
     static ICON: OnceLock<image::Handle> = OnceLock::new();
     icon(
         &ICON,
         include_bytes!("../assets/icons/nav-stats-accent.png"),
     )
 }
-fn nav_import_icon_accent() -> image::Handle {
+fn nav_import_icon_live_accent() -> image::Handle {
     static ICON: OnceLock<image::Handle> = OnceLock::new();
     icon(
         &ICON,
         include_bytes!("../assets/icons/nav-import-accent.png"),
     )
 }
-fn nav_settings_icon_accent() -> image::Handle {
+fn nav_settings_icon_live_accent() -> image::Handle {
     static ICON: OnceLock<image::Handle> = OnceLock::new();
     icon(
         &ICON,
@@ -3182,7 +3222,7 @@ fn nav_item(
             // The shoulder's focus is a ring, like a pad cursor: the bar has
             // no fill of its own to light up.
             background: None,
-            text_color: if hovered { ACCENT } else { MUTED },
+            text_color: if hovered { live_accent() } else { MUTED },
             // `.topnav-item:focus-visible { outline: none }`: the reference gives the
             // bar item no ring at all, only the brighter icon and the underline.
             border: Border::default(),
@@ -3206,7 +3246,7 @@ fn nav_item(
         .style(move |_: &Theme| container::Style {
             background: Some(Background::Color(Color {
                 a: strip_opacity,
-                ..ACCENT
+                ..live_accent()
             })),
             ..container::Style::default()
         });
@@ -3292,7 +3332,7 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     items.push(nav_item(
         0,
         nav_home_icon(),
-        nav_home_icon_accent(),
+        nav_home_icon_live_accent(),
         Message::Action(crate::action::UiAction::Back),
         NavLook {
             current: active == NavItem::Home,
@@ -3305,7 +3345,7 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     items.push(nav_item(
         1,
         nav_stats_icon(),
-        nav_stats_icon_accent(),
+        nav_stats_icon_live_accent(),
         Message::OpenStats,
         NavLook {
             current: active == NavItem::Stats,
@@ -3318,7 +3358,7 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     items.push(nav_item(
         2,
         nav_import_icon(),
-        nav_import_icon_accent(),
+        nav_import_icon_live_accent(),
         Message::OpenImport,
         NavLook {
             current: active == NavItem::Import,
@@ -3331,7 +3371,7 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
     items.push(nav_item(
         3,
         nav_settings_icon(),
-        nav_settings_icon_accent(),
+        nav_settings_icon_live_accent(),
         Message::OpenSettings,
         NavLook {
             current: active == NavItem::Settings,
@@ -3484,7 +3524,7 @@ fn filter_tool(state: &Silo, fade: f32) -> Element<'static, Message> {
                 left: 4.0,
             })
             .style(|_: &Theme| container::Style {
-                background: Some(Background::Color(ACCENT)),
+                background: Some(Background::Color(live_accent())),
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
@@ -3536,7 +3576,7 @@ fn search_style(fade: f32) -> iced::widget::text_input::Style {
         icon: Color::from_rgba(1.0, 1.0, 1.0, 0.66 * fade),
         placeholder: Color::from_rgba(1.0, 1.0, 1.0, 0.40 * fade),
         value: Color::from_rgb(0.93, 0.93, 0.93),
-        selection: Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.35),
+        selection: Color::from_rgba(live_accent().r, live_accent().g, live_accent().b, 0.35),
     }
 }
 
@@ -3546,7 +3586,7 @@ fn filter_chip(label: String, active: bool, message: Message) -> Element<'static
         text(label)
             .size(9.0)
             .font(crate::ui_font(iced::font::Weight::Bold))
-            .color(if active { ACCENT_INK } else { Color::WHITE }),
+            .color(if active { accent_ink() } else { Color::WHITE }),
     )
     .padding(Padding {
         top: 4.0,
@@ -3568,7 +3608,7 @@ fn filter_chip(label: String, active: bool, message: Message) -> Element<'static
         };
         button::Style {
             background: Some(Background::Color(background)),
-            text_color: if active { ACCENT_INK } else { Color::WHITE },
+            text_color: if active { accent_ink() } else { Color::WHITE },
             border: Border {
                 color: Color::from_rgba(FILTER_RED.r, FILTER_RED.g, FILTER_RED.b, 0.6),
                 width: 1.0,
@@ -3594,7 +3634,7 @@ fn filter_panel(state: &Silo, viewport: iced::Size, edge: f32) -> Element<'_, Me
                 text(format!(" {count}"))
                     .size(9.0)
                     .font(crate::mono_font())
-                    .color(ACCENT),
+                    .color(live_accent()),
             );
         }
         line.spacing(4.0).into()
@@ -3679,7 +3719,7 @@ fn filter_panel(state: &Silo, viewport: iced::Size, edge: f32) -> Element<'_, Me
                 text_color: Color::WHITE,
                 border: Border {
                     color: if hovered {
-                        ACCENT
+                        live_accent()
                     } else {
                         Color::from_rgba(1.0, 1.0, 1.0, 0.24)
                     },
@@ -4410,7 +4450,7 @@ fn page_button_opt(
         text(label)
             .size(13.0 * scale)
             .font(crate::ui_font(iced::font::Weight::Semibold))
-            .color(if primary { ACCENT_INK } else { PAGE_GHOST }),
+            .color(if primary { accent_ink() } else { PAGE_GHOST }),
     )
     .height(Length::Fixed(44.0 * scale))
     .padding(Padding {
@@ -4427,15 +4467,19 @@ fn page_button_opt(
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
                 background: Some(Background::Color(if primary {
-                    ACCENT
+                    live_accent()
                 } else if hovered {
                     Color::from_rgb(0.0627, 0.0627, 0.0784)
                 } else {
                     Color::TRANSPARENT
                 })),
-                text_color: if primary { ACCENT_INK } else { PAGE_GHOST },
+                text_color: if primary { accent_ink() } else { PAGE_GHOST },
                 border: Border {
-                    color: if primary { ACCENT } else { PAGE_GHOST_LINE },
+                    color: if primary {
+                        live_accent()
+                    } else {
+                        PAGE_GHOST_LINE
+                    },
                     width: 1.0,
                     radius: (10.0 * scale).into(),
                 },
@@ -4461,7 +4505,7 @@ fn settings_footer_button(
     let label = text(label.to_string())
         .size(13.0 * scale)
         .font(crate::ui_font(iced::font::Weight::Semibold))
-        .color(if primary { ACCENT_INK } else { PAGE_GHOST });
+        .color(if primary { accent_ink() } else { PAGE_GHOST });
     let content: Element<'static, Message> = if chevron {
         row![back_chevron(scale), label]
             .spacing(8.0 * scale)
@@ -4500,15 +4544,19 @@ fn settings_footer_button(
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
                 background: Some(Background::Color(if primary {
-                    ACCENT
+                    live_accent()
                 } else if hovered {
                     Color::from_rgb(0.0627, 0.0627, 0.0784)
                 } else {
                     Color::TRANSPARENT
                 })),
-                text_color: if primary { ACCENT_INK } else { PAGE_GHOST },
+                text_color: if primary { accent_ink() } else { PAGE_GHOST },
                 border: Border {
-                    color: if primary { ACCENT } else { PAGE_GHOST_LINE },
+                    color: if primary {
+                        live_accent()
+                    } else {
+                        PAGE_GHOST_LINE
+                    },
                     width: 1.0,
                     radius: (10.0 * scale).into(),
                 },
@@ -5124,17 +5172,21 @@ fn add_input_style(
             background: Background::Color(Color::from_rgb(5.0 / 255.0, 5.0 / 255.0, 7.0 / 255.0)),
             border: Border {
                 color: if focused {
-                    ACCENT
+                    live_accent()
                 } else {
                     Color::from_rgb(35.0 / 255.0, 36.0 / 255.0, 44.0 / 255.0)
                 },
-                width: 1.0,
+                // The reference's focus ring is a solid accent line. A wider
+                // border when focused puts a full pixel row of the accent on
+                // screen instead of the 1px line's half-covered anti-aliased
+                // rows. The border is outside the text layout, so no row moves.
+                width: if focused { 2.0 } else { 1.0 },
                 radius: (10.0 * foot).into(),
             },
             icon: PAGE_MUTED,
             placeholder: Color::from_rgb(110.0 / 255.0, 110.0 / 255.0, 120.0 / 255.0),
             value: PAGE_LABEL_INK,
-            selection: Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.35),
+            selection: Color::from_rgba(live_accent().r, live_accent().g, live_accent().b, 0.35),
         }
     }
 }
@@ -5764,18 +5816,18 @@ fn artwork_picker(picker: &ArtPicker, scale: f32) -> Element<'_, Message> {
                 .size(11.0 * scale)
                 .color(FAINT),
             row![
-                button(text("Play once").size(12.0 * scale).color(ACCENT_INK))
+                button(text("Play once").size(12.0 * scale).color(accent_ink()))
                     .padding([6, 14])
                     .on_press(Message::ArtGifPolicy(GifPolicy::PlayOnce))
-                    .style(move |_theme: &Theme, status| dock_style(true, status, ACCENT_INK)),
+                    .style(move |_theme: &Theme, status| dock_style(true, status, accent_ink())),
                 button(
                     text("Loop indefinitely")
                         .size(12.0 * scale)
-                        .color(ACCENT_INK)
+                        .color(accent_ink())
                 )
                 .padding([6, 14])
                 .on_press(Message::ArtGifPolicy(GifPolicy::Loop))
-                .style(move |_theme: &Theme, status| dock_style(true, status, ACCENT_INK)),
+                .style(move |_theme: &Theme, status| dock_style(true, status, accent_ink())),
                 button(text("Cancel").size(11.0 * scale).color(TEXT))
                     .padding([6, 10])
                     .on_press(Message::ArtPickerCancel)
@@ -5853,7 +5905,7 @@ fn stats_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Mes
         ));
     }
     if let Some(error) = &stats.error {
-        body_rows.push(page_status(error.clone(), ACCENT, scale));
+        body_rows.push(page_status(error.clone(), live_accent(), scale));
     }
     body_rows.push(match stats.view {
         StatsView::Overall => stats_overall(state, scale),
@@ -6263,8 +6315,14 @@ impl<Message> iced::widget::canvas::Program<Message> for TrendLine {
             iced::Point::new(0.0, 0.0),
             iced::Point::new(0.0, bounds.height),
         )
-        .add_stop(0.0, Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.10))
-        .add_stop(1.0, Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.0));
+        .add_stop(
+            0.0,
+            Color::from_rgba(live_accent().r, live_accent().g, live_accent().b, 0.10),
+        )
+        .add_stop(
+            1.0,
+            Color::from_rgba(live_accent().r, live_accent().g, live_accent().b, 0.0),
+        );
         frame.fill(&area, gradient);
 
         // `.sp-base`.
@@ -6286,7 +6344,7 @@ impl<Message> iced::widget::canvas::Program<Message> for TrendLine {
             iced::widget::canvas::Stroke {
                 width: 2.4 * self.scale,
                 ..iced::widget::canvas::Stroke::default()
-                    .with_color(ACCENT)
+                    .with_color(live_accent())
                     .with_line_cap(iced::widget::canvas::LineCap::Round)
                     .with_line_join(iced::widget::canvas::LineJoin::Round)
             },
@@ -6355,7 +6413,7 @@ fn stats_ranked(state: &Silo) -> Element<'_, Message> {
                         .width(Length::FillPortion(filled))
                         .height(Length::Fixed(4.0))
                         .style(|_: &Theme| container::Style {
-                            background: Some(Background::Color(ACCENT)),
+                            background: Some(Background::Color(live_accent())),
                             border: Border {
                                 color: Color::TRANSPARENT,
                                 width: 0.0,
@@ -6745,7 +6803,7 @@ fn settings_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, 
                     row![
                         text(if picked { "◉" } else { "○" })
                             .size(12.0 * scale)
-                            .color(if picked { ACCENT } else { FAINT }),
+                            .color(if picked { live_accent() } else { FAINT }),
                         text(candidate.name.clone())
                             .size(12.0 * scale)
                             .color(TEXT)
@@ -6936,13 +6994,13 @@ fn settings_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, 
     let status: Element<'_, Message> = if settings.loading {
         page_status("Reading settings…".to_string(), MUTED, scale)
     } else if let Some(error) = &settings.error {
-        page_status(error.clone(), ACCENT, scale)
+        page_status(error.clone(), live_accent(), scale)
     } else if settings.discovery.scanning {
         page_status("Scanning the registered folders…".to_string(), MUTED, scale)
     } else if settings.discovery.importing {
         page_status("Adding the selected games…".to_string(), MUTED, scale)
     } else if let Some(error) = &settings.discovery.error {
-        page_status(error.clone(), ACCENT, scale)
+        page_status(error.clone(), live_accent(), scale)
     } else if let Some(line) = &settings.status {
         page_status(line.clone(), MUTED, scale)
     } else if let Some(line) = &settings.discovery.status {
@@ -7156,7 +7214,7 @@ fn store_tile(
                 // The reference draws the mark in the tile's ink: dark on the
                 // accent fill, light on the dark tile.
                 .style(move |_: &Theme, _status| iced::widget::svg::Style {
-                    color: Some(if focused { ACCENT_INK } else { TEXT }),
+                    color: Some(if focused { accent_ink() } else { TEXT }),
                 }),
         )
         .width(Length::Fill)
@@ -7176,15 +7234,19 @@ fn store_tile(
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
                 background: Some(Background::Color(if focused {
-                    ACCENT
+                    live_accent()
                 } else if hovered {
                     Color::from_rgb(0.098, 0.098, 0.11)
                 } else {
                     Color::from_rgb(0.0627, 0.0627, 0.0745)
                 })),
-                text_color: if focused { ACCENT_INK } else { TEXT },
+                text_color: if focused { accent_ink() } else { TEXT },
                 border: Border {
-                    color: if focused { ACCENT } else { PAGE_GHOST_LINE },
+                    color: if focused {
+                        live_accent()
+                    } else {
+                        PAGE_GHOST_LINE
+                    },
                     width: 1.0,
                     radius: (12.0 * scale).into(),
                 },
@@ -7219,7 +7281,7 @@ fn settings_toggle(
             .width(Length::Fixed(18.0 * scale))
             .height(Length::Fixed(18.0 * scale))
             .style(move |_: &Theme| container::Style {
-                background: Some(Background::Color(if on { ACCENT_INK } else { MUTED })),
+                background: Some(Background::Color(if on { accent_ink() } else { MUTED })),
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
@@ -7235,7 +7297,7 @@ fn settings_toggle(
     .align_y(Alignment::Center)
     .style(move |_: &Theme| container::Style {
         background: Some(Background::Color(if on {
-            ACCENT
+            live_accent()
         } else {
             Color::from_rgb(0.1373, 0.1412, 0.1725)
         })),
@@ -7308,7 +7370,7 @@ fn settings_radio(
         row![
             text(if selected { "◉" } else { "○" })
                 .size(13.0 * scale)
-                .color(if selected { ACCENT } else { FAINT }),
+                .color(if selected { live_accent() } else { FAINT }),
             iced::widget::column![
                 text(label)
                     .size(14.0 * scale)
@@ -8048,7 +8110,7 @@ fn dock_bar<'a>(
             .width(Length::Fixed(fill.width()))
             .height(Length::Fixed(crate::dockfill::PART_H))
             .style(|_: &Theme| container::Style {
-                background: Some(Background::Color(ACCENT)),
+                background: Some(Background::Color(live_accent())),
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
@@ -8154,7 +8216,7 @@ fn dock_button(action: DockAction, state: &Silo) -> Element<'static, Message> {
     let label = action.label();
     let color = if focused {
         // Over the accent layer the label rides `--accent-ink`.
-        ACCENT_INK
+        accent_ink()
     } else if availability.is_available() {
         TEXT
     } else if availability.is_focusable() {
@@ -8292,15 +8354,15 @@ fn delete_button(state: &Silo) -> Element<'static, Message> {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: Some(Background::Color(if focused {
-                ACCENT
+                live_accent()
             } else if hovered {
                 DOCK_HOVER
             } else {
                 DOCK_SURFACE
             })),
-            text_color: if focused { ACCENT_INK } else { TEXT },
+            text_color: if focused { accent_ink() } else { TEXT },
             border: Border {
-                color: if focused { ACCENT } else { HAIRLINE },
+                color: if focused { live_accent() } else { HAIRLINE },
                 width: 1.0,
                 radius: 12.0.into(),
             },
@@ -8317,7 +8379,7 @@ fn dock_style(focused: bool, status: button::Status, idle: Color) -> button::Sty
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
 
     let background = if focused {
-        ACCENT
+        live_accent()
     } else if hovered {
         DOCK_HOVER
     } else {
@@ -8326,7 +8388,7 @@ fn dock_style(focused: bool, status: button::Status, idle: Color) -> button::Sty
 
     button::Style {
         background: Some(Background::Color(background)),
-        text_color: if focused { ACCENT_INK } else { idle },
+        text_color: if focused { accent_ink() } else { idle },
         // Focus is a fill, never a border, so nothing appears to resize.
         border: Border {
             color: Color::TRANSPARENT,
@@ -8353,7 +8415,9 @@ fn instructions(state: &Silo) -> Element<'_, Message> {
     } else {
         // A pressed dock button, or a completed delete hold, says why nothing
         // happened.
-        text(state.notice().to_string()).size(12).color(ACCENT)
+        text(state.notice().to_string())
+            .size(12)
+            .color(live_accent())
     };
 
     // The launch line takes precedence while a session is in flight or just
@@ -8401,7 +8465,12 @@ fn instructions(state: &Silo) -> Element<'_, Message> {
 fn footer(state: &Silo) -> Element<'_, Message> {
     let mut line: Vec<Element<'_, Message>> = Vec::new();
     if let Some(warning) = state.warning() {
-        line.push(text(warning.to_string()).size(12).color(ACCENT).into());
+        line.push(
+            text(warning.to_string())
+                .size(12)
+                .color(live_accent())
+                .into(),
+        );
     }
     if state.mode() == LibraryMode::Browsing {
         let hint = if state.controller().is_some() {

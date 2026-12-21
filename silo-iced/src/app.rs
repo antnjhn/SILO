@@ -696,6 +696,11 @@ pub enum Message {
         decoded: Option<Arc<DecodedArtwork>>,
         error: Option<String>,
     },
+    /// The accent sampler finished on a wallpaper (`updateAccentFromGame`).
+    AccentSampled {
+        wallpaper: PathBuf,
+        color: Option<iced::Color>,
+    },
     /// A logo stored as a web address finished downloading, or failed.
     RemoteLogoDecoded {
         url: String,
@@ -995,6 +1000,16 @@ pub struct Silo {
     /// artwork goes here, so a selection change crossfades instead of blanking.
     wallpaper: Wallpaper,
     wallpaper_path: Option<PathBuf>,
+    /// `library.js` dynamic accent: the focused game's wallpaper colour,
+    /// cross-fading over the reference's 400ms.
+    accent: crate::accent::Accent,
+    /// Wallpaper path -> sampled accent; `None` is grayscale art. The
+    /// reference's `accentCache`.
+    accent_cache: std::collections::HashMap<PathBuf, Option<iced::Color>>,
+    /// Wallpapers with a sample in flight.
+    accent_pending: std::collections::HashSet<PathBuf>,
+    /// The wallpaper the accent follows; a sample for any other path is stale.
+    accent_path: Option<PathBuf>,
     logo_path: Option<PathBuf>,
     viewport: iced::Size,
     /// The active controller's name, or `None` when only the keyboard is usable.
@@ -1187,6 +1202,10 @@ impl Silo {
             wallpaper_path: None,
             logo_path: None,
             wallpaper: Wallpaper::new(),
+            accent: crate::accent::Accent::new(),
+            accent_cache: std::collections::HashMap::new(),
+            accent_pending: std::collections::HashSet::new(),
+            accent_path: None,
             viewport: iced::Size::new(crate::WINDOW_WIDTH, crate::WINDOW_HEIGHT),
             controller: None,
             hold: None,
@@ -1313,6 +1332,12 @@ impl Silo {
     /// Both wallpaper layers and their opacity, back to front.
     pub fn wallpaper_layers(&self) -> [(Option<&Handle>, f32); 2] {
         self.wallpaper.layers()
+    }
+
+    /// `--accent`: the focused game's wallpaper colour, the neutral fallback,
+    /// or the value between the two while the 400ms cross-fade runs.
+    pub fn accent_color(&self) -> iced::Color {
+        self.accent.color()
     }
 
     /// The rail's logo for a game, once it has been decoded.
@@ -1638,6 +1663,7 @@ impl Silo {
         // Frames are only wanted while something is actually moving: the
         // wallpaper fade, a hold gesture, or the top navigation's reveal.
         let animating = self.wallpaper.is_animating()
+            || self.accent.is_animating()
             || self.halo != self.halo_target()
             || self.wheel.map(|wheel| wheel.animating()).unwrap_or(false)
             || self.keyboard_hold.is_some()
@@ -2192,6 +2218,23 @@ impl Silo {
                 // app on that page once the library is in, so a capture never
                 // depends on a click or a key walk. `SILO_PROBE_NAV=1` reveals
                 // the top bar with it.
+                // `SILO_PROBE_GAME=<part of a name>` focuses that game before
+                // the page opens, so a capture can show another game's
+                // wallpaper accent. It does nothing in normal use.
+                let mut probe_game = Task::none();
+                if let Ok(name) = std::env::var("SILO_PROBE_GAME")
+                    && !name.is_empty()
+                {
+                    let order = self.order();
+                    if let Some(index) = order.iter().copied().find(|index| {
+                        self.games
+                            .get(*index)
+                            .is_some_and(|game| game.name.contains(&name))
+                    }) {
+                        self.focus = Some(index);
+                        probe_game = self.refresh_artwork();
+                    }
+                }
                 let start = match std::env::var("SILO_PROBE_START").as_deref() {
                     Ok("stats") => self.open_stats(),
                     // The statistics page's second view, which a click cannot
@@ -2245,7 +2288,13 @@ impl Silo {
                     }
                     _ => Task::none(),
                 };
-                Task::batch([load_task, self.recovered(recovery), start, probe])
+                Task::batch([
+                    load_task,
+                    self.recovered(recovery),
+                    probe_game,
+                    start,
+                    probe,
+                ])
             }
             Message::SessionJournalWritten { launch, written } => {
                 self.session_journal_written(launch, written)
@@ -2396,6 +2445,17 @@ impl Silo {
                 decoded,
                 error,
             } => self.receive_artwork(role, path, decoded, error),
+            Message::AccentSampled { wallpaper, color } => {
+                self.accent_pending.remove(&wallpaper);
+                self.accent_cache.insert(wallpaper.clone(), color);
+                if self.accent_path.as_ref() == Some(&wallpaper) {
+                    self.accent.set(
+                        color.unwrap_or(crate::accent::FALLBACK),
+                        std::time::Instant::now(),
+                    );
+                }
+                Task::none()
+            }
             Message::RemoteLogoDecoded { url, handle } => {
                 self.remote_pending.remove(&url);
                 match handle {
@@ -2685,6 +2745,8 @@ impl Silo {
                 // The wallpaper crossfade runs on the same frame clock, over
                 // the reference's 600ms.
                 self.wallpaper.tick(1.0 / 60.0);
+                // `--accent`'s 400ms ease between wallpapers.
+                self.accent.tick(std::time::Instant::now());
                 // `body::before`'s 400ms opacity transition: a twenty-fourth of
                 // the distance each frame, snapping on the last one.
                 self.halo = crate::wallpaper::approach(self.halo, self.halo_target(), 1.0 / 24.0);
@@ -6269,6 +6331,35 @@ impl Silo {
         self.logo_path = artwork.logo.clone();
 
         let mut tasks = Vec::new();
+        // `updateAccentFromGame`: the accent follows the focused game's
+        // wallpaper. No wallpaper settles on the fallback; a wallpaper already
+        // sampled is applied at once, and a new one is sampled on a task.
+        self.accent_path = artwork.wallpaper.clone();
+        match artwork.wallpaper.as_deref() {
+            None => self
+                .accent
+                .set(crate::accent::FALLBACK, std::time::Instant::now()),
+            Some(path) => {
+                if let Some(sampled) = self.accent_cache.get(path) {
+                    self.accent.set(
+                        sampled.unwrap_or(crate::accent::FALLBACK),
+                        std::time::Instant::now(),
+                    );
+                } else if self.accent_pending.insert(path.to_path_buf()) {
+                    let path = path.to_path_buf();
+                    tasks.push(Task::perform(
+                        async move {
+                            let color = crate::accent::from_wallpaper(&path);
+                            Message::AccentSampled {
+                                wallpaper: path,
+                                color,
+                            }
+                        },
+                        std::convert::identity,
+                    ));
+                }
+            }
+        }
         // `applyInstallWallpaperFilter`: the reference dims the wallpaper of a
         // game it knows is not installed.
         let dull = self

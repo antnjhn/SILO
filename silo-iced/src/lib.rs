@@ -9,6 +9,7 @@
 //! services, exactly like the Tauri application: one locked, atomic write path
 //! for both frontends. Every write runs off the UI thread.
 
+pub mod accent;
 pub mod action;
 pub mod app;
 pub mod app_paths;
