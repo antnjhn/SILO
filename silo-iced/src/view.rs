@@ -4113,9 +4113,10 @@ impl<'a> PageFrame<'a> {
                 top: if self.title == "Settings" {
                     13.0 * scale
                 } else if add_frame {
-                    // `.page-body`: 18px top, 22px bottom at the page's UI scale,
-                    // plus the 5px the head gives back so the body keeps its rows.
-                    18.0 * page_scale + 5.0
+                    // `.page-body`: 16px top, 22px bottom at the page's UI scale.
+                    // The left column opens with the reference's source pills,
+                    // so the body starts at the reference's row 236.
+                    16.0 * page_scale
                 } else {
                     9.0 * scale
                 },
@@ -4737,100 +4738,160 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
         return page_area(no_panel_body(scale), viewport, scale, page_width(viewport));
     };
 
-    let targets = LaunchTargetChoice::ALL
-        .iter()
-        .map(|choice| {
-            let selected = draft.launch_target == *choice;
-            button(text(choice.label()).size(12.0 * scale).color(if selected {
-                ACCENT_INK
-            } else {
-                TEXT
-            }))
-            .height(Length::Fixed(30.0 * scale))
-            .padding(Padding {
-                right: 14.0 * scale,
-                left: 14.0 * scale,
-                ..Padding::ZERO
-            })
-            .on_press(Message::AddLaunchTarget(*choice))
-            .style(move |_theme: &Theme, status| dock_style(selected, status, TEXT))
-            .into()
-        })
-        .collect::<Vec<Element<'_, Message>>>();
-
-    let body = iced::widget::column![
-        form_input(
-            "add-name",
-            "GAME NAME",
-            &draft.name,
-            Message::AddCommit,
-            |value| Message::EditField(EditField::Name, value)
-        ),
-        form_input(
-            "add-exe",
-            "EXECUTABLE",
-            &draft.exe_path,
-            Message::AddCommit,
-            |value| Message::EditField(EditField::Executable, value)
-        ),
-        // The reference's Browse button: the OS browser, filtered to `.exe`,
-        // fills the field above.
-        row![
-            page_button(scale, "Browse for .exe…", false, Message::AddBrowseExe),
-            page_button(scale, "Scan folder…", false, Message::AddScanFolder),
-            page_button(scale, "Find on this PC", false, Message::AddFindPc),
-            page_button_opt(
-                scale,
-                "Clear",
-                false,
-                (!state.find_results().is_empty()).then_some(Message::FindClear),
-            ),
-        ]
-        .spacing(10.0),
-        scan_list(state.scan_results(), scale),
-        save_list(state.find_results(), scale),
-        form_input(
-            "add-save",
-            "SAVE FOLDER (OPTIONAL)",
-            &draft.save_path,
-            Message::AddCommit,
-            |value| Message::EditField(EditField::SaveFolder, value)
-        ),
-        form_input(
-            "add-tags",
-            "TAGS (COMMA SEPARATED)",
-            &draft.tags,
-            Message::AddCommit,
-            |value| Message::EditField(EditField::Tags, value)
-        ),
-        form_input(
-            "add-backups",
-            "KEEP LAST N BACKUPS (1-50)",
-            &draft.backup_count,
-            Message::AddCommit,
-            |value| Message::EditField(EditField::Backups, value)
-        ),
-        iced::widget::column![
-            text("LAUNCH TARGET").size(10.0 * scale).color(FAINT),
-            row(targets).spacing(8.0),
-        ]
-        .spacing(3),
-        text(if draft.saving {
-            "Adding…"
-        } else {
-            "Type a name, then press Enter or Save. Esc cancels."
-        })
-        .size(11.0 * scale)
-        .color(FAINT),
-    ]
-    .spacing(14.0 * scale)
-    .width(Length::Fill);
-
     // `pagescroll.js` `uiScale()`: the page screens scale with the window,
     // 0.86 at 1536x864.
     let foot = (viewport.height / 1080.0)
         .min(viewport.width / 1920.0)
         .clamp(0.86, 1.2);
+
+    // `.ag-sources`: the two source pills above the grid. The grid sits 15px
+    // under them so the side column keeps the rows the previous pass set.
+    let sources = row![
+        add_pill(
+            "Browse for .exe",
+            PillIcon::Browse,
+            Message::AddBrowseExe,
+            foot
+        ),
+        add_pill(
+            "Scan folder",
+            PillIcon::Folder,
+            Message::AddScanFolder,
+            foot
+        ),
+    ]
+    .spacing(10.0 * foot + 2.0)
+    .align_y(Alignment::Center);
+
+    // `.ag-col`: the reference's fields in their order, each `.field-group`
+    // with its label 6px * scale above the control and 16px * scale before the
+    // next group. The label line inset and the shorter label gap put the label
+    // ink 6px * scale over the control.
+    let label_gap = 6.0 * foot - 2.0;
+    let group_gap = 16.0 * foot - 0.6;
+
+    let game_name = iced::widget::column![
+        left_label("Game name", None, foot),
+        add_input(
+            "add-name",
+            "e.g. Red Dead Redemption 2",
+            &draft.name,
+            Message::AddCommit,
+            |value| Message::EditField(EditField::Name, value),
+            foot,
+        ),
+    ]
+    .spacing(label_gap);
+
+    let executable = iced::widget::column![
+        left_label("Executable", None, foot),
+        row![
+            add_input(
+                "add-exe",
+                "Path to .exe",
+                &draft.exe_path,
+                Message::AddCommit,
+                |value| Message::EditField(EditField::Executable, value),
+                foot,
+            ),
+            side_action_button("Browse", Message::AddBrowseExe, foot),
+        ]
+        .spacing(10.0 * foot + 2.0)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(label_gap);
+
+    let launch_target = iced::widget::column![
+        left_label("Launch target", None, foot),
+        iced::widget::column![
+            add_segmented(draft.launch_target, foot),
+            // `.page-hint`: 12px * scale muted, 6px * scale under the control.
+            text("when the exe is a launcher")
+                .size(12.0 * foot)
+                .color(PAGE_MUTED),
+        ]
+        .spacing(6.0 * foot + 2.0),
+    ]
+    .spacing(label_gap);
+
+    let save_folder = iced::widget::column![
+        left_label("Save folder", Some("optional"), foot),
+        row![
+            add_input(
+                "add-save",
+                "Path to save files",
+                &draft.save_path,
+                Message::AddCommit,
+                |value| Message::EditField(EditField::SaveFolder, value),
+                foot,
+            ),
+            // The reference browses for the save folder here; the shell has no
+            // save-folder browser yet, so the button is drawn inert.
+            side_action_button("Browse", None::<Message>, foot),
+        ]
+        .spacing(10.0 * foot + 2.0)
+        .align_y(Alignment::Center),
+        container(
+            iced::widget::column![
+                text(
+                    "An auto-detected save path shows here once the game is launched. \
+                     If the library came from another PC, use Find on this PC."
+                )
+                .size(12.0 * foot)
+                .color(PAGE_MUTED),
+                // `.ag-hint-actions`: 10px * scale under the hint, 8px * scale
+                // apart; the hint block starts 6px * scale + 3px under the input.
+                container(
+                    row![
+                        add_small_button("Find on this PC", Some(Message::AddFindPc), false, foot),
+                        add_small_button(
+                            "Clear",
+                            (!state.find_results().is_empty()).then_some(Message::FindClear),
+                            true,
+                            foot,
+                        ),
+                    ]
+                    .spacing(8.0 * foot + 1.0)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding {
+                    top: 10.0 * foot - 4.0,
+                    ..Padding::ZERO
+                }),
+            ]
+            .spacing(6.0 * foot + 1.0),
+        )
+        .padding(Padding {
+            top: 5.0,
+            ..Padding::ZERO
+        }),
+    ]
+    .spacing(label_gap);
+
+    let tags = iced::widget::column![
+        left_label("Tags", Some("comma-separated"), foot),
+        add_input(
+            "add-tags",
+            "e.g. RPG, Indie, Favorites",
+            &draft.tags,
+            Message::AddCommit,
+            |value| Message::EditField(EditField::Tags, value),
+            foot,
+        ),
+    ]
+    .spacing(label_gap);
+
+    // The scan and save lists only take a row when they hold results.
+    let mut fields = iced::widget::column![game_name, executable].spacing(group_gap);
+    if !state.scan_results().is_empty() {
+        fields = fields.push(scan_list(state.scan_results(), scale));
+    }
+    fields = fields.push(launch_target).push(save_folder);
+    if !state.find_results().is_empty() {
+        fields = fields.push(save_list(state.find_results(), scale));
+    }
+    fields = fields.push(tags);
+    let left: Element<'_, Message> = fields.width(Length::Fill).into();
 
     // `.ag-grid`: the fields on the left and the reference's 320px * scale
     // side column on the right, 36px * scale away.
@@ -4841,12 +4902,17 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
     let body: Element<'_, Message> = if state.art_picker().is_open() {
         artwork_picker(state.art_picker(), scale)
     } else {
-        row![body, side]
-            // `.ag-grid` gap 36px * scale, less 1.3px so the divider lands on
-            // the reference's pixel column x 1057.
-            .spacing(36.0 * foot - 1.3)
-            .align_y(Alignment::Start)
-            .into()
+        iced::widget::column![
+            sources,
+            row![left, side]
+                // `.ag-grid` gap 36px * scale, plus 0.4px so the left column
+                // ends on x 1026 and the divider reads on x 1057.
+                .spacing(36.0 * foot + 0.4)
+                .align_y(Alignment::Start),
+        ]
+        .spacing(14.9)
+        .width(Length::Fill)
+        .into()
     };
 
     let panel = PageFrame {
@@ -4889,6 +4955,312 @@ fn add_page(state: &Silo, viewport: iced::Size, scale: f32) -> Element<'_, Messa
     };
 
     page_area(panel.into_element(), viewport, scale, page_width(viewport))
+}
+
+/// `.ag-pill`: the source buttons above the form: 36px * scale tall, a pill
+/// radius, 14px * scale of side padding, a 14px * scale line icon 8px * scale
+/// before the label, 13px * scale semibold #F0F0F2 on a #2A2B33 line.
+fn add_pill(label: &str, icon: PillIcon, message: Message, foot: f32) -> Element<'static, Message> {
+    button(
+        container(
+            row![
+                pill_icon(icon, foot),
+                text(label.to_string())
+                    .size(13.0 * foot)
+                    .font(crate::ui_font(iced::font::Weight::Semibold))
+                    .color(Color::from_rgb(240.0 / 255.0, 240.0 / 255.0, 242.0 / 255.0)),
+            ]
+            .spacing(8.0 * foot)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fill)
+        .align_y(Alignment::Center),
+    )
+    .height(Length::Fixed(36.0 * foot))
+    .padding(Padding {
+        left: 14.0 * foot,
+        right: 14.0 * foot,
+        ..Padding::ZERO
+    })
+    .on_press(message)
+    .style(move |_theme: &Theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hovered {
+                Color::from_rgb(16.0 / 255.0, 16.0 / 255.0, 20.0 / 255.0)
+            } else {
+                Color::TRANSPARENT
+            })),
+            text_color: Color::from_rgb(240.0 / 255.0, 240.0 / 255.0, 242.0 / 255.0),
+            border: Border {
+                color: if hovered {
+                    Color::from_rgb(59.0 / 255.0, 60.0 / 255.0, 70.0 / 255.0)
+                } else {
+                    Color::from_rgb(42.0 / 255.0, 43.0 / 255.0, 51.0 / 255.0)
+                },
+                width: 1.0,
+                radius: (18.0 * foot).into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    })
+    .into()
+}
+
+/// The two source icons, drawn on the reference's 24-unit grid
+/// (`<path d="M4 4h16v16H4z" /><path d="M9 9h6v6H9z" />` and
+/// `<path d="M3 7h6l2 2h10v10H3z" />`, 1.6 stroke).
+#[derive(Debug, Clone, Copy)]
+enum PillIcon {
+    Browse,
+    Folder,
+}
+
+fn pill_icon(icon: PillIcon, foot: f32) -> Element<'static, Message> {
+    iced::widget::canvas::Canvas::new(PillGlyph { icon })
+        .width(Length::Fixed(14.0 * foot))
+        .height(Length::Fixed(14.0 * foot))
+        .into()
+}
+
+struct PillGlyph {
+    icon: PillIcon,
+}
+
+impl<Message> iced::widget::canvas::Program<Message> for PillGlyph {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
+        let u = bounds.width / 24.0;
+        let pt = |x: f32, y: f32| iced::Point::new(x * u, y * u);
+        let path = iced::widget::canvas::Path::new(|builder| match self.icon {
+            PillIcon::Browse => {
+                let outer = [pt(4.0, 4.0), pt(20.0, 4.0), pt(20.0, 20.0), pt(4.0, 20.0)];
+                builder.move_to(outer[0]);
+                for point in outer.iter().skip(1) {
+                    builder.line_to(*point);
+                }
+                builder.line_to(outer[0]);
+                let inner = [pt(9.0, 9.0), pt(15.0, 9.0), pt(15.0, 15.0), pt(9.0, 15.0)];
+                builder.move_to(inner[0]);
+                for point in inner.iter().skip(1) {
+                    builder.line_to(*point);
+                }
+                builder.line_to(inner[0]);
+            }
+            PillIcon::Folder => {
+                let folder = [
+                    pt(3.0, 7.0),
+                    pt(9.0, 7.0),
+                    pt(11.0, 9.0),
+                    pt(21.0, 9.0),
+                    pt(21.0, 19.0),
+                    pt(3.0, 19.0),
+                ];
+                builder.move_to(folder[0]);
+                for point in folder.iter().skip(1) {
+                    builder.line_to(*point);
+                }
+                builder.line_to(folder[0]);
+            }
+        });
+        frame.stroke(
+            &path,
+            iced::widget::canvas::Stroke {
+                width: 1.6 * u,
+                ..iced::widget::canvas::Stroke::default().with_color(Color::from_rgb(
+                    240.0 / 255.0,
+                    240.0 / 255.0,
+                    242.0 / 255.0,
+                ))
+            },
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
+/// `.add-game-panel input[type="text"]`: 42px * scale tall, #050507 fill, a
+/// 1px #23242C line, 10px * scale radius, 14px * scale text, 12px * scale of
+/// side padding and the accent line while focused.
+fn add_input<'a>(
+    id: &'static str,
+    placeholder: &'a str,
+    value: &'a str,
+    submit: Message,
+    to_message: impl Fn(String) -> Message + 'a,
+    foot: f32,
+) -> Element<'a, Message> {
+    iced::widget::text_input(placeholder, value)
+        .id(iced::widget::Id::new(id))
+        .size(14.0 * foot)
+        .padding(Padding {
+            top: 11.0,
+            bottom: 9.0,
+            // 12px * scale, plus 2px so the text starts on the reference's x.
+            left: 12.0 * foot + 2.0,
+            right: 12.0 * foot + 2.0,
+        })
+        .on_input(to_message)
+        .on_submit(submit)
+        .style(add_input_style(foot))
+        .into()
+}
+
+fn add_input_style(
+    foot: f32,
+) -> impl Fn(&Theme, iced::widget::text_input::Status) -> iced::widget::text_input::Style {
+    move |_theme: &Theme, status| {
+        let focused = matches!(status, iced::widget::text_input::Status::Focused { .. });
+        iced::widget::text_input::Style {
+            background: Background::Color(Color::from_rgb(5.0 / 255.0, 5.0 / 255.0, 7.0 / 255.0)),
+            border: Border {
+                color: if focused {
+                    ACCENT
+                } else {
+                    Color::from_rgb(35.0 / 255.0, 36.0 / 255.0, 44.0 / 255.0)
+                },
+                width: 1.0,
+                radius: (10.0 * foot).into(),
+            },
+            icon: PAGE_MUTED,
+            placeholder: Color::from_rgb(110.0 / 255.0, 110.0 / 255.0, 120.0 / 255.0),
+            value: PAGE_LABEL_INK,
+            selection: Color::from_rgba(ACCENT.r, ACCENT.g, ACCENT.b, 0.35),
+        }
+    }
+}
+
+/// `.segmented`: the 36px * scale launch-target control: 3px pad, 2px gaps,
+/// #101013 on a #23242C line, 9px * scale radius; the active button is
+/// #26262C with #F7F7F8 text, the idle ones #9C9CA4.
+fn add_segmented(selected: LaunchTargetChoice, foot: f32) -> Element<'static, Message> {
+    let buttons: Vec<Element<'static, Message>> = LaunchTargetChoice::ALL
+        .iter()
+        .map(|choice| {
+            let active = *choice == selected;
+            let ink = if active {
+                Color::from_rgb(247.0 / 255.0, 247.0 / 255.0, 248.0 / 255.0)
+            } else {
+                Color::from_rgb(156.0 / 255.0, 156.0 / 255.0, 164.0 / 255.0)
+            };
+            button(
+                container(
+                    text(choice.label().to_string())
+                        .size(13.0 * foot)
+                        .font(crate::ui_font(iced::font::Weight::Semibold))
+                        .color(ink),
+                )
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
+            )
+            .height(Length::Fill)
+            .padding(Padding {
+                left: 16.0 * foot,
+                right: 16.0 * foot,
+                ..Padding::ZERO
+            })
+            .on_press(Message::AddLaunchTarget(*choice))
+            .style(move |_theme: &Theme, _status| button::Style {
+                background: if active {
+                    Some(Background::Color(Color::from_rgb(
+                        38.0 / 255.0,
+                        38.0 / 255.0,
+                        44.0 / 255.0,
+                    )))
+                } else {
+                    None
+                },
+                text_color: ink,
+                border: Border {
+                    radius: (7.0 * foot).into(),
+                    ..Border::default()
+                },
+                shadow: Shadow::default(),
+                snap: false,
+            })
+            .into()
+        })
+        .collect();
+    container(row(buttons).spacing(2.0).align_y(Alignment::Center))
+        .height(Length::Fixed(36.0 * foot))
+        .padding(4)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgb(
+                16.0 / 255.0,
+                16.0 / 255.0,
+                19.0 / 255.0,
+            ))),
+            border: Border {
+                color: Color::from_rgb(35.0 / 255.0, 36.0 / 255.0, 44.0 / 255.0),
+                width: 1.0,
+                radius: (9.0 * foot).into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// `.ag-hint-actions button`: 34px * scale tall, 14px * scale of side padding,
+/// a 9px * scale radius, #101013 on a #23242C line, 13px * scale semibold, with
+/// the reference's #F87171 ink for Clear.
+fn add_small_button(
+    label: &str,
+    message: Option<Message>,
+    danger: bool,
+    foot: f32,
+) -> Element<'static, Message> {
+    let ink = if danger {
+        Color::from_rgb(248.0 / 255.0, 113.0 / 255.0, 113.0 / 255.0)
+    } else {
+        PAGE_LABEL_INK
+    };
+    let button = button(
+        container(
+            text(label.to_string())
+                .size(13.0 * foot)
+                .font(crate::ui_font(iced::font::Weight::Semibold))
+                .color(ink),
+        )
+        .height(Length::Fill)
+        .align_y(Alignment::Center),
+    )
+    .height(Length::Fixed(34.0 * foot - 0.8))
+    .padding(Padding {
+        // 14px * scale, plus 1px a side so Find on this PC keeps its 106px box.
+        left: 14.0 * foot + 1.0,
+        right: 14.0 * foot + 1.0,
+        ..Padding::ZERO
+    });
+    let button = match message {
+        Some(message) => button.on_press(message),
+        None => button,
+    };
+    button
+        .style(move |_theme: &Theme, _status| button::Style {
+            background: Some(Background::Color(Color::from_rgb(
+                16.0 / 255.0,
+                16.0 / 255.0,
+                19.0 / 255.0,
+            ))),
+            text_color: ink,
+            border: Border {
+                color: Color::from_rgb(35.0 / 255.0, 36.0 / 255.0, 44.0 / 255.0),
+                width: 1.0,
+                radius: (9.0 * foot).into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        })
+        .into()
 }
 
 /// `.title-preview` at the page's UI scale: the card is 169px * scale tall and
@@ -4958,7 +5330,7 @@ fn add_side_column(draft: &EditDraft, foot: f32) -> Element<'_, Message> {
     // the group carries that 1px back below the card; every later row then
     // lands on the reference's rows and the card keeps its 301..446 box.
     let preview = container(
-        iced::widget::column![side_label("Preview", None, foot), add_preview(draft, foot),]
+        iced::widget::column![field_label("Preview", None, foot), add_preview(draft, foot),]
             .spacing(6.0 * foot - 1.0),
     )
     .padding(Padding {
@@ -4966,17 +5338,17 @@ fn add_side_column(draft: &EditDraft, foot: f32) -> Element<'_, Message> {
         ..Padding::ZERO
     });
     let title = iced::widget::column![
-        side_label("Title style", Some("optional"), foot),
+        field_label("Title style", Some("optional"), foot),
         side_title_row(foot),
     ]
     .spacing(6.0 * foot);
     let logo = iced::widget::column![
-        side_label("Logo", Some("transparent PNG"), foot),
+        field_label("Logo", Some("transparent PNG"), foot),
         side_asset_picker(draft.logo_pick.as_deref(), foot),
     ]
     .spacing(6.0 * foot);
     let wallpaper = iced::widget::column![
-        side_label("Background wallpaper", Some("optional"), foot),
+        field_label("Background wallpaper", Some("optional"), foot),
         side_asset_picker(draft.wallpaper_pick.as_deref(), foot),
     ]
     .spacing(6.0 * foot);
@@ -5013,17 +5385,23 @@ fn add_side_column(draft: &EditDraft, foot: f32) -> Element<'_, Message> {
         .width(Length::Fixed(320.0 * foot + 1.4))
         .height(Length::Fixed(424.0)),
     )
-    .padding(Padding {
-        // The reference's grid top is row 282; the shell's body top is row 242.
-        top: 39.2,
-        ..Padding::ZERO
-    })
     .into()
+}
+
+/// The left column's `.field-group label`: the shared label, 2px lower in its
+/// line box so its ink sits on the reference row.
+fn left_label(main: &str, optional: Option<&str>, foot: f32) -> Element<'static, Message> {
+    container(field_label(main, optional, foot))
+        .padding(Padding {
+            top: 2.0,
+            ..Padding::ZERO
+        })
+        .into()
 }
 
 /// `.field-group label`: 14px * scale semibold #EDEDF0, with an optional
 /// 12px * scale muted suffix.
-fn side_label(main: &str, optional: Option<&str>, foot: f32) -> Element<'static, Message> {
+fn field_label(main: &str, optional: Option<&str>, foot: f32) -> Element<'static, Message> {
     let main = text(main.to_string())
         .size(14.0 * foot)
         .font(crate::ui_font(iced::font::Weight::Semibold))
@@ -5035,7 +5413,7 @@ fn side_label(main: &str, optional: Option<&str>, foot: f32) -> Element<'static,
                 .size(12.0 * foot)
                 .color(PAGE_MUTED)
         ]
-        .spacing(6.0 * foot)
+        .spacing(6.0 * foot + 3.0)
         .align_y(Alignment::Center)
         .into(),
         None => main.into(),
@@ -5177,8 +5555,12 @@ fn side_asset_picker(pick: Option<&std::path::Path>, foot: f32) -> Element<'_, M
 
 /// `.asset-actions button`: 36px * scale tall, 14px * scale of side padding,
 /// a 9px * scale radius, `#101013` on a `#23242C` line, 13px * scale semibold.
-fn side_action_button(label: &str, message: Message, foot: f32) -> Element<'static, Message> {
-    button(
+fn side_action_button(
+    label: &str,
+    message: impl Into<Option<Message>>,
+    foot: f32,
+) -> Element<'static, Message> {
+    let button = button(
         container(
             text(label.to_string())
                 .size(13.0 * foot)
@@ -5195,31 +5577,35 @@ fn side_action_button(label: &str, message: Message, foot: f32) -> Element<'stat
         left: 14.0 * foot + 0.75,
         right: 14.0 * foot + 0.75,
         ..Padding::ZERO
-    })
-    .on_press(message)
-    .style(move |_theme: &Theme, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(Background::Color(if hovered {
-                Color::from_rgb(21.0 / 255.0, 21.0 / 255.0, 26.0 / 255.0)
-            } else {
-                Color::from_rgb(16.0 / 255.0, 16.0 / 255.0, 19.0 / 255.0)
-            })),
-            text_color: PAGE_LABEL_INK,
-            border: Border {
-                color: if hovered {
-                    Color::from_rgb(59.0 / 255.0, 60.0 / 255.0, 70.0 / 255.0)
+    });
+    let button = match message.into() {
+        Some(message) => button.on_press(message),
+        None => button,
+    };
+    button
+        .style(move |_theme: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if hovered {
+                    Color::from_rgb(21.0 / 255.0, 21.0 / 255.0, 26.0 / 255.0)
                 } else {
-                    Color::from_rgb(35.0 / 255.0, 36.0 / 255.0, 44.0 / 255.0)
+                    Color::from_rgb(16.0 / 255.0, 16.0 / 255.0, 19.0 / 255.0)
+                })),
+                text_color: PAGE_LABEL_INK,
+                border: Border {
+                    color: if hovered {
+                        Color::from_rgb(59.0 / 255.0, 60.0 / 255.0, 70.0 / 255.0)
+                    } else {
+                        Color::from_rgb(35.0 / 255.0, 36.0 / 255.0, 44.0 / 255.0)
+                    },
+                    width: 1.0,
+                    radius: (9.0 * foot).into(),
                 },
-                width: 1.0,
-                radius: (9.0 * foot).into(),
-            },
-            shadow: Shadow::default(),
-            snap: false,
-        }
-    })
-    .into()
+                shadow: Shadow::default(),
+                snap: false,
+            }
+        })
+        .into()
 }
 
 /// The dashed `#3A3A40` outline of an empty asset tile: a 1px border with 3px
