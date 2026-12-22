@@ -533,7 +533,7 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
         .spacing(6)
         .push(
             text(format!("{} of {STEPS_COUNT}", step.number()))
-                .size(10)
+                .size(12)
                 .color(ONBOARD_MUTED),
         )
         .align_y(Alignment::Center);
@@ -545,7 +545,7 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
             if folders.is_empty() {
                 content.push(
                     text("No folders yet. Add the one your games are installed in.")
-                        .size(11)
+                        .size(13)
                         .color(ONBOARD_MUTED)
                         .into(),
                 );
@@ -594,8 +594,10 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
                     .into(),
             );
             content.push(
+                // 12px like `.ob-hint` (style.css:6151-6156 at 74984cf). No
+                // capture covers step 2 yet, so this size is code-only.
                 text("You can add or change this later in Settings. Without a key, games are added without artwork.")
-                    .size(10)
+                    .size(12)
                     .color(ONBOARD_MUTED)
                     .into(),
             );
