@@ -8780,15 +8780,22 @@ fn online_art_layer<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, M
 
     // `.online-art-stagebar`: one 14px row, 12px below; the monitor sits at
     // the right end when the gallery is showing. `#online-art-stage` is
-    // `color: var(--text-muted)` (style.css:5479-5482 at 74984cf) in both
-    // stages; only `#online-art-monitor` is `var(--text-faint)
-    // (style.css:5484-5488)`.
+    // `font-family: var(--font-mono)` (JetBrains Mono, tokens.css:140),
+    // 11px, `color: var(--text-muted)` (style.css:5479-5482 at 74984cf) in
+    // both stages; only `#online-art-monitor` is `var(--text-faint)
+    // (style.css:5484-5488)`. The reference loads JetBrains Mono at 500 and
+    // 700 only (tokens.css:17-18), so the Medium face is the one it draws.
     let stage_line = match picker.stage() {
         Stage::Search => "1 · Choose the game".to_string(),
         Stage::Gallery => picker.gallery_line(),
     };
-    let mut stage_children: Vec<Element<'a, Message>> =
-        vec![text(stage_line).size(11).color(MUTED).into()];
+    let mut stage_children: Vec<Element<'a, Message>> = vec![
+        text(stage_line)
+            .size(11)
+            .font(crate::mono_font())
+            .color(MUTED)
+            .into(),
+    ];
     if picker.stage() == Stage::Gallery {
         stage_children.push(Space::new().width(Length::Fill).into());
         let monitor = picker.monitor.as_deref().unwrap_or("Monitor unknown");
