@@ -656,29 +656,43 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
         },
     ));
 
+    // The reference rows and their gaps (style.css at 74984cf): `.ob-title`
+    // margin-top 24, 28px, line-height 1.2 (6026-6034); `.ob-desc`
+    // margin-top 12, 14px, line-height 1.6 (6035-6041); `.ob-content`
+    // margin-top 24 (6051); `#ob-add-folder` margin-top 16 (6106-6110);
+    // `.ob-actions` margin-top 32, gap 10 (6202-6207); `.ob-btn` height 40,
+    // 13px (6209-6220).
+    let top = |gap: f32| Padding {
+        top: gap,
+        ..Padding::ZERO
+    };
     let card = container(
         iced::widget::column![
             rail,
-            text(step.title())
-                .size(22)
-                .font(crate::ui_font(iced::font::Weight::Bold))
-                .color(TEXT),
-            text(step.description())
-                .size(12)
-                .color(MUTED)
-                .width(Length::Fill),
-            iced::widget::column(content).spacing(10),
-            iced::widget::row(actions).spacing(8),
+            container(
+                text(step.title())
+                    .size(28)
+                    .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(33.6)))
+                    .font(crate::ui_font(iced::font::Weight::Bold))
+                    .color(TEXT)
+            )
+            .padding(top(24.0)),
+            container(
+                text(step.description())
+                    .size(14)
+                    .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(22.4)))
+                    .color(MUTED)
+                    .width(Length::Fill)
+            )
+            .padding(top(12.0)),
+            container(iced::widget::column(content).spacing(16)).padding(top(24.0)),
+            container(iced::widget::row(actions).spacing(10)).padding(top(32.0)),
         ]
-        .spacing(14),
+        .spacing(0),
     )
     .width(Length::Fixed(520.0))
-    // `.ob-shell`: 520px wide, `padding: 36px`, and the reference card is
-    // 394px high (508..1028 x 235..629 at 1536x864; style.css:5958-5972 at
-    // 74984cf). The shell's content is shorter than the reference's until
-    // the title and buttons match, so the height is fixed to keep the box
-    // and the 36px content inset on the reference rows.
-    .height(Length::Fixed(394.0))
+    // `.ob-shell`: 520px wide, `padding: 36px` (style.css:5958-5972 at
+    // 74984cf). The card height now comes from the content.
     .padding(36)
     .style(|_: &Theme| container::Style {
         background: Some(Background::Color(Color::from_rgb(0.055, 0.055, 0.065))),
@@ -719,8 +733,10 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
 
 /// One of the setup's two buttons, the reference's `.ob-btn`.
 fn onboarding_button(label: &'static str, message: Message) -> Element<'static, Message> {
-    button(text(label).size(11).color(TEXT))
-        .padding([8, 12])
+    // `.ob-btn`: height 40px, 13px (style.css:6209-6220 at 74984cf).
+    button(text(label).size(13).color(TEXT))
+        .padding([0, 12])
+        .height(Length::Fixed(40.0))
         .on_press(message)
         .style(|_theme: &Theme, status| button::Style {
             background: Some(Background::Color(match status {
