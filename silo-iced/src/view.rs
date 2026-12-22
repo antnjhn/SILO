@@ -49,8 +49,13 @@ const TEXT: Color = Color::from_rgb(0.929, 0.929, 0.929);
 const MUTED: Color = Color::from_rgb8(138, 138, 138);
 /// `--warn`: `#fbbf24`, the `#online-art-notice` line.
 const WARN: Color = Color::from_rgb(251.0 / 255.0, 191.0 / 255.0, 36.0 / 255.0);
-/// `--text-faint`, used for the small uppercase labels.
-const FAINT: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.42);
+/// `--text-faint`: `rgba(255, 255, 255, 0.42)` (tokens.css:101). iced blends
+/// alpha in linear light, which drew the token near (175, 175, 175) where
+/// the reference's faint captions read (105 to 110). Drawn solid instead,
+/// as the token resolves in sRGB: 0.42 * 255 = 107 over the black overlay
+/// and 113 over the page fill; 108 centres the captured ink on the
+/// reference's 105 to 110.
+const FAINT: Color = Color::from_rgb8(108, 108, 108);
 /// `--accent`'s neutral fallback, `#e8e8ee`, as RGB bits. `view` publishes the
 /// frame's live accent here from [`Silo::accent_color`] so widget styles,
 /// which cannot see the state, draw the wallpaper-derived accent.
