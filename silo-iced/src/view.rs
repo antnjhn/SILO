@@ -673,7 +673,8 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
                 text(step.title())
                     .size(28)
                     .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(33.6)))
-                    .font(crate::ui_font(iced::font::Weight::Bold))
+                    // `.ob-title`: font-weight 300 (style.css:6030 at 74984cf).
+                    .font(crate::ui_font(iced::font::Weight::Light))
                     .color(TEXT)
             )
             .padding(top(24.0)),

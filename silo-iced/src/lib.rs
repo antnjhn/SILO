@@ -113,6 +113,10 @@ pub fn run() -> iced::Result {
         // which the Tauri capture does not show. So the shell stays 1:1 and no
         // display scale is applied.
         .title(APP_TITLE)
+        // Inter 300 is the onboarding title's weight (`.ob-title`,
+        // style.css:6030 at 74984cf). It is made from the reference's own
+        // src/renderer/assets/fonts/inter-300.woff2, so the metrics match.
+        .font(include_bytes!("../assets/fonts/inter-300.ttf").as_slice())
         .font(include_bytes!("../assets/fonts/inter-400.ttf").as_slice())
         .font(include_bytes!("../assets/fonts/inter-500.ttf").as_slice())
         .font(include_bytes!("../assets/fonts/inter-600.ttf").as_slice())
