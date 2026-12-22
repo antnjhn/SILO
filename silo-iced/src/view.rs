@@ -673,7 +673,13 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
         .spacing(14),
     )
     .width(Length::Fixed(520.0))
-    .padding(26)
+    // `.ob-shell`: 520px wide, `padding: 36px`, and the reference card is
+    // 394px high (508..1028 x 235..629 at 1536x864; style.css:5958-5972 at
+    // 74984cf). The shell's content is shorter than the reference's until
+    // the title and buttons match, so the height is fixed to keep the box
+    // and the 36px content inset on the reference rows.
+    .height(Length::Fixed(394.0))
+    .padding(36)
     .style(|_: &Theme| container::Style {
         background: Some(Background::Color(Color::from_rgb(0.055, 0.055, 0.065))),
         border: Border {
