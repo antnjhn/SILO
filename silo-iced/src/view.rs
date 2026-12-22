@@ -56,6 +56,10 @@ const WARN: Color = Color::from_rgb(251.0 / 255.0, 191.0 / 255.0, 36.0 / 255.0);
 /// and 113 over the page fill; 108 centres the captured ink on the
 /// reference's 105 to 110.
 const FAINT: Color = Color::from_rgb8(108, 108, 108);
+/// `#8A8A99`: the onboarding captions `.ob-step-count` (style.css:6013-6017),
+/// `.ob-empty` (style.css:6097-6102) and `.ob-hint` (style.css:6151-6156) at
+/// 74984cf. A flat hex colour, not an alpha token.
+const ONBOARD_MUTED: Color = Color::from_rgb8(138, 138, 153);
 /// `--accent`'s neutral fallback, `#e8e8ee`, as RGB bits. `view` publishes the
 /// frame's live accent here from [`Silo::accent_color`] so widget styles,
 /// which cannot see the state, draw the wallpaper-derived accent.
@@ -530,7 +534,7 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
         .push(
             text(format!("{} of {STEPS_COUNT}", step.number()))
                 .size(10)
-                .color(FAINT),
+                .color(ONBOARD_MUTED),
         )
         .align_y(Alignment::Center);
 
@@ -542,7 +546,7 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
                 content.push(
                     text("No folders yet. Add the one your games are installed in.")
                         .size(11)
-                        .color(FAINT)
+                        .color(ONBOARD_MUTED)
                         .into(),
                 );
             } else {
@@ -592,7 +596,7 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
             content.push(
                 text("You can add or change this later in Settings. Without a key, games are added without artwork.")
                     .size(10)
-                    .color(FAINT)
+                    .color(ONBOARD_MUTED)
                     .into(),
             );
         }
