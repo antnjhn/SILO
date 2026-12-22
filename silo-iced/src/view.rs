@@ -40,8 +40,13 @@ const DOCK_HOVER: Color = Color::from_rgb(0.098, 0.098, 0.098);
 const HAIRLINE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.10);
 /// `--text`.
 const TEXT: Color = Color::from_rgb(0.929, 0.929, 0.929);
-/// `--text-muted`.
-const MUTED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.55);
+/// `--text-muted`: `rgba(255, 255, 255, 0.55)` (tokens.css:100). iced blends
+/// alpha in linear light, which drew the token near (200, 200, 200) where
+/// the reference reads (139, 139, 139). Drawn solid instead, as the token
+/// resolves in sRGB over the reference's `#000` surface: 0.55 * 255 = 140.
+/// iced's glyph rasteriser peaks 2 to 4 above the nominal colour, so 138
+/// lands the captured ink at 140 to 142.
+const MUTED: Color = Color::from_rgb8(138, 138, 138);
 /// `--warn`: `#fbbf24`, the `#online-art-notice` line.
 const WARN: Color = Color::from_rgb(251.0 / 255.0, 191.0 / 255.0, 36.0 / 255.0);
 /// `--text-faint`, used for the small uppercase labels.
