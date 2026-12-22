@@ -42,6 +42,8 @@ const HAIRLINE: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.10);
 const TEXT: Color = Color::from_rgb(0.929, 0.929, 0.929);
 /// `--text-muted`.
 const MUTED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.55);
+/// `--warn`: `#fbbf24`, the `#online-art-notice` line.
+const WARN: Color = Color::from_rgb(251.0 / 255.0, 191.0 / 255.0, 36.0 / 255.0);
 /// `--text-faint`, used for the small uppercase labels.
 const FAINT: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.42);
 /// `--accent`'s neutral fallback, `#e8e8ee`, as RGB bits. `view` publishes the
@@ -8903,6 +8905,18 @@ fn online_art_body<'a>(state: &'a Silo) -> Element<'a, Message> {
             // The matches, best first: a row each, with the release year when
             // SteamGridDB gives one. An empty field shows nothing here, as the
             // reference's stage 1 does (`showStageA` hides `#online-art-empty`).
+            // `.online-art-loading`: "Searching…" 12px muted, 8px above and below.
+            if picker.busy {
+                rows.push(
+                    container(text("Searching…").size(12).color(MUTED))
+                        .padding(Padding {
+                            top: 8.0,
+                            bottom: 8.0,
+                            ..Padding::ZERO
+                        })
+                        .into(),
+                );
+            }
             for (index, game) in picker.games.iter().take(7).enumerate() {
                 let label = match game.year.as_deref() {
                     Some(year) if !year.is_empty() => format!("{}  ·  {year}", game.name),
@@ -9043,14 +9057,56 @@ fn online_art_body<'a>(state: &'a Silo) -> Element<'a, Message> {
         }
     }
 
-    if picker.busy {
+    if picker.busy && picker.stage() == Stage::Gallery {
         rows.push(text("Working…").size(11).color(FAINT).into());
     }
-    if let Some(notice) = picker.notice.as_deref() {
-        rows.push(text(notice).size(11).color(FAINT).into());
+    // `#online-art-empty`: padding 20px 0, a 13px muted line and a 12px muted
+    // hint 3px under it.
+    if let Some(empty) = picker.empty.as_ref() {
+        rows.push(online_art_message(
+            empty, 22.0, 20.0, 1.0, 13.0, 12.0, MUTED,
+        ));
+    }
+    // `#online-art-notice`: padding 8px 0, a 12px `--warn` line and an 11px
+    // muted hint 3px under it, at the top of `#online-art-results`.
+    if let Some(notice) = picker.notice.as_ref() {
+        rows.push(online_art_message(notice, 10.0, 8.0, 0.0, 12.0, 11.0, WARN));
     }
 
     iced::widget::column(rows).spacing(10).into()
+}
+
+/// `#online-art-notice` and `#online-art-empty`: a full-width column with one
+/// line, an optional hint under it, and padding above and below. iced draws
+/// text a little higher in its line box than the reference browser does, so
+/// the reference's 3px gap and 8/20px padding are tuned here (`gap`,
+/// `pad_top`, `pad_bottom`) until the capture's ink rows land on the
+/// reference's.
+fn online_art_message<'a>(
+    message: &'a crate::onlineart::Notice,
+    pad_top: f32,
+    pad_bottom: f32,
+    gap: f32,
+    line_size: f32,
+    hint_size: f32,
+    line_color: Color,
+) -> Element<'a, Message> {
+    let mut lines = iced::widget::column![
+        text(message.line.as_str())
+            .size(line_size)
+            .color(line_color)
+    ];
+    if let Some(hint) = message.hint.as_deref() {
+        lines = lines.push(text(hint).size(hint_size).color(MUTED));
+    }
+    container(lines.spacing(gap))
+        .padding(Padding {
+            top: pad_top,
+            bottom: pad_bottom,
+            ..Padding::ZERO
+        })
+        .width(Length::Fill)
+        .into()
 }
 
 /// `.glass-btn`: white 10% fill under an 18% hairline, 16% on hover.

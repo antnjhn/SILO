@@ -1055,6 +1055,9 @@ pub struct Silo {
     osk: Option<crate::osk::Session>,
     /// `#online-art-overlay`: the SteamGridDB art browser.
     online_art: Option<crate::onlineart::Picker>,
+    /// The overlay opened with a name of two or more characters before the
+    /// settings read landed: its search runs once the stored key is in.
+    online_auto_pending: bool,
     /// `dockfill.js`: the dock's one travelling accent layer.
     dock_fill: crate::dockfill::Fill,
     /// The primary monitor, for the art gallery's fit labels and sort order.
@@ -1227,6 +1230,7 @@ impl Silo {
             migration: None,
             osk: None,
             online_art: None,
+            online_auto_pending: false,
             dock_fill: crate::dockfill::Fill::new(),
             display: None,
             nav_focus: None,
@@ -2286,8 +2290,17 @@ impl Silo {
                             Ok("logo") => Role::Logo,
                             _ => Role::Wallpaper,
                         };
+                        // `SILO_PROBE_ART_NAME=<title>` fills in the Game name
+                        // first, so a capture sees the search the overlay runs
+                        // at open (or nothing when it is under two characters).
+                        let name = std::env::var("SILO_PROBE_ART_NAME").unwrap_or_default();
+                        let typed = if name.is_empty() {
+                            Task::none()
+                        } else {
+                            self.update(Message::EditField(EditField::Name, name))
+                        };
                         let art = self.update(Message::OpenOnlineArt(role));
-                        Task::batch([add, art])
+                        Task::batch([add, typed, art])
                     }
                     _ => Task::none(),
                 };
@@ -2556,16 +2569,27 @@ impl Silo {
                 if let Some(picker) = self.online_art.as_mut() {
                     picker.busy = false;
                     picker.games = games;
-                    if picker.games.is_empty() {
-                        picker.notice = Some("No game matched that title.".to_string());
-                    }
+                    picker.notice = None;
+                    // `runSearch`: an empty answer hides the list and shows
+                    // `#online-art-empty` with its two lines.
+                    picker.empty = picker.games.is_empty().then(|| {
+                        crate::onlineart::Notice::with_hint(
+                            "No matching games found.",
+                            "Edit your query and search again.",
+                        )
+                    });
                 }
                 Task::none()
             }
             Message::OnlineArtSearched(Err(reason)) => {
                 if let Some(picker) = self.online_art.as_mut() {
                     picker.busy = false;
-                    picker.notice = Some(reason);
+                    picker.empty = None;
+                    // `runSearch` catch: `showNotice(errorMessage(error), KEY_HINT)`.
+                    picker.notice = Some(crate::onlineart::Notice::with_hint(
+                        reason,
+                        crate::onlineart::KEY_HINT,
+                    ));
                 }
                 Task::none()
             }
@@ -2593,7 +2617,10 @@ impl Silo {
             Message::OnlineArtArts(Err(reason)) => {
                 if let Some(picker) = self.online_art.as_mut() {
                     picker.busy = false;
-                    picker.notice = Some(reason);
+                    picker.notice = Some(crate::onlineart::Notice::with_hint(
+                        reason,
+                        crate::onlineart::KEY_HINT,
+                    ));
                 }
                 Task::none()
             }
@@ -2618,7 +2645,7 @@ impl Silo {
             Message::OnlineArtApplied(Err(reason)) => {
                 if let Some(picker) = self.online_art.as_mut() {
                     picker.busy = false;
-                    picker.notice = Some(reason);
+                    picker.notice = Some(crate::onlineart::Notice::line(reason));
                 }
                 Task::none()
             }
@@ -3200,6 +3227,11 @@ impl Silo {
             } else {
                 self.offer_onboarding();
             }
+            // The overlay opened before the settings were read: its search runs
+            // now, with the stored key, and only once.
+            if std::mem::take(&mut self.online_auto_pending) {
+                return self.online_search();
+            }
             return Task::none();
         }
         // A write result always lands: it is the baseline the close policy
@@ -3439,16 +3471,26 @@ impl Silo {
         let kind = crate::onlineart::Kind::of_role(role);
         let mut picker = crate::onlineart::Picker::new(kind);
         picker.open(kind, draft.name.trim());
+        // `openArtPicker`: after seeding the field it calls `search.focus()`,
+        // then runs the search by itself when the name holds two or more
+        // characters (JS `.length` counts UTF-16 units).
+        let auto_search = picker.query.encode_utf16().count() >= 2;
         self.online_art = Some(picker);
         self.nav
             .push_modal(Modal::OnlineArt, FocusOrigin::Dock(self.nav.dock()));
-        // `openArtPicker` calls `search.focus()` when the overlay opens, so the
-        // search field holds the keyboard and draws the focus ring.
-        iced::widget::operation::focus(iced::widget::Id::new("online-art-search"))
+        let focus = iced::widget::operation::focus(iced::widget::Id::new("online-art-search"));
+        // The key lives in settings: when the boot read has not landed yet, the
+        // search waits for it instead of reporting a missing key.
+        let ready = self.settings.loaded;
+        self.online_auto_pending = auto_search && !ready;
+        if auto_search && ready {
+            return Task::batch([focus, self.online_search()]);
+        }
+        focus
     }
 
-    /// The key both stages need, or the reason the overlay cannot ask.
-    fn online_key(&self) -> Result<String, String> {
+    /// The key both stages need, or the notice the overlay shows without one.
+    fn online_key(&self) -> Result<String, crate::onlineart::Notice> {
         let key = self
             .settings
             .values
@@ -3456,18 +3498,27 @@ impl Silo {
             .clone()
             .unwrap_or_default();
         if key.trim().is_empty() {
-            return Err("Add your free key in Settings → SteamGridDB.".to_string());
+            return Err(crate::onlineart::Notice::no_key());
         }
         Ok(key.trim().to_string())
     }
 
     /// Stage 1: search SteamGridDB by title.
     fn online_search(&mut self) -> Task<Message> {
+        self.online_auto_pending = false;
+        // `runSearch`: an empty or blank field does nothing at all.
+        let query = match self.online_art.as_ref() {
+            Some(picker) => picker.query.trim().to_string(),
+            None => return Task::none(),
+        };
+        if query.is_empty() {
+            return Task::none();
+        }
         let key = match self.online_key() {
             Ok(key) => key,
-            Err(reason) => {
+            Err(notice) => {
                 if let Some(picker) = self.online_art.as_mut() {
-                    picker.notice = Some(reason);
+                    picker.notice = Some(notice);
                 }
                 return Task::none();
             }
@@ -3475,13 +3526,10 @@ impl Silo {
         let Some(picker) = self.online_art.as_mut() else {
             return Task::none();
         };
-        let query = picker.query.trim().to_string();
-        if query.is_empty() {
-            picker.notice = Some("Type a title to search for.".to_string());
-            return Task::none();
-        }
         picker.busy = true;
         picker.notice = None;
+        picker.empty = None;
+        picker.games.clear();
         Task::perform(
             async move {
                 let client = silo_platform::metadata::SteamGridDb::new(key)
@@ -3595,7 +3643,7 @@ impl Silo {
             return Task::none();
         };
         let Some(art) = picker.selected_art().cloned() else {
-            picker.notice = Some("Choose a card first.".to_string());
+            picker.notice = Some(crate::onlineart::Notice::line("Choose a card first."));
             return Task::none();
         };
         let role = picker.kind().role();
@@ -8269,22 +8317,107 @@ mod tests {
     fn the_online_art_browser_opens_for_the_form_and_refuses_without_a_key() {
         let mut silo = library();
         std::mem::drop(silo.update(Message::OpenImport));
+        std::mem::drop(silo.update(Message::EditField(
+            EditField::Name,
+            "Hollow Knight".to_string(),
+        )));
         std::mem::drop(silo.update(Message::OpenOnlineArt(Role::Wallpaper)));
         assert_eq!(
             silo.nav.modal().map(|state| state.modal()),
             Some(crate::navigation::Modal::OnlineArt),
             "the Find art button opens the browser over the form"
         );
-        assert!(silo.online_art().is_some());
-        std::mem::drop(silo.update(Message::OnlineArtSearch));
-        let notice = silo
-            .online_art()
-            .and_then(|picker| picker.notice.clone())
-            .unwrap_or_default();
+        let picker = silo.online_art().expect("the overlay is open");
         assert!(
-            notice.contains("SteamGridDB"),
-            "no key is reported: {notice}"
+            picker.notice.is_none(),
+            "the search waits for the settings read"
         );
+        // The boot read lands: the stored settings hold no key, so the search
+        // stops at the notice and never starts a request.
+        std::mem::drop(silo.update(Message::Settings(SettingsMessage::Loaded(
+            silo_core::settings::Settings::default(),
+        ))));
+        let picker = silo.online_art().expect("the overlay is open");
+        assert!(
+            !picker.busy,
+            "the key check stops the search before any request"
+        );
+        let notice = picker.notice.as_ref().expect("no key is reported");
+        assert!(notice.line.contains("SteamGridDB"), "{}", notice.line);
+        assert_eq!(notice.hint.as_deref(), Some(crate::onlineart::KEY_HINT));
+        assert!(
+            picker.empty.is_none(),
+            "a missing key is a notice, not an empty list"
+        );
+    }
+
+    #[test]
+    fn opening_the_browser_searches_only_from_two_characters() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::OpenImport));
+        std::mem::drop(silo.update(Message::EditField(EditField::Name, "H".to_string())));
+        std::mem::drop(silo.update(Message::OpenOnlineArt(Role::Logo)));
+        let picker = silo.online_art().expect("the overlay is open");
+        assert_eq!(picker.query, "H");
+        assert!(picker.notice.is_none(), "one character does not search");
+        assert!(!picker.busy);
+        assert!(!silo.online_auto_pending, "one character queues nothing");
+        std::mem::drop(silo.update(Message::Settings(SettingsMessage::Loaded(
+            silo_core::settings::Settings::default(),
+        ))));
+        let picker = silo.online_art().expect("the overlay is open");
+        assert!(
+            picker.notice.is_none(),
+            "one character still does not search once settings land"
+        );
+
+        std::mem::drop(silo.update(Message::ModalButton(0)));
+        std::mem::drop(silo.update(Message::EditField(EditField::Name, "  Hi  ".to_string())));
+        std::mem::drop(silo.update(Message::OpenOnlineArt(Role::Logo)));
+        let picker = silo.online_art().expect("the overlay is open");
+        assert_eq!(picker.query, "Hi", "the field holds the trimmed name");
+        assert!(
+            picker.notice.is_some(),
+            "two characters run the search at open"
+        );
+        assert!(!silo.online_auto_pending, "the search runs once");
+    }
+
+    #[test]
+    fn a_loaded_key_starts_the_search_at_open() {
+        let mut silo = library();
+        let settings = silo_core::settings::Settings {
+            sgdb_api_key: Some("test-key".to_string()),
+            ..Default::default()
+        };
+        std::mem::drop(silo.update(Message::Settings(SettingsMessage::Loaded(settings))));
+        std::mem::drop(silo.update(Message::OpenImport));
+        std::mem::drop(silo.update(Message::EditField(EditField::Name, "Celeste".to_string())));
+        std::mem::drop(silo.update(Message::OpenOnlineArt(Role::Logo)));
+        let picker = silo.online_art().expect("the overlay is open");
+        assert!(picker.busy, "the search starts by itself at open");
+        assert!(picker.notice.is_none());
+        assert!(picker.empty.is_none());
+        assert!(!silo.online_auto_pending);
+    }
+
+    #[test]
+    fn a_search_with_no_games_fills_the_empty_block() {
+        let mut silo = library();
+        std::mem::drop(silo.update(Message::OpenImport));
+        std::mem::drop(silo.update(Message::EditField(EditField::Name, "Zzz".to_string())));
+        std::mem::drop(silo.update(Message::OpenOnlineArt(Role::Logo)));
+        std::mem::drop(silo.update(Message::OnlineArtSearched(Ok(Vec::new()))));
+        let picker = silo.online_art().expect("the overlay is open");
+        let empty = picker.empty.as_ref().expect("the empty block is shown");
+        assert_eq!(empty.line, "No matching games found.");
+        assert_eq!(
+            empty.hint.as_deref(),
+            Some("Edit your query and search again.")
+        );
+        assert!(picker.notice.is_none());
+        assert!(!picker.busy);
+        assert!(picker.games.is_empty());
     }
 
     #[test]

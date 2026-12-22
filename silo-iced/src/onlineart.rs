@@ -77,6 +77,44 @@ pub enum Stage {
     Gallery,
 }
 
+/// `KEY_HINT` in `artpicker.js`: the hint line under a failed search or gallery load.
+pub const KEY_HINT: &str = "Add your free key in Settings → SteamGridDB.";
+
+/// `SGDB_NO_KEY` in `src-tauri/src/metadata.rs`: the error line when the
+/// settings hold no SteamGridDB key.
+pub const NO_KEY: &str = "SteamGridDB API key is not set. Add it in Settings.";
+
+/// One of the two-line result messages: `#online-art-notice` (a `--warn` line
+/// and a muted hint) and `#online-art-empty` (two muted lines) share this shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub line: String,
+    pub hint: Option<String>,
+}
+
+impl Notice {
+    /// A single muted line.
+    pub fn line(line: impl Into<String>) -> Self {
+        Self {
+            line: line.into(),
+            hint: None,
+        }
+    }
+
+    /// A line with a hint under it.
+    pub fn with_hint(line: impl Into<String>, hint: impl Into<String>) -> Self {
+        Self {
+            line: line.into(),
+            hint: Some(hint.into()),
+        }
+    }
+
+    /// The notice a missing key shows: the backend's error line and `KEY_HINT`.
+    pub fn no_key() -> Self {
+        Self::with_hint(NO_KEY, KEY_HINT)
+    }
+}
+
 /// Everything the overlay draws.
 #[derive(Debug, Clone, Default)]
 pub struct Picker {
@@ -90,7 +128,10 @@ pub struct Picker {
     pub thumbs: Vec<Option<Vec<u8>>>,
     pub selected: usize,
     pub busy: bool,
-    pub notice: Option<String>,
+    /// `#online-art-notice`: a failed search or gallery load.
+    pub notice: Option<Notice>,
+    /// `#online-art-empty`: a search that returned no games.
+    pub empty: Option<Notice>,
     /// The title the gallery is showing, for the stage line.
     pub gallery_title: String,
     /// The SteamGridDB page the grid currently holds (0-based).
@@ -171,7 +212,7 @@ impl Picker {
         self.stage = Some(Stage::Gallery);
         self.busy = false;
         if self.arts.is_empty() {
-            self.notice = Some("That game has no art in this slot yet.".to_string());
+            self.notice = Some(Notice::line("That game has no art in this slot yet."));
         }
     }
 
@@ -325,11 +366,24 @@ mod tests {
         picker.show_arts(Vec::new());
         assert_eq!(picker.selected_art(), None);
         assert_eq!(
-            picker.notice.as_deref(),
+            picker.notice.as_ref().map(|notice| notice.line.as_str()),
             Some("That game has no art in this slot yet.")
         );
         picker.step(1);
         assert_eq!(picker.selected, 0);
+    }
+
+    #[test]
+    fn the_no_key_notice_carries_the_reference_copy() {
+        let notice = Notice::no_key();
+        assert_eq!(
+            notice.line,
+            "SteamGridDB API key is not set. Add it in Settings."
+        );
+        assert_eq!(
+            notice.hint.as_deref(),
+            Some("Add your free key in Settings → SteamGridDB.")
+        );
     }
 
     #[test]
