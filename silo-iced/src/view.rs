@@ -3990,7 +3990,12 @@ const PAGE_SURFACE: Color = Color::from_rgb(0.0392, 0.0392, 0.0431);
 /// `--page-line`.
 const PAGE_LINE: Color = Color::from_rgb(0.1176, 0.1216, 0.1490);
 /// `--page-muted`.
-const PAGE_MUTED: Color = Color::from_rgb(0.5412, 0.5412, 0.6118);
+/// `--text-muted` over the page surfaces: neutral white at 55% opacity
+/// (tokens.css:100), as solid sRGB. It was opaque (138, 138, 156), which
+/// put a blue bias on page text. 0.55 * 255 = 140; page text is drawn at
+/// the page scale (0.86 to 1.0), where iced's glyph peaks run 4 below to
+/// 4 above the nominal colour, so 141 centres the add-page lines on 140.
+const PAGE_MUTED: Color = Color::from_rgb8(141, 141, 141);
 /// The header's rule, a shade darker than the panel border.
 const PAGE_HEAD_LINE: Color = Color::from_rgb(0.0902, 0.0941, 0.1137);
 /// `.page-btn-ghost` text and border.
