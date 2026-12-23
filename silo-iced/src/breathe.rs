@@ -22,13 +22,13 @@ pub const STEP: f32 = 1.0 / 20.0;
 /// The eased position of the loop at a phase in seconds: 0 is the small frame,
 /// 1 is the grown one.
 ///
-/// The reference's `cubic-bezier(0.45, 0, 0.55, 1)` is an S-curve; smoothstep
-/// is the same shape with no curve solver, and it starts and ends at a stand.
+/// The reference's `cubic-bezier(0.45, 0, 0.55, 1)` is solved as a CSS
+/// timing-function, including its x-axis reparameterisation.
 pub fn pulse(phase: f32) -> f32 {
     // `alternate`: the first leg grows, the second shrinks back.
     let leg = phase.rem_euclid(PERIOD * 2.0) / PERIOD;
     let t = if leg <= 1.0 { leg } else { 2.0 - leg };
-    t * t * (3.0 - 2.0 * t)
+    crate::rail::cubic_bezier(0.45, 0.0, 0.55, 1.0, t)
 }
 
 /// The halo's scale right now: 1.0 to 1.12.

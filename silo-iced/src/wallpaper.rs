@@ -90,12 +90,9 @@ impl Wallpaper {
 
     /// Both layers and their opacity, back to front, ready to draw.
     pub fn layers(&self) -> [(Option<&Handle>, f32); 2] {
-        // `transition: opacity 0.6s cubic-bezier(0.4, 0, 0.2, 1)`: a smooth
-        // in-and-out curve, so both layers ease instead of moving linearly.
-        let eased = |t: f32| {
-            let t = t.clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        };
+        // `transition: opacity 0.6s cubic-bezier(0.4, 0, 0.2, 1)`: use the
+        // browser's actual material curve instead of a smoothstep substitute.
+        let eased = |t: f32| crate::rail::cubic_bezier(0.4, 0.0, 0.2, 1.0, t);
         let progress = eased(self.progress);
         let alpha = |index: usize| {
             // An empty layer paints nothing, whatever the fade says.
@@ -169,8 +166,17 @@ mod tests {
         let layers = wallpaper.layers();
         assert_eq!(layers[1].0, Some(&first));
         assert_eq!(layers[0].0, Some(&second));
-        assert!((layers[0].1 - 0.5).abs() < 0.02, "{}", layers[0].1);
-        assert!((layers[1].1 - 0.5).abs() < 0.02, "{}", layers[1].1);
+        assert!(
+            layers[0].1 > 0.70,
+            "incoming layer should lead: {}",
+            layers[0].1
+        );
+        assert!(
+            layers[1].1 < 0.30,
+            "outgoing layer should recede: {}",
+            layers[1].1
+        );
+        assert!((layers[0].1 + layers[1].1 - 1.0).abs() < 0.02);
         assert_eq!(
             wallpaper.current(),
             Some(&first),

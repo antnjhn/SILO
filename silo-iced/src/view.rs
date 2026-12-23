@@ -3597,17 +3597,14 @@ fn nav_item(
         .into()
 }
 
-/// `ease`: the CSS default curve, near enough to a smoothstep at this size.
+/// `ease`: the CSS default `ease` curve used by the Tauri transitions.
 fn smoothstep(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    crate::rail::cubic_bezier(0.25, 0.10, 0.25, 1.0, t)
 }
 
-/// `cubic-bezier(0.22, 1, 0.36, 1)`: a strong ease-out, which cubic-out tracks
-/// closely.
+/// `cubic-bezier(0.22, 1, 0.36, 1)`: the reference's page/hero entrance curve.
 fn ease_out_cubic(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - t).powi(3)
+    crate::rail::cubic_bezier(0.22, 1.0, 0.36, 1.0, t)
 }
 
 fn nav_divider(fade: f32) -> Element<'static, Message> {
