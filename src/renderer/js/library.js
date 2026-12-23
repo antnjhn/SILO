@@ -9,6 +9,7 @@ import { onPageEnter, onPageLeave } from './pages.js';
 import { hideStatPopoverNow, refreshStatPopover } from './stats.js';
 import { vibrate } from './gamepad.js';
 import { openEditModal } from './modals.js';
+import { showDockFill, hideDockFill } from './dockfill.js';
 import { rememberUiState } from './uistate.js';
 
 /* Rail / list state owned here but read across modules. Variables read by other
@@ -304,7 +305,7 @@ export function applyCategoryFilter(resetIndex = true) {
   }
 
   // Keep the preview hero in sync with the newly focused game (category/search changes).
-  if (!detailsOpen && games.length) {
+      if (!detailsOpen && games.length) {
     const cur = games[selectedIndex];
     if (cur && lastHeroRenderedId !== cur.id) {
       renderDetails(cur);
@@ -1149,6 +1150,20 @@ function inkForAccent(r, g, b) {
   return onBlack >= onWhite ? '#000000' : '#ffffff';
 }
 
+/* The top-bar shoulder art is a black silhouette with white lettering. A linear
+   per-channel component transfer maps black -> --accent and white -> --accent-ink
+   (0 -> accent, 1 -> ink), so the pair follows the live theme accent without
+   repainting or re-encoding the supplied PNGs. */
+function syncShoulderAccentFilter(r, g, b) {
+  const ink = inkForAccent(r, g, b) === '#ffffff' ? 255 : 0;
+  for (const [tag, accent] of [['feFuncR', r], ['feFuncG', g], ['feFuncB', b]]) {
+    const fn = document.querySelector(`#shoulder-accent ${tag}`);
+    if (!fn) continue;
+    fn.setAttribute('slope', String((ink - accent) / 255));
+    fn.setAttribute('intercept', String(accent / 255));
+  }
+}
+
 function hslToRgb(h, s, l) {
   const c = (1 - Math.abs(2 * l - 1)) * s;
   const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
@@ -1192,6 +1207,7 @@ function applyAccentColor(r, g, b) {
   root.setProperty('--accent-ink', inkForAccent(r, g, b));
   root.setProperty('--accent-deep', `rgb(${accentDeepFor(r, g, b).join(', ')})`);
   root.setProperty('--surface-tint', surfaceTintFor(r, g, b));
+  syncShoulderAccentFilter(r, g, b);
 }
 
 function resetAccentColor() {
@@ -1701,11 +1717,20 @@ export function dockActions() {
 let dockFocusEl = null;
 
 function setDockFocus(el) {
-  if (dockFocusEl && dockFocusEl !== el) dockFocusEl.classList.remove('dock-focus');
+  if (dockFocusEl && dockFocusEl !== el) {
+    dockFocusEl.classList.remove('dock-focus');
+    // Selection moved: a hold started on the old control is abandoned.
+    cancelActionHold();
+  }
   dockFocusEl = el;
-  if (!el) return;
+  if (!el) {
+    hideDockFill();
+    return;
+  }
   el.classList.add('dock-focus');
   el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  // The shared layer follows the cursor; it is not a per-button background.
+  showDockFill(el);
 }
 
 /** Moves the dock indicator by `delta`, wrapping. From nothing focused, +1
@@ -1724,6 +1749,8 @@ export function focusDock(delta) {
 export function clearDockFocus() {
   if (dockFocusEl) dockFocusEl.classList.remove('dock-focus');
   dockFocusEl = null;
+  cancelActionHold();
+  hideDockFill();
 }
 
 /** Whether the dock currently shows its indicator. */
@@ -1989,7 +2016,7 @@ export function renderDetails(g) {
   // The pad's X has to be held so a stray press cannot reach a destructive
   // control; the mouse does not, because it already points at one button and
   // the options dialog is the confirmation step.
-  setupHoldButton('btn-delete-game', 900, () => {
+  setupHoldButton('btn-delete-game', DELETE_HOLD_MS, () => {
     deleteBtn._holdCompleted = true;
     deleteBtn.click();
   }, { requireHold: true });
@@ -2012,43 +2039,80 @@ export function renderDetails(g) {
     uninstallOverlay._siloOpener = deleteBtn;
     
     const runRow = document.getElementById('uninstall-action-row-run');
+    const removeRow = document.getElementById('uninstall-action-row-remove');
+    const deleteRow = document.getElementById('uninstall-action-row-delete');
+    const hintSelect = document.getElementById('uninstall-hint-select');
+    const hintHold = document.getElementById('uninstall-hint-hold');
     if (runRow) runRow.hidden = false;
+    if (deleteRow) deleteRow._holdCompleted = false;
 
-    document.getElementById('uninstall-action-row-delete').onclick = async () => {
+    const title = document.getElementById('uninstall-title');
+    if (title) title.textContent = `Remove ${g.name}?`;
+    const pathEl = document.getElementById('uninstall-delete-path');
+    const installFolder = installFolderOf(g);
+    if (pathEl) {
+      pathEl.textContent = installFolder;
+      pathEl.hidden = !installFolder;
+    }
+
+    /* The footer switches between "Select" and the held-A ring with the focused
+       row, so the player always knows whether A acts or has to be held. */
+    const syncHints = () => {
+      const holdingDelete = document.activeElement === deleteRow;
+      if (hintSelect) hintSelect.hidden = holdingDelete;
+      if (hintHold) {
+        hintHold.hidden = !holdingDelete;
+        if (!holdingDelete) hintHold.style.setProperty('--hold-progress', '0');
+      }
+    };
+    uninstallOverlay.onfocusin = syncHints;
+    uninstallOverlay.onfocusout = () => requestAnimationFrame(syncHints);
+
+    async function deleteFolderPermanently() {
       uninstallOverlay.classList.add('hidden');
-      const { ask } = window.__TAURI__.dialog;
-      const yes = await ask(`WARNING: This will permanently delete the entire game folder from your drive.\n\nAre you absolutely sure?`, { title: 'Delete Game Data', kind: 'warning' });
-      if (yes) {
-        showToast('info', 'Deleting', 'Deleting game folder...');
-        try {
-          await window.__TAURI__.core.invoke('delete_game_folder', { gameId: g.id });
-          showToast('success', 'Deleted', 'Game folder deleted permanently.');
-          const removeYes = await ask("The game files have been deleted. Do you also want to remove this game from your Silo library?", { title: 'Remove from Launcher?', kind: 'info' });
-          if (removeYes) {
-            await finishRemoval(g);
-          } else {
-            g.isInstalled = false;
-            renderGameList();
-            if (detailsOpen) renderDetails(g);
-          }
-        } catch (err) {
-          showToast('error', 'Delete Failed', err);
+      showToast('info', 'Deleting', 'Deleting game folder...');
+      try {
+        await window.__TAURI__.core.invoke('delete_game_folder', { gameId: g.id });
+        showToast('success', 'Deleted', 'Game folder deleted permanently.');
+        await finishRemoval(g);
+      } catch (err) {
+        showToast('error', 'Delete Failed', err);
+      }
+    }
+
+    if (deleteRow) {
+      /* A mouse click keeps the OS confirmation; the pad's A must be held, and
+         the completed hold is the confirmation the ring was showing. */
+      const confirmThenDelete = async () => {
+        if (deleteRow._holdCompleted) {
+          deleteRow._holdCompleted = false;
+          return;
         }
-      }
-    };
+        const { ask } = window.__TAURI__.dialog;
+        const yes = await ask(
+          `WARNING: This will permanently delete the entire game folder from your drive.\n\nAre you absolutely sure?`,
+          { title: 'Delete Game Data', kind: 'warning' },
+        );
+        if (yes) await deleteFolderPermanently();
+      };
+      setupHoldButton('uninstall-action-row-delete', UNINSTALL_HOLD_MS, () => {
+        deleteRow._holdCompleted = true;
+        deleteFolderPermanently();
+      }, {
+        pointerHold: false,
+        onClick: confirmThenDelete,
+        onProgress: (progress) => hintHold?.style.setProperty('--hold-progress', progress.toFixed(4)),
+      });
+    }
 
-    document.getElementById('uninstall-action-row-remove').onclick = async () => {
-      const { ask } = window.__TAURI__.dialog;
-      const confirmed = await ask(
-        `Remove ${g.name} from SILO? Its game files will be left untouched.`,
-        { title: 'Remove from SILO', kind: 'warning' },
-      );
-      if (!confirmed) return;
-      uninstallOverlay.classList.add('hidden');
-      if (await finishRemoval(g)) {
-        showToast('success', 'Removed', `${g.name} has been removed from Launcher.`);
-      }
-    };
+    if (removeRow) {
+      removeRow.onclick = async () => {
+        uninstallOverlay.classList.add('hidden');
+        if (await finishRemoval(g)) {
+          showToast('success', 'Removed', `${g.name} has been removed from Launcher.`);
+        }
+      };
+    }
 
     runRow.onclick = async () => {
       const scanGeneration = (Number(uninstallOverlay.dataset.scanGeneration) || 0) + 1;
@@ -2162,12 +2226,16 @@ export function renderDetails(g) {
     });
 
     document.getElementById('btn-uninstall-cancel').onclick = () => {
+      deleteRow?._resetGamepadHold?.();
       uninstallOverlay.dataset.scanGeneration = String((Number(uninstallOverlay.dataset.scanGeneration) || 0) + 1);
       uninstallOverlay.classList.add('hidden');
     };
 
     uninstallOverlay.classList.remove('hidden');
-    document.getElementById('uninstall-action-row-run')?.focus({ preventScroll: true });
+    if (hintSelect) hintSelect.hidden = false;
+    if (hintHold) hintHold.hidden = true;
+    removeRow?.focus({ preventScroll: true });
+    syncHints();
   };
 
   async function finishRemoval(game) {
@@ -2189,9 +2257,25 @@ export function renderDetails(g) {
   }
 }
 
+/* Where the permanent-delete row points: the game's own install folder when the
+   record has one, otherwise the executable's parent folder. */
+function installFolderOf(game) {
+  const direct = game?.installDir || game?.installPath;
+  if (direct) return String(direct);
+  const exe = String(game?.exePath || '');
+  return exe.replace(/[\\/][^\\/]+$/, '');
+}
+
+/* The destructive hold, in one place: the pad's X, the timeout that fires the
+   confirmation flow and the on-screen progress all read this. */
+export const DELETE_HOLD_MS = 5000;
+/* The removal sheet asks for a shorter hold than the dock: the sheet itself is
+   the confirmation, so the ring only guards the final tap. */
+export const UNINSTALL_HOLD_MS = 1200;
+
 let actionHoldStart = 0;
 export let actionHoldTarget = null;
-let actionHoldInterval = null;
+let actionHoldFrame = 0;
 
 /* Backup timestamps arrive as ISO strings; the list shows a readable
    "Nov 1, 3:40 AM" form here and keeps the exact ISO in the row tooltip. */
@@ -2206,7 +2290,9 @@ function fmtBackupTime(iso) {
   return `${months[d.getMonth()]} ${d.getDate()}, ${h}:${mm} ${ampm}`;
 }
 
-function setupHoldButton(id, duration, onComplete, { requireHold = false } = {}) {
+function setupHoldButton(id, duration, onComplete, {
+  requireHold = false, onClick = null, onProgress = null, pointerHold = true,
+} = {}) {
   const btn = document.getElementById(id);
   if (!btn) return;
   // Clear old listeners
@@ -2218,42 +2304,74 @@ function setupHoldButton(id, duration, onComplete, { requireHold = false } = {})
 
   // Actions such as Edit still support an ordinary mouse click; destructive
   // Delete is the exception and only fires from the completed hold below.
-  btn.onclick = requireHold ? (event) => event.preventDefault() : onComplete;
-  
+  btn.onclick = onClick || (requireHold ? (event) => event.preventDefault() : onComplete);
+
+  /* Progress is published as a 0…1 custom property and the CSS does the rest:
+     the delete control's own hover animation (X growing, arrowheads converging)
+     is the indicator, so there is no ring and no second progress bar. */
+  const paint = (progress) => {
+    btn.style.setProperty('--hold-progress', progress.toFixed(4));
+    onProgress?.(progress);
+  };
+
+  /* A hold that loses its control — the dock re-rendered the button, a dialog
+     took the screen, the details closed — has to die here rather than at the
+     end of its duration. */
+  const unavailable = () => (!btn.isConnected || btn.offsetParent === null);
+
   const startHold = () => {
-    if (actionHoldStart) return;
-    actionHoldStart = Date.now();
+    if (actionHoldStart || unavailable()) return;
+    // Monotonic: the duration never depends on how many frames were drawn.
+    actionHoldStart = performance.now();
     actionHoldTarget = id;
     btn.classList.add('holding');
+    paint(0);
 
-    actionHoldInterval = setInterval(() => {
-      const elapsed = Date.now() - actionHoldStart;
-      // Visible progress for a deliberate hold (900 ms delete): the button fills
-      // a ring in place instead of changing size, so the dock never shifts.
-      btn.style.setProperty('--hold-progress', String(Math.min(1, elapsed / duration)));
-      if (elapsed >= duration) {
-        clearInterval(actionHoldInterval);
+    const tick = () => {
+      actionHoldFrame = 0;
+      if (actionHoldTarget !== id || unavailable()) {
+        resetHold();
+        return;
+      }
+      const progress = Math.min(1, (performance.now() - actionHoldStart) / duration);
+      paint(progress);
+      if (progress >= 1) {
+        // Stop before firing: the confirmation flow owns the screen from here,
+        // and the hold cannot re-complete itself.
         resetHold();
         onComplete();
+        return;
       }
-    }, 50);
+      actionHoldFrame = requestAnimationFrame(tick);
+    };
+    actionHoldFrame = requestAnimationFrame(tick);
   };
-  
+
   const resetHold = () => {
     if (actionHoldTarget !== id) return;
     actionHoldStart = 0;
     actionHoldTarget = null;
-    clearInterval(actionHoldInterval);
+    if (actionHoldFrame) cancelAnimationFrame(actionHoldFrame);
+    actionHoldFrame = 0;
     btn.classList.remove('holding');
-    btn.style.setProperty('--hold-progress', '0');
+    paint(0);
   };
-  
+
   btn._startGamepadHold = startHold;
   btn._resetGamepadHold = resetHold;
-  
-  btn.onmousedown = startHold;
-  btn.onmouseup = resetHold;
-  btn.onmouseleave = resetHold;
+
+  if (pointerHold) {
+    btn.onmousedown = startHold;
+    btn.onmouseup = resetHold;
+    btn.onmouseleave = resetHold;
+  }
+}
+
+/** Cancels any in-flight hold: focus moved, the dock closed, or the control
+ *  went away. Called from the focus path so no hold outlives its selection. */
+function cancelActionHold() {
+  if (!actionHoldTarget) return;
+  document.getElementById(actionHoldTarget)?._resetGamepadHold?.();
 }
 
 /* ── Startup install check ────────────────────────────────────────────────

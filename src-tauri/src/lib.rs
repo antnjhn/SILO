@@ -1,4 +1,5 @@
 mod commands;
+pub mod data_paths;
 pub mod discovery;
 pub mod display;
 pub mod game_launch;
@@ -21,6 +22,21 @@ pub mod window_lifecycle;
 use tauri::{Emitter, Manager};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 
+/// The file logger follows `SILO_DATA_DIR` like every other artifact: an
+/// isolated run must not append to the real installation's log.
+fn log_targets() -> [Target; 2] {
+    let file_target = match data_paths::env_override() {
+        Some(root) => Target::new(TargetKind::Folder {
+            path: data_paths::DataPaths::from_root(root).logs_dir(),
+            file_name: Some("silo.log".into()),
+        }),
+        None => Target::new(TargetKind::LogDir {
+            file_name: Some("silo.log".into()),
+        }),
+    };
+    [Target::new(TargetKind::Stdout), file_target]
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -38,12 +54,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_log::Builder::new()
-                .targets([
-                    Target::new(TargetKind::Stdout),
-                    Target::new(TargetKind::LogDir {
-                        file_name: Some("silo.log".into()),
-                    }),
-                ])
+                .targets(log_targets())
                 .max_file_size(5_000_000)
                 .rotation_strategy(RotationStrategy::KeepAll)
                 .build(),

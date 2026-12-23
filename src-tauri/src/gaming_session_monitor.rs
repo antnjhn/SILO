@@ -210,7 +210,11 @@ pub fn monitor_session(
     let target_started_at = chrono::Local::now().to_rfc3339();
     journal.started_at_utc = target_started_at.clone();
     journal.checkpoint_at_utc = target_started_at.clone();
-    journal.pin_target(&target.identity);
+    journal.pin_process(
+        target.identity.pid,
+        target.identity.creation_filetime,
+        target.identity.executable.clone(),
+    );
     // Pin-time checkpoint: a crash inside the first checkpoint window still has a
     // durable elapsed baseline to reconcile from.
     journal.checkpoint(0, target_started_at.clone());

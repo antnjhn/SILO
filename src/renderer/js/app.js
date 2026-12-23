@@ -25,6 +25,8 @@ import { bindStatPopoverHover, hideStatPopoverNow, isStatPopoverOpen } from './s
 import { applyShowGameTitles } from './settings.js';
 import { offerSetupIfPending } from './migrate.js';
 import { initGamepadPolling } from './gamepad.js';
+import { initPageScreens } from './pagescroll.js';
+import { initDockFocusFill } from './dockfill.js';
 import { initDiscovery } from './discovery.js';
 import { initOnboarding } from './onboarding.js';
 import { initBackgroundMotion } from './background.js';
@@ -52,6 +54,11 @@ async function init() {
   applyShowGameTitles(false);
   applyCategoryFilter();
   initNav();
+  initDockFocusFill();
+  /* Page screens: publishes --ui-scale and owns scrolling (stick, keys, thumb).
+     It is wired before the pad starts polling so its keyboard handler is the
+     first one to see a scroll key. */
+  initPageScreens();
   initGamepadPolling();
   // First run asks where the games live and for the SteamGridDB key before any
   // scanning: the setup owns the screen, and only when it is not shown does the

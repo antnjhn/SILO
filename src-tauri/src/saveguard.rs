@@ -1,7 +1,10 @@
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
+#[cfg(test)]
+use std::fs::File;
+#[cfg(test)]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -13,6 +16,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
 #[cfg(target_os = "windows")]
 use windows::Win32::System::RestartManager::*;
+#[cfg(test)]
 use zip::write::FileOptions;
 
 #[cfg(target_os = "windows")]
@@ -274,11 +278,9 @@ const MAX_NAME_DEPTH: usize = 3;
 /// Fold a name to lowercase alphanumerics, so "Cyberpunk 2077",
 /// "cyberpunk2077" and "Cyberpunk2077.exe" all compare equal.
 pub fn normalize_key(input: &str) -> String {
-    input
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(|c| c.to_lowercase())
-        .collect()
+    // Folded names are also what launch discovery compares, so the rule lives in
+    // `silo-core` and this is the SaveGuard-facing name for it.
+    silo_core::launch::normalize_key(input)
 }
 
 /// True when a folder name plausibly names the game. Folded equality always
@@ -555,20 +557,11 @@ pub fn find_save_root_by_scan(
 
 /// Reads every entry of a save archive, so a truncated or empty zip is caught
 /// before anyone relies on it. Returns the entry count.
+///
+/// The implementation is shared with the native frontend; this wrapper keeps the
+/// Tauri-facing name and message shape.
 pub fn verify_save_archive(path: &Path) -> Result<usize, String> {
-    let file = File::open(path).map_err(|error| error.to_string())?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|error| format!("not a readable archive: {}", error))?;
-    let count = archive.len();
-    if count == 0 {
-        return Err("the archive holds nothing".to_string());
-    }
-    for index in 0..count {
-        archive
-            .by_index(index)
-            .map_err(|error| format!("entry {}: {}", index, error))?;
-    }
-    Ok(count)
+    silo_platform::saveguard::verify_archive(path).map_err(String::from)
 }
 
 pub fn backup_saves(roots: &HashSet<PathBuf>, game_id: &str, app_handle: &AppHandle) {
@@ -576,70 +569,24 @@ pub fn backup_saves(roots: &HashSet<PathBuf>, game_id: &str, app_handle: &AppHan
         return;
     }
 
-    let saves_dir = app_handle.path().app_data_dir().unwrap().join("saves").join(game_id);
+    let saves_dir = crate::data_paths::data_paths(app_handle).saves_for(game_id);
     let _ = fs::create_dir_all(&saves_dir);
 
     let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
     let zip_path = saves_dir.join(format!("{}.zip", timestamp));
+    let mut sorted_roots: Vec<PathBuf> = roots.iter().cloned().collect();
+    sorted_roots.sort();
 
-    let zip_file = match File::create(&zip_path) {
-        Ok(f) => f,
-        Err(e) => {
-            log::error!("Failed to create zip file: {}", e);
-            return;
-        }
-    };
-
-    let mut zip = zip::ZipWriter::new(zip_file);
-    let options = FileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated)
-        .unix_permissions(0o755);
-
-    for root in roots {
-        let root_name = root.file_name().unwrap().to_string_lossy().to_string();
-        for entry in walkdir::WalkDir::new(root) {
-            let entry = match entry {
-                Ok(e) => e,
-                Err(_) => continue,
-            };
-            let path = entry.path();
-
-            let rel_path = match path.strip_prefix(root) {
-                Ok(p) => p,
-                Err(_) => continue,
-            };
-
-            let zip_internal_path = format!("{}/{}", root_name, rel_path.to_string_lossy().replace("\\", "/"));
-
-            if path.is_file() {
-                if let Ok(mut f) = File::open(path) {
-                    if zip.start_file(&zip_internal_path, options).is_ok() {
-                        let mut buffer = Vec::new();
-                        if f.read_to_end(&mut buffer).is_ok() {
-                            let _ = zip.write_all(&buffer);
-                        }
-                    }
-                }
-            } else if path.is_dir() && !rel_path.as_os_str().is_empty() {
-                let _ = zip.add_directory(&zip_internal_path, options);
-            }
-        }
-    }
-
-    if let Err(error) = zip.finish() {
-        log::error!("Save backup could not be finished: {}", error);
-        let _ = fs::remove_file(&zip_path);
-        return;
-    }
-
-    // A file that opens is not a backup. Read it back before it counts as one,
-    // so a full disk leaves nothing behind that looks like a usable copy.
-    match verify_save_archive(&zip_path) {
-        Ok(entries) => log::info!("Backup created at {:?} ({} entries)", zip_path, entries),
-        Err(reason) => {
-            log::error!("Save backup at {:?} failed verification: {}", zip_path, reason);
-            let _ = fs::remove_file(&zip_path);
-        }
+    // The shared archive writer verifies the zip before publishing it, so a full
+    // disk leaves nothing behind that looks like a usable copy.
+    match silo_platform::saveguard::create_archive_from_roots(&sorted_roots, &zip_path) {
+        Ok(created) => log::info!(
+            "Backup created at {:?} ({} entries, {} bytes)",
+            zip_path,
+            created.entries,
+            created.size_bytes
+        ),
+        Err(reason) => log::error!("Save backup at {:?} failed: {}", zip_path, reason),
     }
 }
 

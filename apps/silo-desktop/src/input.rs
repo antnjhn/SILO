@@ -5,8 +5,12 @@
 //! rather than in the scene means a `.slint` file never interprets input, and
 //! the gamepad and the keyboard feed the *same* enum into the same state
 //! machine — the property that keeps focus from becoming two systems.
+//!
+//! Tab and Shift+Tab are the keyboard's shoulders: LB/RB move the top bar's
+//! cursor, Tab and Shift+Tab do the same, so the bar is reachable without a
+//! controller. Walking the library is up/down, exactly as it is on a d-pad.
 
-/// Everything the library screen can be asked to do.
+/// Everything the shell can be asked to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Up,
@@ -15,8 +19,10 @@ pub enum Action {
     Right,
     Select,
     Back,
-    NextGame,
-    PreviousGame,
+    /// Move the top bar's cursor forward (RB / Tab).
+    NextNav,
+    /// Move the top bar's cursor backward (LB / Shift+Tab).
+    PreviousNav,
 }
 
 /// Translate a key's text into an action.
@@ -32,9 +38,8 @@ pub fn action_for_key(text: &str) -> Option<Action> {
         // Return and Space
         "\u{000a}" | "\u{0020}" => Some(Action::Select),
         "\u{001b}" => Some(Action::Back),
-        // Tab walks the library; Shift+Tab (Backtab) walks it backwards.
-        "\u{0009}" => Some(Action::NextGame),
-        "\u{0019}" => Some(Action::PreviousGame),
+        "\u{0009}" => Some(Action::NextNav),
+        "\u{0019}" => Some(Action::PreviousNav),
         _ => None,
     }
 }
@@ -58,10 +63,10 @@ mod tests {
     }
 
     #[test]
-    fn escape_is_back_and_tab_walks_the_library() {
+    fn escape_is_back_and_tab_is_the_top_bar() {
         assert_eq!(action_for_key("\u{001b}"), Some(Action::Back));
-        assert_eq!(action_for_key("\t"), Some(Action::NextGame));
-        assert_eq!(action_for_key("\u{0019}"), Some(Action::PreviousGame));
+        assert_eq!(action_for_key("\t"), Some(Action::NextNav));
+        assert_eq!(action_for_key("\u{0019}"), Some(Action::PreviousNav));
     }
 
     #[test]

@@ -2,7 +2,13 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
+// The picker models and every rule around them are shared with the native
+// frontend; only the transport below is specific to this application.
+use silo_core::metadata::{
+    art_extension, first_static_art, is_confident_title_match, name_similarity, normalize_art_kind, order_sgdb_games,
+    parse_sgdb_art_page, parse_sgdb_game_list, sgdb_art_url, SgdbArt, SgdbArtPage, SgdbGame,
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MetadataCandidate {
@@ -37,101 +43,6 @@ pub struct MetadataResult {
 // user: the picker searches for a game and pages through its whole art
 // catalogue. Wallpaper suitability is a presentation concern (the renderer
 // labels and sorts), so nothing here filters on dimensions.
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SgdbGame {
-    pub id: String,
-    pub name: String,
-    pub year: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SgdbArt {
-    pub id: u32,
-    pub url: String,
-    pub thumb: String,
-    /// Native image width, never the thumbnail's.
-    pub width: u32,
-    /// Native image height, never the thumbnail's.
-    pub height: u32,
-    pub mime: String,
-    pub style: Option<String>,
-    pub author: Option<String>,
-    pub animated: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SgdbArtPage {
-    /// The page index that was fetched (0-based), echoed back by the API.
-    pub page: u32,
-    /// Total number of arts for this game + kind.
-    pub total: u32,
-    /// The page size actually requested.
-    pub limit: u32,
-    pub arts: Vec<SgdbArt>,
-}
-
-// Latin letters with their diacritics folded to the plain letter, so "Pokémon"
-// and "POKEMON" are the same word. SteamGridDB titles carry accents that a game
-// folder or exe name almost never does, and an accent mismatch made a correct
-// title look unrelated ("POKEMON EMERALD" scored 40 against "Pokémon Emerald
-// Version" because the accented token never matched).
-fn fold_diacritics(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
-            'ç' | 'ć' | 'č' => 'c',
-            'ď' | 'đ' => 'd',
-            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
-            'ĝ' | 'ğ' => 'g',
-            'ì' | 'í' | 'î' | 'ï' | 'ī' | 'ĭ' | 'į' => 'i',
-            'ł' => 'l',
-            'ñ' | 'ń' | 'ň' => 'n',
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
-            'ŕ' | 'ř' => 'r',
-            'ś' | 'š' | 'ş' => 's',
-            'ť' | 'ţ' => 't',
-            'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
-            'ý' | 'ÿ' => 'y',
-            'ź' | 'ż' | 'ž' => 'z',
-            'ß' => 's',
-            other => other,
-        })
-        .collect()
-}
-
-fn normalize_tokens(text: &str) -> HashSet<String> {
-    fold_diacritics(text)
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty() && (t.len() > 1 || t.chars().all(|c| c.is_ascii_digit())))
-        // SteamGridDB names the handheld Pokémon entries "<name> Version". The
-        // word is catalogue formatting, not part of the title, and keeping it
-        // made "Pokémon Emerald Version" tie with a romhack of equal overlap
-        // ("Pokémon Emerald Crest"), which then won on alphabetical order.
-        .filter(|t| *t != "version")
-        .map(|t| t.to_string())
-        .collect()
-}
-
-// Token-overlap similarity in 0-100. Returns 100 for identical token sets.
-pub fn name_similarity(query: &str, candidate: &str) -> u8 {
-    let query_tokens = normalize_tokens(query);
-    let candidate_tokens = normalize_tokens(candidate);
-    if query_tokens.is_empty() || candidate_tokens.is_empty() {
-        return 0;
-    }
-    let intersection = query_tokens.intersection(&candidate_tokens).count();
-    let overlap = (2 * intersection) as f32 / (query_tokens.len() + candidate_tokens.len()) as f32;
-    let mut confidence = (overlap * 100.0).round() as u8;
-    if query_tokens == candidate_tokens {
-        confidence = 100;
-    }
-    confidence.min(100)
-}
 
 // Returns every URL in priority order that returns an HTTP success, in parallel.
 // The online-art picker shows all of these so the user can choose a specific image.
@@ -338,11 +249,11 @@ pub async fn fetch_metadata(app: AppHandle, name: String) -> Result<MetadataResu
 // Returns SteamGridDB game hits for a query via autocomplete, logging the
 // matched games so a failed lookup is diagnosable.
 /* ── Rate limiting ─────────────────────────────────────────────────────────
-   SteamGridDB answers 429 with a Retry-After when its per-minute budget is
-   spent. The sweep honours that instead of hammering the endpoint: the deadline
-   is shared, so every lookup after the first 429 waits for it, and a wait that
-   outlives the sweep ends the sweep rather than burning the rest of the budget
-   in the background. */
+SteamGridDB answers 429 with a Retry-After when its per-minute budget is
+spent. The sweep honours that instead of hammering the endpoint: the deadline
+is shared, so every lookup after the first 429 waits for it, and a wait that
+outlives the sweep ends the sweep rather than burning the rest of the budget
+in the background. */
 static RATE_LIMITED_UNTIL: OnceLock<std::sync::Mutex<Option<std::time::Instant>>> = OnceLock::new();
 
 fn note_rate_limit(response: &reqwest::Response) {
@@ -413,164 +324,7 @@ async fn sgdb_games(client: &reqwest::Client, key: &str, query: &str) -> Vec<Sgd
 
 // ── SteamGridDB browse: pure helpers ────────────────────────────────────────
 
-const SGDB_BASE: &str = "https://www.steamgriddb.com/api/v2";
 const SGDB_NO_KEY: &str = "SteamGridDB API key is not set. Add it in Settings.";
-const SGDB_ART_KINDS: [&str; 3] = ["heroes", "logos", "grids"];
-const SGDB_DEFAULT_LIMIT: u32 = 50;
-const SGDB_MAX_LIMIT: u32 = 50;
-const SGDB_MAX_GAMES: usize = 20;
-
-// A string field, trimmed, with empty treated as absent — SGDB sends `""` for
-// values it does not have.
-fn sgdb_non_blank(value: Option<&serde_json::Value>) -> Option<String> {
-    value
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-fn json_u32(value: &serde_json::Value) -> Option<u32> {
-    value
-        .as_u64()
-        .or_else(|| value.as_i64().and_then(|n| u64::try_from(n).ok()))
-        .map(|n| n.min(u32::MAX as u64) as u32)
-}
-
-fn u32_field(item: &serde_json::Value, key: &str) -> u32 {
-    item.get(key).and_then(json_u32).unwrap_or(0)
-}
-
-// `release_date` is a date for most games ("2015-05-19"), a bare year for some
-// re-releases, and absent for unreleased titles. The year is the four leading
-// digits when there are any, otherwise whatever the API said.
-fn sgdb_year(item: &serde_json::Value) -> Option<String> {
-    let raw = sgdb_non_blank(item.get("release_date"))?;
-    if let Some(head) = raw.get(..4).filter(|head| head.chars().all(|c| c.is_ascii_digit())) {
-        return Some(head.to_string());
-    }
-    Some(raw)
-}
-
-fn parse_sgdb_game(item: &serde_json::Value) -> Option<SgdbGame> {
-    let id = item.get("id").and_then(|i| i.as_i64())?.to_string();
-    Some(SgdbGame {
-        id,
-        name: sgdb_non_blank(item.get("name")).unwrap_or_default(),
-        year: sgdb_year(item),
-    })
-}
-
-fn parse_sgdb_game_list(json: &serde_json::Value) -> Vec<SgdbGame> {
-    json.get("data")
-        .and_then(|d| d.as_array())
-        .map(|items| items.iter().filter_map(parse_sgdb_game).collect())
-        .unwrap_or_default()
-}
-
-/// Order search hits for the picker: the game the user actually typed comes
-/// first, then the closest token matches, then alphabetically so repeated
-/// searches of the same query return the same list.
-pub fn order_sgdb_games(query: &str, mut games: Vec<SgdbGame>) -> Vec<SgdbGame> {
-    let needle = query.trim().to_lowercase();
-    games.sort_by(|a, b| {
-        let a_exact = a.name.trim().to_lowercase() == needle;
-        let b_exact = b.name.trim().to_lowercase() == needle;
-        b_exact
-            .cmp(&a_exact)
-            .then_with(|| name_similarity(query, &b.name).cmp(&name_similarity(query, &a.name)))
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    games.truncate(SGDB_MAX_GAMES);
-    games
-}
-
-/// The artwork endpoint for one game, one kind, one page. Logos are the only
-/// kind that needs a `types` filter: the default catalogue leaves the animated
-/// ones out, and animated logos are exactly what a launcher wants.
-pub fn sgdb_art_url(kind: &str, game_id: &str, page: u32, limit: u32) -> String {
-    let kind = kind.trim().to_ascii_lowercase();
-    let mut url = format!(
-        "{}/{}/game/{}?page={}&limit={}",
-        SGDB_BASE,
-        kind,
-        game_id.trim(),
-        page,
-        limit
-    );
-    if kind == "logos" {
-        url.push_str("&types=static,animated");
-    }
-    url
-}
-
-// `author` is an object ({ name, steam64, avatar }) for most arts but a plain
-// string on some endpoints. Both mean the same thing to the picker.
-fn sgdb_author(item: &serde_json::Value) -> Option<String> {
-    let author = item.get("author")?;
-    let name = match author {
-        serde_json::Value::String(name) => Some(name.as_str()),
-        serde_json::Value::Object(_) => author.get("name").and_then(|n| n.as_str()),
-        _ => None,
-    }?;
-    let name = name.trim();
-    (!name.is_empty()).then(|| name.to_string())
-}
-
-/// One art item -> the fields the picker needs. Returns `None` when the item
-/// carries no usable image URL at all, so a malformed entry only costs itself.
-pub fn parse_sgdb_art(item: &serde_json::Value) -> Option<SgdbArt> {
-    // `url` is the canonical asset, `full` a large variant, `thumb` the last
-    // resort; whatever resolved becomes the thumbnail too.
-    let url = ["url", "full", "thumb"]
-        .iter()
-        .find_map(|key| sgdb_non_blank(item.get(*key)))?;
-    let thumb = sgdb_non_blank(item.get("thumb")).unwrap_or_else(|| url.clone());
-    let mime = sgdb_non_blank(item.get("mime")).unwrap_or_else(|| "image/png".to_string());
-    let style = sgdb_non_blank(item.get("style"));
-    // Animated SteamGridDB assets are animated WebP; the style also says so.
-    let animated = style
-        .as_deref()
-        .is_some_and(|style| style.eq_ignore_ascii_case("animated"))
-        || mime.eq_ignore_ascii_case("image/webp");
-    Some(SgdbArt {
-        id: u32_field(item, "id"),
-        url,
-        thumb,
-        // Native dimensions, never the thumbnail's. No art is dropped for being
-        // the "wrong" shape: the renderer labels and sorts.
-        width: u32_field(item, "width"),
-        height: u32_field(item, "height"),
-        mime,
-        style,
-        author: sgdb_author(item),
-        animated,
-    })
-}
-
-fn parse_sgdb_art_page(json: &serde_json::Value, requested_page: u32, requested_limit: u32) -> SgdbArtPage {
-    let arts: Vec<SgdbArt> = json
-        .get("data")
-        .and_then(|d| d.as_array())
-        .map(|items| items.iter().filter_map(parse_sgdb_art).collect())
-        .unwrap_or_default();
-    // Pagination sits at the top level of the body. A response without it is not
-    // an error: an empty last page legitimately carries no counts, so fall back
-    // to what was asked for plus what actually came back.
-    let page = json.get("page").and_then(json_u32).unwrap_or(requested_page);
-    let limit = json.get("limit").and_then(json_u32).unwrap_or(requested_limit);
-    let total = json.get("total").and_then(json_u32).unwrap_or_else(|| {
-        requested_page
-            .saturating_mul(requested_limit)
-            .saturating_add(u32::try_from(arts.len()).unwrap_or(u32::MAX))
-    });
-    SgdbArtPage {
-        page,
-        total,
-        limit,
-        arts,
-    }
-}
 
 // One pooled HTTP client shared by every SteamGridDB command (search, art
 // pages, and fetch_metadata's SGDB + Steam chain). `get_or_init` builds it
@@ -609,40 +363,19 @@ fn sgdb_api_key(app: &AppHandle) -> Result<String, String> {
         .ok_or_else(|| SGDB_NO_KEY.to_string())
 }
 
-fn normalize_art_kind(kind: &str) -> Result<String, String> {
-    let kind = kind.trim().to_ascii_lowercase();
-    if SGDB_ART_KINDS.contains(&kind.as_str()) {
-        Ok(kind)
-    } else {
-        Err("Unsupported artwork kind".to_string())
-    }
-}
-
 /// Search SteamGridDB games by name, for the picker's game selector.
 #[tauri::command]
 pub async fn sgdb_search_games(app: AppHandle, query: String) -> Result<Vec<SgdbGame>, String> {
     let key = sgdb_api_key(&app)?;
-    let client = sgdb_client()?;
-    let url = format!("{}/search/autocomplete/{}", SGDB_BASE, urlencoding::encode(&query));
-
-    let response = client
-        .get(&url)
-        .header("Authorization", format!("Bearer {}", key))
-        .send()
-        .await
-        .map_err(|e| format!("SteamGridDB search failed: {}", e))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("SteamGridDB search failed (HTTP {})", status));
-    }
-    let json = response
-        .json::<serde_json::Value>()
-        .await
-        .map_err(|e| format!("SteamGridDB search returned invalid JSON: {}", e))?;
-
-    let games = order_sgdb_games(&query, parse_sgdb_game_list(&json));
-    log::info!("SteamGridDB search '{}' -> {} games", query, games.len());
-    Ok(games)
+    // The request itself is the shared client's, so the native frontend and
+    // this command can never disagree about endpoints or parsing.
+    tauri::async_runtime::spawn_blocking(move || {
+        silo_platform::metadata::SteamGridDb::new(key)
+            .and_then(|client| client.search_games(&query))
+            .map_err(|error| error.message())
+    })
+    .await
+    .map_err(|error| format!("SteamGridDB search failed: {error}"))?
 }
 
 /// One page of a game's artwork: `heroes`, `logos` or `grids`, with the native
@@ -657,39 +390,13 @@ pub async fn sgdb_art(
 ) -> Result<SgdbArtPage, String> {
     let kind = normalize_art_kind(&kind)?;
     let key = sgdb_api_key(&app)?;
-    let client = sgdb_client()?;
-    let limit = if limit == 0 {
-        SGDB_DEFAULT_LIMIT
-    } else {
-        limit.clamp(1, SGDB_MAX_LIMIT)
-    };
-    let url = sgdb_art_url(&kind, &game_id, page, limit);
-
-    let response = client
-        .get(&url)
-        .header("Authorization", format!("Bearer {}", key))
-        .send()
-        .await
-        .map_err(|e| format!("SteamGridDB {} request failed: {}", kind, e))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("SteamGridDB {} request failed (HTTP {})", kind, status));
-    }
-    let json = response
-        .json::<serde_json::Value>()
-        .await
-        .map_err(|e| format!("SteamGridDB {} response was not valid JSON: {}", kind, e))?;
-
-    let art_page = parse_sgdb_art_page(&json, page, limit);
-    log::info!(
-        "SteamGridDB {} game {} page {} -> {} arts (total {})",
-        kind,
-        game_id,
-        art_page.page,
-        art_page.arts.len(),
-        art_page.total
-    );
-    Ok(art_page)
+    tauri::async_runtime::spawn_blocking(move || {
+        silo_platform::metadata::SteamGridDb::new(key)
+            .and_then(|client| client.art(&game_id, &kind, page, limit))
+            .map_err(|error| error.message())
+    })
+    .await
+    .map_err(|error| format!("SteamGridDB artwork request failed: {error}"))?
 }
 
 /* ── Automatic artwork for a new game ───────────────────────────────────────
@@ -707,11 +414,6 @@ this honest:
 Every failure is reported in `reason` and leaves the field empty; adding a
 game never fails because artwork could not be fetched.
 ───────────────────────────────────────────────────────────────────────── */
-
-/// Token-overlap score a candidate title needs before its artwork is used. At
-/// 60 a sequel still qualifies only when it really is the same words; a hit
-/// that merely shares one word does not.
-pub const AUTO_ART_MIN_CONFIDENCE: u8 = 60;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -741,100 +443,6 @@ impl AutoArtResult {
 pub struct ArtPreview {
     pub logo: Option<String>,
     pub wallpaper: Option<String>,
-}
-
-/// Drops bracketed segments (`(1993)`, `[Remastered]`): SteamGridDB titles often
-/// carry a year or edition there, and that is metadata, not the title.
-fn without_bracketed(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut depth = 0i32;
-    for ch in text.chars() {
-        match ch {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth = (depth - 1).max(0),
-            _ if depth == 0 => out.push(ch),
-            _ => {}
-        }
-    }
-    out
-}
-
-/// Number tokens in a title, which is what separates a game from its sequel.
-/// Arabic and Roman numerals both count: "Hades II" is not "Hades".
-fn number_tokens(text: &str) -> std::collections::BTreeSet<String> {
-    const ROMAN: [&str; 10] = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
-    without_bracketed(&text.to_lowercase())
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|token| !token.is_empty())
-        .filter(|token| token.chars().all(|c| c.is_ascii_digit()) || ROMAN.contains(token))
-        .map(str::to_string)
-        .collect()
-}
-
-/// True when the autocomplete hit is close enough to the title being added.
-///
-/// Word overlap alone is not enough: "Portal" against "Portal 2" scores 67, and
-/// applying the sequel's art to the first game is exactly the wrong result. A
-/// title whose numbers differ is never a confident match, so sequels,
-/// remasters numbered differently, and year suffixes are left for the user.
-pub fn is_confident_title_match(query: &str, candidate: &str) -> bool {
-    name_similarity(query, candidate) >= AUTO_ART_MIN_CONFIDENCE && number_tokens(query) == number_tokens(candidate)
-}
-
-/// The first art in API order. SteamGridDB returns its relevance ordering, so
-/// "first" is a decision of the API, never of ours.
-pub fn first_art(arts: Vec<SgdbArt>) -> Option<SgdbArt> {
-    arts.into_iter().next()
-}
-
-/// The first art that is an actual image.
-///
-/// SteamGridDB ranks animated art highly, and animated assets are served as
-/// WebM — an `<img>` cannot draw one and neither can the rail, so an automatic
-/// pick that lands on one looks exactly like "no artwork was found" (this is
-/// what happens for Cyberpunk 2077, whose top logo is animated). Still images
-/// win outright; an animated entry is kept only as a last resort when the
-/// catalogue has nothing else, and even then only if its bytes are an image.
-pub fn first_static_art(arts: Vec<SgdbArt>) -> Option<SgdbArt> {
-    let mut animated_fallback: Option<SgdbArt> = None;
-    for art in arts {
-        if !art.mime.to_ascii_lowercase().starts_with("image/") {
-            continue;
-        }
-        let animated = art
-            .style
-            .as_deref()
-            .is_some_and(|style| style.eq_ignore_ascii_case("animated"));
-        if animated {
-            if animated_fallback.is_none() {
-                animated_fallback = Some(art);
-            }
-            continue;
-        }
-        return Some(art);
-    }
-    animated_fallback
-}
-
-/// File extension for a downloaded asset: the URL's own extension when it has
-/// a usable one, else what the API said the bytes are, else png.
-pub fn art_extension(url: &str, mime: &str) -> &'static str {
-    let path = url.split(['?', '#']).next().unwrap_or(url);
-    let from_url = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    match from_url.as_str() {
-        "png" => return "png",
-        "jpg" | "jpeg" => return "jpg",
-        "webp" => return "webp",
-        "gif" => return "gif",
-        _ => {}
-    }
-    match mime.to_ascii_lowercase().as_str() {
-        "image/png" => "png",
-        "image/jpeg" | "image/jpg" => "jpg",
-        "image/webp" => "webp",
-        "image/gif" => "gif",
-        _ => "png",
-    }
 }
 
 // One automatic attempt per game per app run: reopening the Edit modal must not
@@ -914,12 +522,7 @@ async fn download_art(app: &AppHandle, game_id: &str, kind: &str, art: &SgdbArt)
     let dir = crate::commands::get_wallpapers_dir(app);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the artwork folder: {}", e))?;
     let ext = art_extension(&art.url, &art.mime);
-    let file_name = if kind == "logo" {
-        format!("logo_{}.{}", game_id, ext)
-    } else {
-        format!("{}.{}", game_id, ext)
-    };
-    let dest = dir.join(file_name);
+    let dest = dir.join(silo_core::metadata::artwork_file_name(game_id, kind, ext));
     std::fs::write(&dest, bytes).map_err(|e| format!("Could not save the artwork: {}", e))?;
     Ok(dest.to_string_lossy().into_owned())
 }
@@ -973,11 +576,7 @@ async fn auto_art(app: AppHandle, game_id: String, once_per_session: bool) -> Au
     };
     // A game the user matched by hand goes straight to that entry: searching by
     // name again would quietly undo their choice on the next sweep.
-    let remembered = game
-        .sgdb_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty());
+    let remembered = game.sgdb_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
 
     let match_game = match remembered {
         Some(id) => SgdbGame {
@@ -1067,17 +666,14 @@ fn art_field_count(game: &serde_json::Value) -> usize {
 /// It is deliberately sequential and spaced out: SteamGridDB rate limits per
 /// minute, and a library of a few dozen games must not trip it.
 /* ── Titles SteamGridDB does not have ──────────────────────────────────────
-   A first launch with fifty games used to spend fifty lookups on titles that
-   will never match, again on every launch and usually against the same answer.
-   The failures are remembered for a week, so a sweep only pays for them once;
-   an explicit retry, which the Settings row offers, ignores the memory. */
+A first launch with fifty games used to spend fifty lookups on titles that
+will never match, again on every launch and usually against the same answer.
+The failures are remembered for a week, so a sweep only pays for them once;
+an explicit retry, which the Settings row offers, ignores the memory. */
 const ART_FAILURE_COOLDOWN: i64 = 7 * 24 * 60 * 60;
 
 fn art_failures_path(app: &AppHandle) -> Option<std::path::PathBuf> {
-    app.path()
-        .app_data_dir()
-        .ok()
-        .map(|dir| dir.join("art-failures.json"))
+    Some(crate::data_paths::data_paths(app).art_failures_file())
 }
 
 fn load_art_failures(app: &AppHandle) -> std::collections::HashMap<String, i64> {
@@ -1151,7 +747,11 @@ pub async fn sweep_missing_art(app: AppHandle, ignore_cooldown: bool) {
     }
     // No key is not a failure to report: the user has not set one up yet.
     if let Err(reason) = sgdb_api_key(&app) {
-        log::info!("auto-art sweep: {} game(s) missing artwork, not fetching: {}", missing.len(), reason);
+        log::info!(
+            "auto-art sweep: {} game(s) missing artwork, not fetching: {}",
+            missing.len(),
+            reason
+        );
         return;
     }
 
@@ -1232,26 +832,12 @@ pub async fn validate_sgdb_key(key: String) -> Result<String, String> {
     if key.is_empty() {
         return Err("Paste a key first.".to_string());
     }
-    let client = sgdb_client()?;
-    let url = format!(
-        "{}/search/autocomplete/{}",
-        SGDB_BASE,
-        urlencoding::encode("portal")
-    );
-    let response = client
-        .get(&url)
-        .header("Authorization", format!("Bearer {}", key))
-        .send()
-        .await
-        .map_err(|e| format!("Could not reach SteamGridDB: {}", e))?;
-    let status = response.status();
-    if status.is_success() {
-        return Ok("Key works.".to_string());
-    }
-    if status.as_u16() == 401 || status.as_u16() == 403 {
-        return Err("SteamGridDB rejected that key.".to_string());
-    }
-    Err(format!("SteamGridDB answered HTTP {}.", status))
+    let key = key.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        silo_platform::metadata::SteamGridDb::validate_key(&key).map_err(|error| error.message())
+    })
+    .await
+    .map_err(|error| format!("Could not reach SteamGridDB: {error}"))?
 }
 
 /// How much of the library is still without artwork, for the Settings row.
@@ -1350,6 +936,7 @@ pub async fn preview_art(app: AppHandle, name: String) -> ArtPreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use silo_core::metadata::{first_art, parse_sgdb_art};
 
     fn art(url: &str, mime: &str, style: Option<&str>) -> SgdbArt {
         SgdbArt {
@@ -1371,8 +958,16 @@ mod tests {
     #[test]
     fn first_static_art_skips_animated_webm_and_takes_the_next_image() {
         let arts = vec![
-            art("https://cdn2.steamgriddb.com/logo/animated.webm", "video/webm", Some("animated")),
-            art("https://cdn2.steamgriddb.com/logo/static.png", "image/png", Some("official")),
+            art(
+                "https://cdn2.steamgriddb.com/logo/animated.webm",
+                "video/webm",
+                Some("animated"),
+            ),
+            art(
+                "https://cdn2.steamgriddb.com/logo/static.png",
+                "image/png",
+                Some("official"),
+            ),
         ];
         let picked = first_static_art(arts).expect("the still logo should win");
         assert_eq!(picked.url, "https://cdn2.steamgriddb.com/logo/static.png");

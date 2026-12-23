@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>harness frame</title>
+  <style>
+    html, body { margin: 0; background: #101012; }
+    .stage { width: 100%; height: 100%; display: flex; align-items: flex-start; justify-content: center; }
+    iframe { flex: 0 0 auto; border: 0; transform-origin: top center; background: #000; }
+  </style>
+</head>
+<body>
+  <div class="stage"><iframe id="frame" scrolling="no"></iframe></div>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const w = Number(params.get('w') || 1180);
+    const h = Number(params.get('h') || 720);
+    const frame = document.getElementById('frame');
+    frame.width = w;
+    frame.height = h;
+    frame.style.width = w + 'px';
+    frame.style.height = h + 'px';
+    const fitW = Math.min(innerWidth || 560, 560);
+    const scale = Math.min(fitW / w, 1);
+    frame.style.transform = `scale(${scale})`;
+    document.querySelector('.stage').style.height = (h * scale) + 'px';
+    frame.src = '__harness.html';
+    frame.addEventListener('load', () => { frame.contentWindow.focus(); });
+  </script>
+</body>
+</html>

@@ -1,0 +1,252 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// SILO — top navigation
+//
+// The shipping renderer's `#topnav`: four icon controls on the line, a hairline
+// divider between each, the supplied shoulder artwork flanking them, an accent
+// underline on the active page, and the library tools on the right. It is a
+// dark translucent bar over the artwork, not a solid header.
+//
+// The bar reveals itself by motion: `focused` lifts it to full strength and
+// gives the cursor item the full-opacity underline, while the page's own item
+// keeps a quieter one. That is the renderer's `.topnav-item.active` /
+// `.topnav-item.cursor` pair.
+//
+// The icons are the supplied black line-art PNGs. The renderer uses them as a
+// CSS mask so the shape takes the current colour; Slint's `colorize` does the
+// same job on the alpha channel, so the icons follow the accent instead of
+// being frozen white.
+// ─────────────────────────────────────────────────────────────────────────────
+
+component NavButton inherits Rectangle {
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> cursor: false;
+    in property <color> accent: #e8e8ee;
+    callback picked();
+
+    width: 60px;
+    height: 60px;
+    background: transparent;
+
+    property <bool> highlighted: root.active || root.cursor;
+
+    // The invisible 60px hit area the renderer gives a 30px icon.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        border-radius: 12px;
+        background: root.cursor ? #ffffff14 : transparent;
+        animate background { duration: 180ms; easing: ease-out; }
+    }
+
+    Image {
+        x: (parent.width - 30px) / 2;
+        y: (parent.height - 30px) / 2;
+        width: 30px;
+        height: 30px;
+        source: root.icon;
+        image-fit: contain;
+        colorize: root.highlighted ? root.accent : #ffffffb8;
+        opacity: root.highlighted ? 1 : 0.9;
+        animate opacity { duration: 200ms; easing: ease-out; }
+    }
+
+    // `.topnav-item::after`: a restrained underline in the accent, nothing more.
+    Rectangle {
+        visible: root.highlighted;
+        x: (parent.width - 26px) / 2;
+        y: parent.height - 2px;
+        width: root.highlighted ? 26px : 0px;
+        height: 2px;
+        background: root.accent;
+        opacity: root.active && !root.cursor ? 0.55 : 1;
+        animate width { duration: 220ms; easing: ease-out-cubic; }
+        animate opacity { duration: 200ms; easing: ease-out; }
+    }
+
+    TouchArea {
+        clicked => {
+            root.picked();
+        }
+    }
+}
+
+component NavDivider inherits Rectangle {
+    width: 1px;
+    height: 20px;
+    background: #ffffff21;
+}
+
+export component TopNav inherits Rectangle {
+    in property <int> cursor: 0;
+    in property <bool> focused: false;
+    in property <int> page: 0;
+    in property <bool> gamepad: false;
+    in property <string> library-line: "";
+    in property <string> section-title: "ALL GAMES";
+    in property <string> sort-label: "NAME A-Z";
+    in property <color> accent: #e8e8ee;
+    in property <color> accent-ink: #000000;
+    callback activated(int);
+
+    height: 96px;
+    background: transparent;
+
+    // Row geometry, straight from the renderer: 4 × 60px items, 3 × 1px
+    // dividers and 34px between every neighbour.
+    property <length> row-w: 4 * 60px + 3 * 1px + 6 * 34px;
+    property <length> row-x: (root.width - root.row-w) / 2;
+    property <length> row-y: 16px;
+    property <float> reveal: root.focused ? 1.0 : 0.88;
+
+    // The wash that keeps the icons readable over bright artwork.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 132px;
+        background: @linear-gradient(180deg, #06060ce6 0%, #06060c99 52%, #06060c00 100%);
+    }
+
+    // The hairline under the bar.
+    Rectangle {
+        x: 0;
+        y: root.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: #ffffff0f;
+    }
+
+    // ── Shoulder hints ──────────────────────────────────────────────────────
+    // The supplied artwork, at its own ratio, only while a pad is connected.
+    Image {
+        visible: root.gamepad;
+        x: root.row-x - 50px;
+        y: root.row-y + 13px;
+        width: 34px;
+        height: 34px;
+        source: @image-url("../icons/lb.png");
+        image-fit: contain;
+    }
+    Image {
+        visible: root.gamepad;
+        x: root.row-x + root.row-w + 16px;
+        y: root.row-y + 13px;
+        width: 34px;
+        height: 34px;
+        source: @image-url("../icons/rb.png");
+        image-fit: contain;
+    }
+
+    // ── The four destinations ───────────────────────────────────────────────
+    nav-home := NavButton {
+        x: root.row-x;
+        y: root.row-y;
+        icon: @image-url("../icons/nav-home.png");
+        active: root.page == 0;
+        cursor: root.focused && root.cursor == 0;
+        accent: root.accent;
+        opacity: root.reveal;
+        picked() => { root.activated(0); }
+    }
+    NavDivider { x: root.row-x + 94px; y: root.row-y + 20px; opacity: root.reveal; }
+    nav-stats := NavButton {
+        x: root.row-x + 129px;
+        y: root.row-y;
+        icon: @image-url("../icons/nav-stats.png");
+        active: root.page == 1;
+        cursor: root.focused && root.cursor == 1;
+        accent: root.accent;
+        opacity: root.reveal;
+        picked() => { root.activated(1); }
+    }
+    NavDivider { x: root.row-x + 223px; y: root.row-y + 20px; opacity: root.reveal; }
+    nav-add := NavButton {
+        x: root.row-x + 258px;
+        y: root.row-y;
+        icon: @image-url("../icons/nav-import.png");
+        active: root.page == 2;
+        cursor: root.focused && root.cursor == 2;
+        accent: root.accent;
+        opacity: root.reveal;
+        picked() => { root.activated(2); }
+    }
+    NavDivider { x: root.row-x + 352px; y: root.row-y + 20px; opacity: root.reveal; }
+    nav-settings := NavButton {
+        x: root.row-x + 387px;
+        y: root.row-y;
+        icon: @image-url("../icons/nav-settings.png");
+        active: root.page == 3;
+        cursor: root.focused && root.cursor == 3;
+        accent: root.accent;
+        opacity: root.reveal;
+        picked() => { root.activated(3); }
+    }
+
+    // ── Library tools ───────────────────────────────────────────────────────
+    // The renderer hides these on a narrow window; so does this bar.
+    property <length> tools-right: root.width - 34px;
+    property <bool> show-tools: root.width > 1180px;
+
+    Text {
+        visible: root.show-tools;
+        x: root.tools-right - 130px - 12px - 150px - 10px - 110px;
+        y: 40px;
+        width: 110px;
+        height: 16px;
+        text: root.section-title;
+        color: #ffffff8c;
+        font-family: "JetBrains Mono";
+        font-size: 10px;
+        font-weight: 500;
+        letter-spacing: 2px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        opacity: root.reveal;
+    }
+
+    Text {
+        visible: root.show-tools;
+        x: root.tools-right - 130px - 12px - 150px;
+        y: 40px;
+        width: 150px;
+        height: 16px;
+        text: root.library-line;
+        color: #ffffff73;
+        font-size: 12px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        opacity: root.reveal;
+    }
+
+    // Sort is not migrated: this is the renderer's pill, not a control that
+    // pretends to do something. It is drawn, and it does not respond.
+    Rectangle {
+        visible: root.show-tools;
+        x: root.tools-right - 130px;
+        y: 31px;
+        width: 130px;
+        height: 34px;
+        border-radius: 8px;
+        background: #ffffff0d;
+        border-width: 1px;
+        border-color: #ffffff14;
+        opacity: root.reveal;
+
+        Text {
+            x: 12px;
+            y: 0;
+            width: parent.width - 24px;
+            height: parent.height;
+            text: root.sort-label;
+            color: #ffffffb3;
+            font-family: "JetBrains Mono";
+            font-size: 10px;
+            font-weight: 500;
+            letter-spacing: 1px;
+            vertical-alignment: center;
+        }
+    }
+}

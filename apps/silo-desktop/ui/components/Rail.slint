@@ -1,0 +1,164 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// SILO — vertical game rail
+//
+// The rail is a vertical stack of game logos that share one alignment line,
+// rebuilt from the shipping renderer's carousel (js/library.js, `RAIL`):
+//
+//   distance = item index − selected index
+//
+// Distance 0 is the focused logo: it detaches from the line (offset to the
+// right) and grows. Distances ≥ 1 recede — smaller and fainter — and past
+// distance 3 the last step is reused. Those numbers are the renderer's own, not
+// an interpretation: SCALE [1.00, 0.66, 0.48, 0.38], OPACITY [1.00, 0.42,
+// 0.20, 0.07], a 140px box, a 14px gap, a 64px line inset and a 16px gap.
+//
+// Differences that are forced by the toolkit, not chosen:
+//  * Slint has no blur filter, so the renderer's 0.6–2.8px blur on receding
+//    logos becomes opacity alone. The hierarchy still reads; the softness does
+//    not.
+//  * Slint has no transform-origin, so the focused logo grows from its own
+//    box's left edge by placing the artwork at a fixed x and increasing its
+//    width and height — the same visual result as the renderer's
+//    `transform-origin: left center`.
+//
+// The scene renders only the window of games Rust hands it (App::rail_window),
+// so a library of hundreds never decodes hundreds of logos.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// One row of the rail. `distance` is the row's offset from the selection, and
+/// it is the single input the visual hierarchy is derived from.
+export struct RailItem {
+    name: string,
+    /// The uppercase first letter, drawn when a game has no logo artwork.
+    initial: string,
+    logo: image,
+    has-logo: bool,
+    distance: int,
+}
+
+component RailEntry inherits Rectangle {
+    in property <int> distance: 0;
+    in property <bool> has-logo: true;
+    in property <image> logo;
+    in property <string> initial: "";
+    in property <string> label: "";
+    in property <float> rest-scale: 1.0;
+    in property <float> rest-opacity: 1.0;
+    in property <float> focus-scale: 1.8;
+    in property <length> focus-offset: 44px;
+    in property <length> line-x: 64px;
+    in property <length> line-gap: 16px;
+    in property <length> item-size: 140px;
+    in property <length> step: 154px;
+    in property <length> center-y: 0px;
+    in property <bool> dimmed: false;
+    in property <color> focus-ink: #ffffff;
+    in property <bool> gamepad-hint: false;
+    callback picked(int);
+
+    background: transparent;
+
+    property <bool> focused: root.distance == 0;
+    property <float> scale: root.focused ? root.focus-scale : root.rest-scale;
+    // The renderer's artwork box is 130px inside a 140px item.
+    property <length> art: 130px * root.scale;
+    property <length> art-x: root.line-x + root.line-gap + (root.focused ? root.focus-offset : 0px);
+
+    x: 0;
+    width: parent.width;
+    y: root.center-y - root.item-size / 2 + root.distance * root.step;
+    height: root.item-size;
+    // Stepping into a game leaves only the focused logo, exactly as
+    // `#game-list-panel.focused .game-item` does in the renderer.
+    opacity: root.dimmed && !root.focused ? 0 : root.rest-opacity;
+
+    animate y { duration: 560ms; easing: ease-out-cubic; }
+    animate opacity { duration: 260ms; easing: ease-out; }
+
+    Image {
+        visible: root.has-logo;
+        x: root.art-x;
+        y: (root.item-size - root.art) / 2;
+        width: root.art;
+        height: root.art;
+        source: root.logo;
+        image-fit: contain;
+        drop-shadow-blur: root.focused ? 20px : 8px;
+        drop-shadow-color: #00000099;
+        drop-shadow-offset-y: 3px;
+
+        animate x { duration: 560ms; easing: ease-out-cubic; }
+        animate y { duration: 560ms; easing: ease-out-cubic; }
+        animate width { duration: 560ms; easing: ease-out-cubic; }
+        animate height { duration: 560ms; easing: ease-out-cubic; }
+    }
+
+    // No artwork: the game's initial, at the same box and scale.
+    Text {
+        visible: !root.has-logo;
+        x: root.art-x;
+        y: (root.item-size - root.art) / 2;
+        width: root.art;
+        height: root.art;
+        text: root.initial;
+        color: root.focused ? root.focus-ink : #cfcfd8b3;
+        font-size: 42px * root.scale;
+        font-weight: 900;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+
+        animate x { duration: 560ms; easing: ease-out-cubic; }
+        animate y { duration: 560ms; easing: ease-out-cubic; }
+        animate width { duration: 560ms; easing: ease-out-cubic; }
+        animate height { duration: 560ms; easing: ease-out-cubic; }
+    }
+
+    TouchArea {
+        clicked => {
+            root.picked(root.distance);
+        }
+    }
+}
+
+export component Rail inherits Rectangle {
+    in property <[RailItem]> items;
+    in property <float> focus-scale: 1.8;
+    in property <length> focus-offset: 44px;
+    in property <length> line-x: 64px;
+    in property <length> line-gap: 16px;
+    in property <bool> dimmed: false;
+    in property <color> accent: #e8e8ee;
+    in property <bool> gamepad: false;
+    callback picked(int);
+
+    background: transparent;
+    clip: true;
+
+    property <length> item-size: 140px;
+    property <length> item-gap: 14px;
+    property <length> step: root.item-size + root.item-gap;
+    property <length> center-y: root.height / 2;
+    property <[float]> rest-scale: [1.0, 0.66, 0.48, 0.38];
+    property <[float]> rest-opacity: [1.0, 0.42, 0.20, 0.07];
+
+    for item[i] in root.items : RailEntry {
+        distance: item.distance;
+        has-logo: item.has-logo;
+        logo: item.logo;
+        initial: item.initial;
+        label: item.name;
+        rest-scale: root.rest-scale[Math.min(Math.abs(item.distance), 3)];
+        rest-opacity: root.rest-opacity[Math.min(Math.abs(item.distance), 3)];
+        focus-scale: root.focus-scale;
+        focus-offset: root.focus-offset;
+        line-x: root.line-x;
+        line-gap: root.line-gap;
+        item-size: root.item-size;
+        step: root.step;
+        center-y: root.center-y;
+        dimmed: root.dimmed;
+        focus-ink: root.accent;
+        gamepad-hint: root.gamepad;
+        picked(d) => { root.picked(d); }
+    }
+}

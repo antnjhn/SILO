@@ -10,10 +10,11 @@ import { getActiveModalScope, getPageNavigationScope, moveFocusInScope, dismissA
 import { openAddModal } from './modals.js';
 
 import {
-  revealNavFromController, revealNavAndFocus, isNavRevealed, hideNavNow, moveNavFocus, activateNavItem, toggleNav,
+  revealNavFromController, revealNavAndFocus, isNavRevealed, isNavKeyboardActive, hideNavNow, moveNavFocus, activateNavItem, toggleNav,
 } from './nav.js';
 import { showPage, currentPage } from './pages.js';
 import { isKeyboardOpen, openKeyboard, handleKeyboardPad } from './osk.js';
+import { scrollFromStick } from './pagescroll.js';
 
 // Gamepad
 const DEADZONE = 0.4;
@@ -65,11 +66,14 @@ export function vibrateVertical() {
    otherwise every frame with a connected controller would reset a hold the
    mouse began on the same button. */
 let gamepadHoldTarget = null;
-function hold(id, isPressed) {
+function hold(id, isPressed, justPressed = true) {
   const btn = document.getElementById(id);
   if (!btn) return;
   if (isPressed) {
-    if (!actionHoldTarget && btn._startGamepadHold) {
+    /* Only a press edge starts a hold. A hold cancelled mid-press (the
+       selection moved off it, a dialog opened) must stay cancelled while the
+       button is still down, instead of restarting on the next frame. */
+    if (justPressed && !actionHoldTarget && btn._startGamepadHold) {
       btn._startGamepadHold();
       gamepadHoldTarget = id;
     }
@@ -103,6 +107,17 @@ let rafId = 0;            // outstanding requestAnimationFrame id (0 = none)
 let timerId = 0;          // outstanding low-frequency timer id (0 = none)
 let controllerConnected = false;  // true while a gamepad is connected
 let polling = false;      // true while high-frequency rAF polling is active
+/* When the previous frame was polled, so the right stick can scroll by a
+   distance per second instead of a distance per frame. */
+let lastFrameMs = 0;
+
+/* Seconds since the previous poll, capped so a stalled frame (a page load, a
+   dragged window) cannot throw the page across the screen on resume. */
+function frameDelta(now) {
+  const dt = lastFrameMs ? (now - lastFrameMs) / 1000 : 1 / 60;
+  lastFrameMs = now;
+  return Math.min(0.05, Math.max(0, dt));
+}
 
 const LOW_FREQUENCY_MS = 1000;  // connection-detection cadence with no controller
 
@@ -138,7 +153,11 @@ function resetInputState() {
   buttonWas = {};
   prevAxes = { right: false, left: false, up: false, down: false, rUp: false, rDown: false };
   bDownAt = 0;
-  hold('btn-launch', false);
+  lastFrameMs = 0;
+  // The pad is the only input that would have released a hold, so losing it
+  // (disconnect, hidden document, unplug) must cancel rather than strand one.
+  if (gamepadHoldTarget) document.getElementById(gamepadHoldTarget)?._resetGamepadHold?.();
+  if (actionHoldTarget) document.getElementById(actionHoldTarget)?._resetGamepadHold?.();
   gamepadHoldTarget = null;
 }
 
@@ -200,7 +219,7 @@ export function pollGamepad() {
 
   if (pad) {
     document.body.classList.add('gamepad-active');
-    handlePad(pad);
+    handlePad(pad, frameDelta(performance.now()));
     // Re-arm high-frequency polling only while still polling.
     if (polling) rafId = requestAnimationFrame(pollGamepad);
   } else {
@@ -250,7 +269,7 @@ function paintOnboardingFocus() {
   });
 }
 
-function handlePad(pad) {
+function handlePad(pad, dt = 1 / 60) {
   const now = Date.now();
   const modalOpen = !document.getElementById('modal-overlay').classList.contains('hidden');
   const metadataOpen = !document.getElementById('metadata-overlay').classList.contains('hidden');
@@ -277,6 +296,13 @@ function handlePad(pad) {
   const rUp   = !!(ry < -DEADZONE);
   const rDown = !!(ry >  DEADZONE);
 
+  /* The right stick scrolls the full-page screens continuously. The scroll
+     module owns the deadzone, the curve, the speed and the region it applies
+     to, and ignores the stick while a dialog or a native select owns input, so
+     this is safe to call before any branch has returned. */
+  scrollFromStick(dt, ry);
+
+  const aHeld = !!pad.buttons[0]?.pressed;
   const bHeld = !!pad.buttons[1]?.pressed;
   const xHeld = !!pad.buttons[2]?.pressed;
   const yHeld = !!pad.buttons[3]?.pressed;
@@ -321,9 +347,15 @@ function handlePad(pad) {
     if ((left && !prevAxes.left) || (up && !prevAxes.up)) {
       moveFocusInScope(modalScope, left ? 'ArrowLeft' : 'ArrowUp');
     }
-    if (rDown && !prevAxes.rDown) moveFocusInScope(modalScope, 'ArrowDown');
-    if (rUp && !prevAxes.rUp) moveFocusInScope(modalScope, 'ArrowUp');
-    if (pressed.a) {
+    /* A control that owns a hold (the removal sheet's permanent-delete row)
+       starts it on the A press edge. Releasing or moving the focus cancels the
+       ring; a plain tap never reaches the destructive action. */
+    const holdable = document.activeElement?._startGamepadHold ? document.activeElement : null;
+    if (holdable) {
+      hold(holdable.id, aHeld, pressed.a);
+    } else if (gamepadHoldTarget) {
+      hold(gamepadHoldTarget, false, false);
+    } else if (pressed.a) {
       const active = document.activeElement;
       if (active?.matches('input[type="text"], input[type="password"], input[type="number"], textarea')) {
         openKeyboard(active);
@@ -396,8 +428,8 @@ function handlePad(pad) {
     if (pressed.b) document.getElementById('btn-stats-close').click();
     if (right && !prevAxes.right) document.getElementById('btn-stats-games').click();
     if (left && !prevAxes.left) document.getElementById('btn-stats-overall').click();
-    if ((up || rUp) && now - lastNavTime > NAV_REPEAT) { lastNavTime = now; stepFocus(-1); }
-    if ((down || rDown) && now - lastNavTime > NAV_REPEAT) { lastNavTime = now; stepFocus(1); }
+    if (up && now - lastNavTime > NAV_REPEAT) { lastNavTime = now; stepFocus(-1); }
+    if (down && now - lastNavTime > NAV_REPEAT) { lastNavTime = now; stepFocus(1); }
     if (pressed.a) {
       const active = document.activeElement;
       if (active?.matches('input[type="text"], input[type="password"], input[type="number"], textarea')) {
@@ -424,8 +456,6 @@ function handlePad(pad) {
     if ((left && !prevAxes.left) || (up && !prevAxes.up)) {
       moveFocusInScope(scope, left ? 'ArrowLeft' : 'ArrowUp');
     }
-    if (rDown && !prevAxes.rDown) moveFocusInScope(scope, 'ArrowDown');
-    if (rUp && !prevAxes.rUp) moveFocusInScope(scope, 'ArrowUp');
     if (pressed.a) {
       const active = document.activeElement;
       if (active?.matches('input[type="text"], input[type="password"], input[type="number"], textarea')) {
@@ -514,11 +544,14 @@ function handlePad(pad) {
     hold('btn-launch', true);
   }
 
-  /* ── 6. The revealed bar owns the d-pad ───────────────────────────────────
-     Nothing else runs while it is up, so the rail can never scroll behind it.
-     UP is deliberately inert (it must not re-reveal or scroll), DOWN dismisses,
-     A activates, B taps back or holds to launch. */
-  if (isNavRevealed()) {
+  /* ── 6. The bar owns the d-pad while the pad is driving it ────────────────
+     Gated exactly like the keyboard's own arrow handling: a bar that is only
+     on screen because the pointer drifted near the top edge must not swallow
+     RIGHT (that would need an extra A press to reach the details), so the pad
+     keeps the rail until the bar is actually in keyboard/controller mode.
+     UP is deliberately inert here (it must not re-reveal or scroll), DOWN
+     dismisses, A activates, B taps back or holds to launch. */
+  if (isNavKeyboardActive()) {
     if (left && !prevAxes.left) moveNavFocus(-1);
     if (right && !prevAxes.right) moveNavFocus(1);
     if (down && !prevAxes.down) hideNavNow();
@@ -545,8 +578,8 @@ function handlePad(pad) {
       else focusDock(1);
     }
     if (games[selectedIndex]) {
-      hold('btn-delete-game', xHeld);
-      hold('btn-edit-game', yHeld);
+      hold('btn-delete-game', xHeld, pressed.x);
+      hold('btn-edit-game', yHeld, pressed.y);
     }
     if (bTap) {
       if (detailsOpen) closeDetails();

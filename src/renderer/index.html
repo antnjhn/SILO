@@ -12,6 +12,20 @@
 </head>
 <body>
 
+  <!-- Shoulder-key tint: a per-channel linear transfer maps the black button
+       silhouette to the live --accent and the white lettering to --accent-ink
+       (0 -> accent, 1 -> ink). library.js rewrites these coefficients whenever
+       the accent changes, so the art follows the theme without new PNGs. -->
+  <svg width="0" height="0" aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden">
+    <filter id="shoulder-accent" color-interpolation-filters="sRGB">
+      <feComponentTransfer>
+        <feFuncR type="linear" slope="-0.9098" intercept="0.9098" />
+        <feFuncG type="linear" slope="-0.9098" intercept="0.9098" />
+        <feFuncB type="linear" slope="-0.9333" intercept="0.9333" />
+      </feComponentTransfer>
+    </filter>
+  </svg>
+
   <!-- Titlebar -->
   <div id="titlebar" data-tauri-drag-region>
     <div id="titlebar-line-left" data-tauri-drag-region></div>
@@ -65,23 +79,23 @@
       <div class="topnav-items">
         <!-- Controller shoulder hints: they flank the icons while a pad is
              connected, so the pair reads as the bar's own left/right keys. -->
-        <span class="topnav-shoulder topnav-shoulder-left" aria-hidden="true">LB</span>
-        <button id="nav-home" class="topnav-item" type="button" aria-label="Home" title="Home">
+        <img class="topnav-shoulder topnav-shoulder-left" src="assets/xbox-lb-removebg-preview.png" alt="" aria-hidden="true" draggable="false" data-shoulder-hint="lb" />
+        <button id="nav-home" class="topnav-item" type="button" aria-label="Home" data-nav-label="Home">
           <span class="topnav-icon" aria-hidden="true" style="--nav-icon: url('assets/icons/nav-home.png')"></span>
         </button>
         <span class="topnav-divider" aria-hidden="true"></span>
-        <button id="btn-stats" class="topnav-item" type="button" aria-label="Statistics" title="Statistics">
+        <button id="btn-stats" class="topnav-item" type="button" aria-label="Statistics" data-nav-label="Statistics">
           <span class="topnav-icon" aria-hidden="true" style="--nav-icon: url('assets/icons/nav-stats.png')"></span>
         </button>
         <span class="topnav-divider" aria-hidden="true"></span>
-        <button id="btn-add-game" class="topnav-item" type="button" aria-label="Import" title="Import (Y)">
+        <button id="btn-add-game" class="topnav-item" type="button" aria-label="Import (Y)" data-nav-label="Import">
           <span class="topnav-icon" aria-hidden="true" style="--nav-icon: url('assets/icons/nav-import.png')"></span>
         </button>
         <span class="topnav-divider" aria-hidden="true"></span>
-        <button id="btn-settings" class="topnav-item" type="button" aria-label="Settings" title="Settings">
+        <button id="btn-settings" class="topnav-item" type="button" aria-label="Settings" data-nav-label="Settings">
           <span class="topnav-icon" aria-hidden="true" style="--nav-icon: url('assets/icons/nav-settings.png')"></span>
         </button>
-        <span class="topnav-shoulder topnav-shoulder-right" aria-hidden="true">RB</span>
+        <img class="topnav-shoulder topnav-shoulder-right" src="assets/xbox-rb-removebg-preview.png" alt="" aria-hidden="true" draggable="false" data-shoulder-hint="rb" />
       </div>
 
       <div class="topnav-tools">
@@ -175,6 +189,9 @@
             <div id="save-path-status"></div>
 
             <div id="details-actions">
+              <!-- One shared selection layer for every dock control: it slides
+                   between buttons instead of each button painting its own. -->
+              <div class="dock-focus-fill" aria-hidden="true"></div>
               <div class="action-bar" role="group" aria-label="Game actions">
               <!-- Launch — dark outer, wallpaper-accent tile, ink arrow -->
               <button class="action-dock-btn dock-launch" id="btn-launch">
@@ -273,44 +290,54 @@
       </div>
     </section>
     <!-- PAGE: Statistics -->
-    <section class="page page-centred page-stats hidden" id="stats-overlay" data-page="stats" aria-label="Statistics" tabindex="-1" aria-hidden="true">
-      <div id="stats-modal" class="glass-panel settings-modal stats-modal">
-        <div class="settings-title">Statistics</div>
-        <p class="settings-desc">Session history &amp; playtime, tracked locally. History begins from this version onward.</p>
-        <div class="segmented stats-view-toggle" id="stats-view-toggle">
-          <button type="button" id="btn-stats-overall" class="active"><span>Overall Stats</span></button>
-          <button type="button" id="btn-stats-games"><span>Game Stats</span></button>
-        </div>
-        <div id="stats-content"></div>
-        <div class="settings-back-row">
-          <button type="button" id="btn-stats-close" class="settings-back">&larr; Back</button>
-        </div>
+    <section class="page page-screen page-stats hidden" id="stats-overlay" data-page="stats" aria-label="Statistics" tabindex="-1" aria-hidden="true">
+      <div class="page-panel" id="stats-modal">
+        <header class="page-head">
+          <div class="page-head-copy">
+            <h1 class="page-title">Statistics</h1>
+            <p class="page-sub">Session history and playtime, tracked locally. History begins from this version onward.</p>
+          </div>
+          <div class="page-seg" id="stats-view-toggle" role="group" aria-label="Statistics view">
+            <button type="button" id="btn-stats-overall" class="active">Overall stats</button>
+            <button type="button" id="btn-stats-games">Game stats</button>
+          </div>
+        </header>
+        <div class="page-body" id="stats-content" data-scroll></div>
+        <footer class="page-foot">
+          <span class="page-pad-hint"><kbd>R-stick</kbd> Scroll</span>
+          <button type="button" id="btn-stats-close" class="page-btn page-btn-ghost">
+            <svg class="page-btn-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M10 3 5 8l5 5" /></svg>
+            <span>Back</span>
+          </button>
+        </footer>
       </div>
     </section>
     <!-- PAGE: Import games -->
-    <section class="page page-centred page-import hidden" id="modal-overlay" data-page="import" aria-label="Import games" tabindex="-1" aria-hidden="true">
-      <div id="modal" class="glass-panel add-game-panel">
-        <div class="ag-head">
-          <div id="modal-title" class="modal-title">Add game</div>
-          <button type="button" id="btn-modal-close" class="ag-close" aria-label="Close" title="Close">&#10005;</button>
-        </div>
+    <section class="page page-screen page-import hidden" id="modal-overlay" data-page="import" aria-label="Import games" tabindex="-1" aria-hidden="true">
+      <div class="page-panel add-game-panel" id="modal">
+        <header class="page-head ag-head">
+          <div class="page-head-copy">
+            <h1 id="modal-title" class="page-title">Add game</h1>
+            <p id="modal-subtitle" class="page-sub">Add it by hand, or let SILO find it.</p>
+          </div>
+          <button type="button" id="btn-modal-close" class="page-close" aria-label="Close">&#10005;</button>
+        </header>
 
-        <div class="ag-sources">
-          <div id="scan-folder-container" class="ag-source-group">
-            <button id="btn-browse-exe" class="ag-pill">
-              <svg class="ag-pill-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4h16v16H4z" /><path d="M9 9h6v6H9z" /></svg>
-              Browse for .exe
-            </button>
-            <button id="btn-scan-folder" class="ag-pill">
-              <svg class="ag-pill-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7h6l2 2h10v10H3z" /></svg>
-              Scan folder
-            </button>
-            
+        <div class="page-body" data-scroll>
+          <div class="ag-sources">
+            <div id="scan-folder-container" class="ag-source-group">
+              <button id="btn-browse-exe" class="ag-pill">
+                <svg class="ag-pill-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 4h16v16H4z" /><path d="M9 9h6v6H9z" /></svg>
+                <span class="ag-pill-copy">Browse for .exe</span>
+              </button>
+              <button id="btn-scan-folder" class="ag-pill">
+                <svg class="ag-pill-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7h6l2 2h10v10H3z" /></svg>
+                <span class="ag-pill-copy">Scan folder</span>
+              </button>
+            </div>
           </div>
 
-        </div>
-
-        <div class="ag-grid">
+          <div class="ag-grid">
           <div class="ag-col">
             <div class="field-group">
               <label for="input-name">Game name</label>
@@ -329,12 +356,13 @@
             </div>
 
             <div class="field-group">
-              <label>Launch target <span class="optional">when the exe is a launcher</span></label>
+              <label>Launch target</label>
               <div class="segmented" id="launch-target-group">
                 <button type="button" id="lt-auto">Auto</button>
                 <button type="button" id="lt-launcher">Launcher</button>
                 <button type="button" id="lt-game">Game</button>
               </div>
+              <p class="page-hint">when the exe is a launcher</p>
               <div id="launch-target-hint" class="ag-hint"></div>
             </div>
 
@@ -351,7 +379,7 @@
               </div>
             </div>
 
-            <div class="field-group">
+            <div class="field-group ag-field-tags">
               <label for="input-tags">Tags <span class="optional">comma-separated</span></label>
               <input type="text" id="input-tags" placeholder="e.g. RPG, Indie, Favorites" autocomplete="off" />
             </div>
@@ -393,8 +421,8 @@
                   <option value="Comic Sans MS">Comic Sans MS</option>
                 </select>
                 <input type="color" id="input-color" value="#ffffff" aria-label="Title colour" />
+                <div class="color-preview" id="color-preview-text">#ffffff</div>
               </div>
-              <div class="color-preview" id="color-preview-text">#ffffff</div>
             </div>
 
             <div class="field-group">
@@ -411,7 +439,7 @@
               </div>
             </div>
 
-            <div class="field-group">
+            <div class="field-group ag-field-wallpaper">
               <label>Background wallpaper <span class="optional">optional</span></label>
               <div class="asset-picker">
                 <div class="asset-box">
@@ -429,24 +457,30 @@
           </div>
         </div>
 
-        <div id="modal-actions" class="ag-actions">
-          <button class="btn-ghost ag-cancel" id="btn-modal-cancel">Cancel</button>
-          <button class="btn-primary ag-save" id="btn-modal-save">Save</button>
         </div>
+        <footer class="page-foot" id="modal-actions">
+          <span class="page-pad-hint"><kbd>R-stick</kbd> Scroll</span>
+          <div class="page-foot-actions">
+            <button class="page-btn page-btn-ghost ag-cancel" id="btn-modal-cancel">Cancel</button>
+            <button class="page-btn page-btn-primary ag-save" id="btn-modal-save">Save</button>
+          </div>
+        </footer>
       </div>
     </section>
 
     <!-- PAGE: Settings. One page, one scroll: every group lives in the same
          column and the About block sits at the very bottom, so there is no
          second settings screen to navigate to. -->
-    <section class="page page-centred page-settings hidden" id="settings-overlay" data-page="settings" aria-label="Settings" tabindex="-1" aria-hidden="true">
-      <div id="settings-modal" class="glass-panel settings-modal">
-        <div class="settings-head">
-          <div class="settings-title">Settings</div>
-          <p class="settings-desc">Everything here stays on this machine.</p>
-        </div>
+    <section class="page page-screen page-settings hidden" id="settings-overlay" data-page="settings" aria-label="Settings" tabindex="-1" aria-hidden="true">
+      <div class="page-panel" id="settings-modal">
+        <header class="page-head settings-head">
+          <div class="page-head-copy">
+            <h1 class="page-title settings-title">Settings</h1>
+            <p class="page-sub settings-desc">Everything here stays on this machine.</p>
+          </div>
+        </header>
 
-        <div class="settings-body">
+        <div class="page-body settings-body" data-scroll>
           <div class="set-list">
             <div class="set-item">
               <div class="set-copy">
@@ -608,11 +642,13 @@
             </div>
           </div>
         </div>
-
-        <div class="settings-footer">
-          <button id="btn-settings-close" class="settings-back">&larr; Back</button>
-          <button id="btn-save-settings" class="settings-btn settings-btn-primary">Save changes</button>
-        </div>
+        <footer class="page-foot settings-footer">
+          <span class="page-pad-hint"><kbd>R-stick</kbd> Scroll</span>
+          <div class="page-foot-actions">
+            <button id="btn-settings-close" class="page-btn page-btn-ghost">Back</button>
+            <button id="btn-save-settings" class="page-btn page-btn-primary">Save changes</button>
+          </div>
+        </footer>
       </div>
     </section>
 
@@ -889,55 +925,67 @@
   <div id="uninstall-overlay" class="hidden">
     <div id="uninstall-modal" class="glass-panel uninstall-dialog" role="dialog" aria-modal="true" aria-labelledby="uninstall-title" tabindex="-1">
       <div class="uninstall-dialog-header">
-        <div class="uninstall-eyebrow">REMOVE GAME</div>
-        <h2 id="uninstall-title" class="settings-title">How would you like to remove this game?</h2>
-        <p id="uninstall-subtitle" class="settings-desc">Choose the removal option that best fits your needs.</p>
+        <h2 id="uninstall-title" class="settings-title">Remove this game?</h2>
+        <p id="uninstall-subtitle" class="settings-desc">Choose how you want to remove it.</p>
       </div>
       <div class="uninstall-dialog-body">
-        <button type="button" class="uninstall-action-row" id="uninstall-action-row-run" aria-label="Run Uninstaller — Launch the game's own uninstaller first; you'll confirm cleanup after.">
-          <div class="uninstall-action-icon">
+        <button type="button" class="uninstall-action-row" id="uninstall-action-row-remove" aria-label="Remove from SILO — Takes it off your shelf. Its files stay on your PC.">
+          <span class="uninstall-action-icon" aria-hidden="true">
             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 3v14a9 9 0 0 1-9-9H5a7 7 0 0 0 14 0h-2"/>
-              <path d="M4 7h16"/>
-              <path d="M12 11v4"/>
-              <path d="M12 15v2"/>
+              <path d="M4 12h12"/>
+              <path d="m12 8 4 4-4 4"/>
+              <path d="M20 5v14"/>
             </svg>
-          </div>
-          <div class="uninstall-action-content">
-            <div class="uninstall-action-title">Run Uninstaller</div>
-            <div class="uninstall-action-desc">Launch the game's own uninstaller first; you'll confirm cleanup after.</div>
-          </div>
+          </span>
+          <span class="uninstall-action-content">
+            <span class="uninstall-action-title">Remove from SILO</span>
+            <span class="uninstall-action-desc">Takes it off your shelf. Its files stay on your PC.</span>
+          </span>
         </button>
-        <button type="button" class="uninstall-action-row" id="uninstall-action-row-delete" aria-label="Delete Game Folder Permanently — Permanently erase the game files from your computer.">
-          <div class="uninstall-action-icon">
+        <button type="button" class="uninstall-action-row" id="uninstall-action-row-run" aria-label="Run the game's uninstaller — Opens the game's own uninstaller first. You'll confirm cleanup after.">
+          <span class="uninstall-action-icon" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v10"/>
+              <path d="m8 9 4 4 4-4"/>
+              <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
+            </svg>
+          </span>
+          <span class="uninstall-action-content">
+            <span class="uninstall-action-title">Run the game's uninstaller</span>
+            <span class="uninstall-action-desc">Opens the game's own uninstaller first. You'll confirm cleanup after.</span>
+          </span>
+        </button>
+        <button type="button" class="uninstall-action-row uninstall-action-row-danger" id="uninstall-action-row-delete" aria-label="Delete the game folder permanently — Erases all the game's files from your PC. This can't be undone.">
+          <span class="uninstall-action-icon" aria-hidden="true">
             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="3 6 5 6 21 6"/>
               <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
               <line x1="10" y1="11" x2="10" y2="17"/>
               <line x1="14" y1="11" x2="14" y2="17"/>
             </svg>
-          </div>
-          <div class="uninstall-action-content">
-            <div class="uninstall-action-title">Delete Game Folder Permanently</div>
-            <div class="uninstall-action-desc">Permanently erase the game files from your computer.</div>
-          </div>
-        </button>
-        <button type="button" class="uninstall-action-row" id="uninstall-action-row-remove" aria-label="Just Remove from Launcher — Remove the game from SILO while keeping its files untouched.">
-          <div class="uninstall-action-icon">
-            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
-              <path d="M9 9l3 3 3-3"/>
-              <line x1="12" y1="6" x2="12" y2="10"/>
-            </svg>
-          </div>
-          <div class="uninstall-action-content">
-            <div class="uninstall-action-title">Just Remove from Launcher</div>
-            <div class="uninstall-action-desc">Remove the game from SILO while keeping its files untouched.</div>
-          </div>
+          </span>
+          <span class="uninstall-action-content">
+            <span class="uninstall-action-title">Delete the game folder permanently</span>
+            <span class="uninstall-action-desc">Erases all the game's files from your PC. This can't be undone.</span>
+            <span class="uninstall-action-path" id="uninstall-delete-path" hidden></span>
+          </span>
         </button>
       </div>
       <div class="uninstall-dialog-footer">
-        <span class="dialog-hints" aria-hidden="true"><span><kbd>A</kbd>/<kbd>Enter</kbd> Confirm</span><span><kbd>B</kbd>/<kbd>Esc</kbd> Cancel</span></span>
+        <span class="dialog-hints" aria-hidden="true">
+          <span id="uninstall-hint-select"><kbd>A</kbd>/<kbd>Enter</kbd> Select</span>
+          <span id="uninstall-hint-hold" class="uninstall-hold-hint" hidden>
+            <span class="uninstall-hold-key">
+              <svg class="uninstall-hold-ring" viewBox="0 0 36 36" aria-hidden="true">
+                <circle class="uninstall-hold-track" cx="18" cy="18" r="15" pathLength="100"/>
+                <circle class="uninstall-hold-progress" cx="18" cy="18" r="15" pathLength="100"/>
+              </svg>
+              <kbd>A</kbd>
+            </span>
+            <span>Hold to delete</span>
+          </span>
+          <span><kbd>B</kbd>/<kbd>Esc</kbd> Cancel</span>
+        </span>
         <button class="settings-back" id="btn-uninstall-cancel">Cancel</button>
       </div>
     </div>

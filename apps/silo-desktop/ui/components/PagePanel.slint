@@ -1,0 +1,115 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// SILO — a navigation destination that has no screen behind it yet
+//
+// Statistics, Add Game and Settings are real destinations: the top bar opens
+// them, LB/RB keep moving the bar's cursor, and B/Esc returns to the library
+// with the previously selected game still selected. What is missing is the
+// screen itself, so this panel says so in two sentences rather than showing an
+// empty void or, worse, a half-built imitation of the shipping screens.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export component PagePanel inherits Rectangle {
+    in property <int> page: 1;
+    in property <color> accent: #e8e8ee;
+    in property <color> accent-ink: #000000;
+
+    background: transparent;
+
+    property <string> title: root.page == 1 ? "Statistics" : root.page == 2 ? "Add a game" : "Settings";
+    property <string> body: root.page == 1
+        ? "Overall totals, per-game breakdowns and session history live here in the shipping application. The native screen has not been migrated yet."
+        : root.page == 2
+        ? "Manual entry, folder scanning and SteamGridDB artwork live here in the shipping application. The native screen has not been migrated yet."
+        : "Library folders, launch behaviour, motion, save handling and the uninstaller live here in the shipping application. The native screen has not been migrated yet.";
+    property <string> route: root.page == 1 ? "TOP BAR  ·  STATISTICS" : root.page == 2 ? "TOP BAR  ·  ADD GAME" : "TOP BAR  ·  SETTINGS";
+
+    Rectangle {
+        x: (root.width - 620px) / 2;
+        y: (root.height - 300px) / 2;
+        width: 620px;
+        height: 300px;
+        border-radius: 18px;
+        background: #0a0a0ad9;
+        border-width: 1px;
+        border-color: #ffffff14;
+
+        // Top hairline, as on the renderer's glass panels.
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: 1px;
+            background: @linear-gradient(90deg, #ffffff00 0%, #ffffff2e 50%, #ffffff00 100%);
+        }
+
+        Text {
+            x: 36px;
+            y: 32px;
+            width: parent.width - 72px;
+            height: 16px;
+            text: root.route;
+            color: root.accent;
+            font-family: "JetBrains Mono";
+            font-size: 10px;
+            font-weight: 500;
+            letter-spacing: 2.2px;
+        }
+
+        Text {
+            x: 36px;
+            y: 62px;
+            width: parent.width - 72px;
+            height: 56px;
+            text: root.title;
+            color: #ffffff;
+            font-size: 40px;
+            font-weight: 900;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Text {
+            x: 36px;
+            y: 136px;
+            width: parent.width - 72px;
+            height: 70px;
+            text: root.body;
+            color: #ffffffab;
+            font-size: 14px;
+            wrap: word-wrap;
+            vertical-alignment: top;
+        }
+
+        Rectangle {
+            x: 36px;
+            y: 220px;
+            width: parent.width - 72px;
+            height: 1px;
+            background: #ffffff14;
+        }
+
+        Text {
+            x: 36px;
+            y: 240px;
+            width: 260px;
+            height: 18px;
+            text: "NOT MIGRATED YET";
+            color: #ffffff59;
+            font-family: "JetBrains Mono";
+            font-size: 10px;
+            font-weight: 500;
+            letter-spacing: 1.8px;
+        }
+
+        Text {
+            x: parent.width - 36px - 300px;
+            y: 240px;
+            width: 300px;
+            height: 18px;
+            text: "B / Esc   Back to your library";
+            color: #ffffff73;
+            font-size: 12px;
+            horizontal-alignment: right;
+        }
+    }
+}

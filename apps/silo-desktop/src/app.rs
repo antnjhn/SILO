@@ -1,12 +1,25 @@
-//! The library screen's state machine.
+//! SILO's navigation state machine.
 //!
-//! This is the whole navigation model: which game is selected, whether details
-//! are open, which dock action has focus, and what the status line says. It holds
-//! no Slint type, so every rule below is testable without a window — the UI only
-//! renders this state.
+//! One selection, one focus, one page. The vertical rail, the top navigation and
+//! the action dock are three views of this single state: they never keep a
+//! focus of their own, so the keyboard and the controller can never disagree
+//! about what is highlighted.
 //!
-//! Keyboard and gamepad both reach [`App::apply`]; neither has its own focus
-//! index.
+//! Focus is where the directional input goes:
+//!
+//! * [`Focus::Rail`] — up/down walk the library, right (or A) steps into the
+//!   selected game, and `Back` is inert because there is nowhere above it.
+//! * [`Focus::TopNav`] — the bar is the cursor's owner; A opens the highlighted
+//!   destination and B (or up) drops back to the rail.
+//! * [`Focus::Dock`] — left/right move between the six actions, A activates,
+//!   B closes the details layer and returns to the rail.
+//!
+//! The page outlives focus: Statistics, Add Game and Settings are real
+//! destinations, so stepping into one hides the rail but keeps the selected
+//! game, and coming back restores exactly it.
+//!
+//! This type holds no Slint type, so every rule below is testable without a
+//! window.
 
 use silo_core::game::Game;
 
@@ -14,6 +27,16 @@ use crate::input::Action;
 
 /// The dock's six actions, in visual order.
 pub const DOCK_COUNT: usize = 6;
+
+/// The top bar's four destinations, in visual order.
+pub const NAV_COUNT: usize = 4;
+
+/// How many games either side of the selection the rail materialises.
+///
+/// The rest of the library exists in [`App`] but never reaches the scene: on a
+/// library of hundreds of games only thirteen logos are ever decoded, and the
+/// ones past the window are far enough out to be invisible anyway.
+pub const RAIL_WINDOW: usize = 6;
 
 /// What the caller has to re-render after an action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +47,52 @@ pub enum Effect {
     View,
     /// A different game is selected, so artwork and stats must be reloaded.
     Selection,
+    /// A different page is showing, so the rail and the panels must be swapped.
+    Page,
+}
+
+/// Where the directional input currently goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Rail,
+    TopNav,
+    Dock,
+}
+
+/// A top-level destination. Only [`Page::Home`] has a screen behind it; the
+/// other three are honest placeholders until those screens are migrated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    Statistics,
+    AddGame,
+    Settings,
+}
+
+impl Page {
+    /// The page a top-bar item opens. Anything unexpected is Home.
+    pub fn from_nav(index: usize) -> Self {
+        match index {
+            1 => Page::Statistics,
+            2 => Page::AddGame,
+            3 => Page::Settings,
+            _ => Page::Home,
+        }
+    }
+
+    /// The page's top-bar index, which is also the index the scene renders.
+    pub fn index(self) -> i32 {
+        match self {
+            Page::Home => 0,
+            Page::Statistics => 1,
+            Page::AddGame => 2,
+            Page::Settings => 3,
+        }
+    }
+
+    pub fn is_home(self) -> bool {
+        self == Page::Home
+    }
 }
 
 pub struct App {
@@ -33,6 +102,12 @@ pub struct App {
     pub details: bool,
     /// Focused dock action, 0–5.
     pub dock: usize,
+    /// Focused top-bar item, 0–3.
+    pub nav: usize,
+    /// Where the directional input goes.
+    pub focus: Focus,
+    /// The destination on screen.
+    pub page: Page,
     /// The line under the dock: the last thing the user asked for.
     pub notice: String,
     /// A library-level problem worth showing (a recovered backup, bad JSON).
@@ -46,6 +121,9 @@ impl App {
             selected: 0,
             details: false,
             dock: 0,
+            nav: 0,
+            focus: Focus::Rail,
+            page: Page::Home,
             notice: String::new(),
             warning,
         }
@@ -57,6 +135,22 @@ impl App {
 
     pub fn game(&self) -> Option<&Game> {
         self.games.get(self.selected)
+    }
+
+    /// The selected game's index in the full library.
+    pub fn selected_index(&self) -> usize {
+        self.selected
+    }
+
+    /// The slice of the library the rail must materialise: `start..end`.
+    ///
+    /// The window is clamped rather than wrapped. Selection wraps (stepping
+    /// down from the last game goes to the first), but the rail itself is a
+    /// stack that re-centres, exactly as the shipping renderer's carousel does.
+    pub fn rail_window(&self) -> (usize, usize) {
+        let end = (self.selected + RAIL_WINDOW + 1).min(self.games.len());
+        let start = self.selected.saturating_sub(RAIL_WINDOW);
+        (start, end)
     }
 
     /// Move the library selection, wrapping at both ends.
@@ -77,6 +171,30 @@ impl App {
         self.dock = next as usize;
         self.notice.clear();
         Effect::View
+    }
+
+    /// Move the top-bar cursor and take focus, revealing the bar.
+    fn move_nav(&mut self, delta: isize) -> Effect {
+        let len = NAV_COUNT as isize;
+        let next = (self.nav as isize + delta).rem_euclid(len);
+        self.nav = next as usize;
+        self.focus = Focus::TopNav;
+        self.notice.clear();
+        Effect::View
+    }
+
+    /// Open the destination the top-bar cursor is on.
+    fn activate_nav(&mut self) -> Effect {
+        self.page = Page::from_nav(self.nav);
+        self.notice.clear();
+        if self.page.is_home() {
+            // Home is the rail itself, so focus goes back where the user was.
+            self.focus = Focus::Rail;
+            if self.details {
+                self.details = false;
+            }
+        }
+        Effect::Page
     }
 
     /// Activate a dock action. Until the matching service is connected, the
@@ -110,39 +228,70 @@ impl App {
     }
 
     pub fn apply(&mut self, action: Action) -> Effect {
-        if self.games.is_empty() {
-            return Effect::None;
+        // The shoulders belong to the bar from every context, so they are
+        // handled before focus: they are how the bar is reached at all.
+        match action {
+            Action::NextNav => return self.move_nav(1),
+            Action::PreviousNav => return self.move_nav(-1),
+            _ => {}
         }
 
-        match (action, self.details) {
-            // Browsing: the rail moves up/down, right opens details.
-            (Action::Up, false) => self.step(-1),
-            (Action::Down, false) => self.step(1),
-            (Action::Right, false) | (Action::Select, false) => {
-                self.details = true;
-                self.notice.clear();
-                Effect::View
-            }
-            (Action::Left, false) => Effect::None,
+        // A page that is not Home has no content yet: only Back leaves it.
+        // Treating this as a guard keeps every page honest instead of letting
+        // the rail's shortcuts act on a screen that is not showing.
+        if !self.page.is_home() {
+            return match action {
+                Action::Back => {
+                    self.page = Page::Home;
+                    self.focus = Focus::Rail;
+                    self.notice.clear();
+                    Effect::Page
+                }
+                _ => Effect::None,
+            };
+        }
 
-            // Details: the dock runs left/right; back closes the layer.
-            (Action::Left, true) => self.move_dock(-1),
-            (Action::Right, true) => self.move_dock(1),
-            (Action::Up, true) | (Action::Down, true) => Effect::None,
-            (Action::Select, true) => {
-                let index = self.dock;
-                self.activate(index)
-            }
-            (Action::Back, true) => {
-                self.details = false;
-                self.notice.clear();
-                Effect::View
-            }
-            (Action::Back, false) => Effect::None,
+        match self.focus {
+            Focus::TopNav => match action {
+                Action::Select => self.activate_nav(),
+                Action::Back | Action::Up => {
+                    self.focus = Focus::Rail;
+                    self.notice.clear();
+                    Effect::View
+                }
+                _ => Effect::None,
+            },
 
-            // Shoulders walk the library from either layer.
-            (Action::NextGame, _) => self.step(1),
-            (Action::PreviousGame, _) => self.step(-1),
+            Focus::Dock => match action {
+                Action::Left => self.move_dock(-1),
+                Action::Right => self.move_dock(1),
+                Action::Select => {
+                    let index = self.dock;
+                    self.activate(index)
+                }
+                Action::Back => {
+                    self.details = false;
+                    self.focus = Focus::Rail;
+                    self.notice.clear();
+                    Effect::View
+                }
+                _ => Effect::None,
+            },
+
+            Focus::Rail => match action {
+                Action::Up => self.step(-1),
+                Action::Down => self.step(1),
+                // Right and A both step into the game; the dock takes the
+                // focus so the next press lands on an action.
+                Action::Right | Action::Select if self.game().is_some() => {
+                    self.details = true;
+                    self.focus = Focus::Dock;
+                    self.notice.clear();
+                    Effect::View
+                }
+                // Back from the rail has nowhere to go: the rail is the root.
+                _ => Effect::None,
+            },
         }
     }
 }
@@ -188,12 +337,23 @@ mod tests {
     }
 
     #[test]
-    fn right_opens_details_and_back_closes_them() {
+    fn right_opens_details_and_takes_the_dock_focus() {
         let mut app = app();
         assert_eq!(app.apply(Action::Right), Effect::View);
         assert!(app.details);
+        assert_eq!(app.focus, Focus::Dock);
+
         assert_eq!(app.apply(Action::Back), Effect::View);
         assert!(!app.details);
+        assert_eq!(app.focus, Focus::Rail, "back returns to the rail");
+    }
+
+    #[test]
+    fn a_also_steps_into_the_game() {
+        let mut app = app();
+        assert_eq!(app.apply(Action::Select), Effect::View);
+        assert!(app.details, "A on the rail activates the focused game");
+        assert_eq!(app.focus, Focus::Dock);
     }
 
     #[test]
@@ -208,13 +368,95 @@ mod tests {
     }
 
     #[test]
-    fn shoulders_change_games_without_closing_details() {
+    fn the_shoulders_move_the_top_bar_and_reveal_it() {
+        let mut app = app();
+        assert_eq!(app.focus, Focus::Rail);
+
+        assert_eq!(app.apply(Action::NextNav), Effect::View);
+        assert_eq!(app.nav, 1);
+        assert_eq!(app.focus, Focus::TopNav, "RB takes the bar's focus");
+
+        app.apply(Action::NextNav);
+        app.apply(Action::NextNav);
+        app.apply(Action::NextNav);
+        assert_eq!(app.nav, 0, "the cursor wraps");
+        assert_eq!(app.game().unwrap().id, "a", "the bar never moves the game");
+
+        app.apply(Action::PreviousNav);
+        assert_eq!(app.nav, NAV_COUNT - 1, "left wraps backwards");
+    }
+
+    #[test]
+    fn activating_a_top_bar_item_opens_that_page() {
+        let mut app = app();
+        app.apply(Action::NextNav); // Statistics
+        assert_eq!(app.apply(Action::Select), Effect::Page);
+        assert_eq!(app.page, Page::Statistics);
+        assert_eq!(app.focus, Focus::TopNav, "focus stays with the bar");
+        assert!(!app.details);
+    }
+
+    #[test]
+    fn a_page_keeps_the_selection_and_back_restores_it() {
+        let mut app = app();
+        app.apply(Action::Down); // b
+        app.apply(Action::NextNav); // Statistics
+        app.apply(Action::NextNav); // Add Game
+        app.apply(Action::Select);
+        assert_eq!(app.page, Page::AddGame);
+
+        // Nothing on the rail's vocabulary reaches the library while a page is up.
+        assert_eq!(app.apply(Action::Down), Effect::None);
+        assert_eq!(app.game().unwrap().id, "b");
+
+        assert_eq!(app.apply(Action::Back), Effect::Page);
+        assert_eq!(app.page, Page::Home);
+        assert_eq!(app.focus, Focus::Rail);
+        assert_eq!(
+            app.game().unwrap().id,
+            "b",
+            "the selection survived the page"
+        );
+    }
+
+    #[test]
+    fn every_top_bar_item_has_a_destination() {
+        let mut app = app();
+        for (nav, page) in [
+            (0, Page::Home),
+            (1, Page::Statistics),
+            (2, Page::AddGame),
+            (3, Page::Settings),
+        ] {
+            app.nav = nav;
+            app.focus = Focus::TopNav;
+            app.apply(Action::Select);
+            assert_eq!(app.page, page, "nav item {nav}");
+            if !page.is_home() {
+                app.apply(Action::Back);
+            }
+        }
+    }
+
+    #[test]
+    fn back_from_the_bar_returns_to_the_rail() {
+        let mut app = app();
+        app.apply(Action::NextNav);
+        assert_eq!(app.apply(Action::Back), Effect::View);
+        assert_eq!(app.focus, Focus::Rail);
+        assert!(app.page.is_home());
+    }
+
+    #[test]
+    fn shoulders_change_page_focus_without_closing_details() {
         let mut app = app();
         app.apply(Action::Right);
-        assert_eq!(app.apply(Action::NextGame), Effect::Selection);
-        assert!(app.details, "details stay open across a game change");
-        assert_eq!(app.game().unwrap().id, "b");
-        assert_eq!(app.apply(Action::PreviousGame), Effect::Selection);
+        assert_eq!(app.apply(Action::NextNav), Effect::View);
+        assert!(app.details, "details stay open across a bar visit");
+        assert_eq!(app.focus, Focus::TopNav);
+        app.apply(Action::Back);
+        assert_eq!(app.focus, Focus::Rail, "back returns to the rail");
+        assert!(app.details, "and the layer is still open");
     }
 
     #[test]
@@ -243,18 +485,38 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_library_ignores_every_action() {
+    fn the_rail_window_holds_the_selection_and_clamps_at_the_edges() {
+        let mut app = App::new(
+            (0..20)
+                .map(|i| game(&format!("g{i}"), None, None))
+                .collect(),
+            None,
+        );
+        assert_eq!(app.rail_window(), (0, 7), "the top of the library");
+
+        for _ in 0..10 {
+            app.apply(Action::Down);
+        }
+        assert_eq!(app.selected_index(), 10);
+        assert_eq!(app.rail_window(), (4, 17), "a symmetric window mid-library");
+
+        for _ in 0..9 {
+            app.apply(Action::Down);
+        }
+        assert_eq!(app.rail_window(), (13, 20), "the bottom of the library");
+    }
+
+    #[test]
+    fn an_empty_library_ignores_the_rail_but_keeps_the_bar() {
         let mut app = App::new(Vec::new(), None);
-        for action in [
-            Action::Up,
-            Action::Down,
-            Action::Right,
-            Action::Select,
-            Action::NextGame,
-        ] {
+        for action in [Action::Up, Action::Down, Action::Right, Action::Select] {
             assert_eq!(app.apply(action), Effect::None);
         }
         assert!(!app.details);
+
+        assert_eq!(app.apply(Action::NextNav), Effect::View);
+        assert_eq!(app.apply(Action::Select), Effect::Page);
+        assert_eq!(app.page, Page::Statistics);
     }
 
     #[test]

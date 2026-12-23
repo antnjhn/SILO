@@ -1,0 +1,22 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  html,body{margin:0;height:100%;background:#000;}
+  .wall{position:fixed;inset:0;background:
+    repeating-linear-gradient(45deg,#ff3b30 0 24px,#34c759 24px 48px,#0a84ff 48px 72px,#ffd60a 72px 96px);}
+  .row{position:relative;display:flex;gap:60px;padding:80px;align-items:flex-start;}
+  .glass{
+    width:340px;height:88px;border-radius:14px;
+    background:rgba(14,14,16,0.55);
+    -webkit-backdrop-filter:blur(20px) saturate(140%);
+    backdrop-filter:blur(20px) saturate(140%);
+    border:1px solid rgba(255,255,255,.10);
+  }
+  .label{position:absolute;top:24px;color:#fff;font:600 14px system-ui;}
+</style></head>
+<body>
+  <div class="wall"></div>
+  <div class="row">
+    <div><div class="label" style="left:80px">opacity: 1</div><div class="glass"></div></div>
+    <div style="opacity:0.999"><div class="label">opacity: 0.999 (ancestor)</div><div class="glass"></div></div>
+  </div>
+</body></html>
