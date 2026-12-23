@@ -64,9 +64,11 @@ const ONBOARD_MUTED: Color = Color::from_rgb8(138, 138, 153);
 /// 74984cf). A flat hex colour with no alpha. iced's glyph rasteriser at
 /// 28px draws about 30 above the nominal value: 242 captured at (255, 255,
 /// 255). Measured on the title: 205 -> 233, 212 -> 242, 218 -> 248 on R and
-/// G, with B 3 higher at every step. 212, 212, 215 captures at the
-/// reference's (242, 242, 245).
-const ONBOARD_TITLE: Color = Color::from_rgb8(212, 212, 215);
+/// G, with B 3 higher at every step. The title draws glyph by glyph through
+/// the cached-text path (`.ob-title`'s tracking), which peaks 4 lower than
+/// the paragraph path: 212 -> 238, 216 -> 243. 215, 215, 218 captures at
+/// the reference's (242, 242, 245).
+const ONBOARD_TITLE: Color = Color::from_rgb8(215, 215, 218);
 /// `--accent`'s neutral fallback, `#e8e8ee`, as RGB bits. `view` publishes the
 /// frame's live accent here from [`Silo::accent_color`] so widget styles,
 /// which cannot see the state, draw the wallpaper-derived accent.
@@ -676,14 +678,14 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
     let card = container(
         iced::widget::column![
             rail,
-            container(
-                text(step.title())
-                    .size(28)
-                    .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(33.6)))
-                    // `.ob-title`: font-weight 300 (style.css:6030 at 74984cf).
-                    .font(crate::ui_font(iced::font::Weight::Light))
-                    .color(ONBOARD_TITLE)
-            )
+            container(crate::onboarding::TrackedTitle::new(
+                step.title(),
+                28.0,
+                33.6,
+                // `.ob-title`: font-weight 300 (style.css:6030 at 74984cf).
+                crate::ui_font(iced::font::Weight::Light),
+                ONBOARD_TITLE,
+            ))
             .padding(top(24.0)),
             container(
                 text(step.description())
