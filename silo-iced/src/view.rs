@@ -660,6 +660,7 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
             Message::Onboarding(crate::app::OnboardingMessage::Skip),
             23.0,
             iced::font::Weight::Medium,
+            ONBOARD_BTN_GHOST,
         ));
     }
     actions.push(onboarding_button_padded(
@@ -673,6 +674,7 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
         },
         27.0,
         iced::font::Weight::Semibold,
+        ONBOARD_BTN_PRIMARY,
     ));
 
     // The reference rows and their gaps (style.css at 74984cf): `.ob-title`
@@ -756,18 +758,62 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
 
 /// One of the setup's two buttons, the reference's `.ob-btn`.
 fn onboarding_button(label: &'static str, message: Message) -> Element<'static, Message> {
-    onboarding_button_padded(label, message, 12.0, iced::font::Weight::Normal)
+    onboarding_button_padded(
+        label,
+        message,
+        12.0,
+        iced::font::Weight::Normal,
+        ONBOARD_BTN_PLAIN,
+    )
 }
 
-/// A setup button with its own horizontal padding and label weight: the action
-/// row's ghost button is weight 500 with 22px padding and its primary button
-/// weight 600 with 26px padding (`.ob-btn--ghost`, `.ob-btn--primary`;
-/// style.css:6221-6236 at 74984cf).
+/// A setup button's resting colours. `.ob-btn--ghost` is transparent with a
+/// `#2E2F38` border and `#C9C9D3` text (style.css:6230-6236 at 74984cf);
+/// `.ob-btn--primary` is `#7C5CE6` with white text (6221-6228).
+#[derive(Clone, Copy)]
+struct OnboardButtonLook {
+    fill: Option<Color>,
+    border: Color,
+    text: Color,
+}
+
+/// The other setup buttons' look (add-folder, key, prompt): the shell's own.
+const ONBOARD_BTN_PLAIN: OnboardButtonLook = OnboardButtonLook {
+    fill: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.06)),
+    border: HAIRLINE,
+    text: TEXT,
+};
+
+/// `.ob-btn--ghost`: transparent fill, `#2E2F38` border, `#C9C9D3` text.
+/// iced's 13px glyphs peak above their nominal colour (TEXT 237 reads 245),
+/// so the text is 191, 191, 201 to capture at the reference's (200, 200, 210).
+/// iced anti-aliases the 1px border: at nominal 52, 53, 63 the side columns
+/// read (45, 46, 55) but the top and bottom edges sit on a half pixel and
+/// split over two rows, peaking at (40, 40, 49) and (41, 41, 50). No single
+/// value makes both read 46, 47, 56, so the sides are kept at the reference.
+const ONBOARD_BTN_GHOST: OnboardButtonLook = OnboardButtonLook {
+    fill: None,
+    border: Color::from_rgb8(52, 53, 63),
+    text: Color::from_rgb8(191, 191, 201),
+};
+
+/// `.ob-btn--primary`: `#7C5CE6` fill and border, `#FFFFFF` text.
+const ONBOARD_BTN_PRIMARY: OnboardButtonLook = OnboardButtonLook {
+    fill: Some(Color::from_rgb8(124, 92, 230)),
+    border: Color::from_rgb8(124, 92, 230),
+    text: Color::from_rgb8(255, 255, 255),
+};
+
+/// A setup button with its own horizontal padding, label weight and colours:
+/// the action row's ghost button is weight 500 with 22px padding and its
+/// primary button weight 600 with 26px padding (`.ob-btn--ghost`,
+/// `.ob-btn--primary`; style.css:6221-6236 at 74984cf).
 fn onboarding_button_padded(
     label: &'static str,
     message: Message,
     horizontal: f32,
     weight: iced::font::Weight,
+    look: OnboardButtonLook,
 ) -> Element<'static, Message> {
     // `.ob-btn`: height 40px, 13px, `align-items: center` (style.css:6209-6220
     // at 74984cf). iced's button places its content at the top of the padded
@@ -778,7 +824,7 @@ fn onboarding_button_padded(
         text(label)
             .size(13)
             .font(crate::ui_font(weight))
-            .color(TEXT),
+            .color(look.text),
     )
     .padding(Padding {
         top: inset,
@@ -788,14 +834,16 @@ fn onboarding_button_padded(
     })
     .height(Length::Fixed(40.0))
     .on_press(message)
-    .style(|_theme: &Theme, status| button::Style {
-        background: Some(Background::Color(match status {
-            button::Status::Hovered | button::Status::Pressed => DOCK_HOVER,
-            _ => Color::from_rgba(1.0, 1.0, 1.0, 0.06),
-        })),
-        text_color: TEXT,
+    .style(move |_theme: &Theme, status| button::Style {
+        background: match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                Some(Background::Color(DOCK_HOVER))
+            }
+            _ => look.fill.map(Background::Color),
+        },
+        text_color: look.text,
         border: Border {
-            color: HAIRLINE,
+            color: look.border,
             width: 1.0,
             radius: 8.0.into(),
         },
