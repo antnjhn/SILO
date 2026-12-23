@@ -8860,16 +8860,69 @@ fn favourite_button(state: &Silo) -> Element<'static, Message> {
     }
 }
 
+/// The delete mark and its four inward-pointing arrowheads.
+struct DeleteMark {
+    ink: Color,
+}
+
+impl<Message> iced::widget::canvas::Program<Message> for DeleteMark {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{Frame, Path, Stroke};
+        let mut frame = Frame::new(renderer, bounds.size());
+        let point = |x, y| iced::Point::new(x, y);
+        let cross = Path::new(|path| {
+            path.move_to(point(8.0, 8.0));
+            path.line_to(point(24.0, 24.0));
+            path.move_to(point(24.0, 8.0));
+            path.line_to(point(8.0, 24.0));
+        });
+        frame.stroke(
+            &cross,
+            Stroke::default().with_color(self.ink).with_width(1.6),
+        );
+        for triangle in [
+            [(9.0, 0.0), (23.0, 0.0), (16.0, 6.0)],
+            [(9.0, 32.0), (23.0, 32.0), (16.0, 26.0)],
+            [(0.0, 9.0), (0.0, 23.0), (6.0, 16.0)],
+            [(32.0, 9.0), (32.0, 23.0), (26.0, 16.0)],
+        ] {
+            let arrow = Path::new(|path| {
+                path.move_to(point(triangle[0].0, triangle[0].1));
+                path.line_to(point(triangle[1].0, triangle[1].1));
+                path.line_to(point(triangle[2].0, triangle[2].1));
+                path.close();
+            });
+            frame.fill(&arrow, self.ink);
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
 /// `#details-actions > .dock-delete`: a 56×56 tile outside the bar, on
 /// `--surface-1` with a 12px radius and a hairline.
 fn delete_button(state: &Silo) -> Element<'static, Message> {
     let focused = state.dock_focused() && state.dock_action() == DockAction::Delete;
-    let handle = dock_icon(DockAction::Delete).expect("delete always has an icon");
     button(
-        image(handle)
-            .width(Length::Fixed(24.0))
-            .height(Length::Fixed(24.0))
-            .content_fit(ContentFit::Contain),
+        container(
+            iced::widget::canvas::Canvas::new(DeleteMark {
+                ink: if focused { accent_ink() } else { TEXT },
+            })
+            .width(Length::Fixed(32.0))
+            .height(Length::Fixed(32.0)),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill),
     )
     .width(Length::Fixed(56.0))
     .height(Length::Fixed(56.0))
