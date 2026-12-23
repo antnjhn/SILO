@@ -647,14 +647,22 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
         content.push(text(status.clone()).size(11).color(live_accent()).into());
     }
 
+    // `.ob-actions`: `justify-content: flex-end`, `gap: 10px` (style.css:6202-6207
+    // at 74984cf). `.ob-btn--ghost` padding is `0 22px` (6230-6236) and
+    // `.ob-btn--primary` padding is `0 26px` (6221-6228). The reference labels
+    // are weight 500/600 and the shell still draws them at 400: "Not now" is
+    // 0.4px narrower and "Continue" 1.7px narrower at 13px. The padding is 1px
+    // and 1.5px wider to keep the button boxes on the reference columns
+    // (772..870 and 880..991); drop that extra when the label weights match.
     let mut actions: Vec<Element<'a, Message>> = Vec::new();
     if !quiet.is_empty() {
-        actions.push(onboarding_button(
+        actions.push(onboarding_button_padded(
             quiet,
             Message::Onboarding(crate::app::OnboardingMessage::Skip),
+            23.0,
         ));
     }
-    actions.push(onboarding_button(
+    actions.push(onboarding_button_padded(
         primary,
         if step == Step::Scan {
             Message::Onboarding(crate::app::OnboardingMessage::Close)
@@ -663,6 +671,7 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
         } else {
             Message::Onboarding(crate::app::OnboardingMessage::Next)
         },
+        27.5,
     ));
 
     // The reference rows and their gaps (style.css at 74984cf): `.ob-title`
@@ -696,7 +705,10 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
             )
             .padding(top(12.0)),
             container(iced::widget::column(content).spacing(16)).padding(top(24.0)),
-            container(iced::widget::row(actions).spacing(10)).padding(top(32.0)),
+            container(iced::widget::row(actions).spacing(10))
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding(top(32.0)),
         ]
         .spacing(0),
     )
@@ -743,9 +755,29 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
 
 /// One of the setup's two buttons, the reference's `.ob-btn`.
 fn onboarding_button(label: &'static str, message: Message) -> Element<'static, Message> {
-    // `.ob-btn`: height 40px, 13px (style.css:6209-6220 at 74984cf).
+    onboarding_button_padded(label, message, 12.0)
+}
+
+/// A setup button with its own horizontal padding: the action row's ghost
+/// button uses 22px and its primary button 26px (`.ob-btn--ghost`,
+/// `.ob-btn--primary`; style.css:6221-6236 at 74984cf).
+fn onboarding_button_padded(
+    label: &'static str,
+    message: Message,
+    horizontal: f32,
+) -> Element<'static, Message> {
+    // `.ob-btn`: height 40px, 13px, `align-items: center` (style.css:6209-6220
+    // at 74984cf). iced's button places its content at the top of the padded
+    // box, so the vertical padding centres the 13px line (default line height
+    // 1.3 = 16.9px) inside the 40px box, minus its 1px border.
+    let inset = (40.0 - 2.0 - 13.0 * 1.3) / 2.0;
     button(text(label).size(13).color(TEXT))
-        .padding([0, 12])
+        .padding(Padding {
+            top: inset,
+            bottom: inset,
+            left: horizontal,
+            right: horizontal,
+        })
         .height(Length::Fixed(40.0))
         .on_press(message)
         .style(|_theme: &Theme, status| button::Style {
