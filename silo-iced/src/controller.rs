@@ -40,6 +40,8 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(16);
 /// appear. The value is shared by the controller model and the keyboard path so
 /// a quick press can never start a destructive flow.
 pub const DELETE_HOLD: Duration = Duration::from_millis(900);
+/// Tauri's B gesture: a tap backs out, a three-second hold launches the game.
+pub const LAUNCH_HOLD: Duration = Duration::from_millis(3000);
 
 /// Tunables for analog navigation and the delete hold.
 ///
@@ -185,6 +187,10 @@ pub enum ControllerOutput {
     DeleteHoldProgress(f32),
     DeleteHoldCompleted,
     DeleteHoldCancelled,
+    LaunchHoldStarted,
+    LaunchHoldProgress(f32),
+    LaunchHoldCompleted,
+    LaunchHoldCancelled,
 }
 
 /// Directions currently being held, in the order they became active.
@@ -323,6 +329,9 @@ pub struct ControllerModel {
     hold: Option<f64>,
     hold_reported: f32,
     hold_completed: bool,
+    launch_hold: Option<f64>,
+    launch_hold_reported: f32,
+    launch_hold_completed: bool,
 }
 
 impl Default for ControllerModel {
@@ -346,6 +355,9 @@ impl ControllerModel {
             hold: None,
             hold_reported: 0.0,
             hold_completed: false,
+            launch_hold: None,
+            launch_hold_reported: 0.0,
+            launch_hold_completed: false,
         }
     }
 
@@ -439,8 +451,13 @@ impl ControllerModel {
         if self.hold.take().is_some() && !self.hold_completed {
             out.push(ControllerOutput::DeleteHoldCancelled);
         }
+        if self.launch_hold.take().is_some() && !self.launch_hold_completed {
+            out.push(ControllerOutput::LaunchHoldCancelled);
+        }
         self.hold_completed = false;
         self.hold_reported = 0.0;
+        self.launch_hold_completed = false;
+        self.launch_hold_reported = 0.0;
         self.nav = NavInput::default();
         self.stick = Stick::default();
         self.dpad = (0.0, 0.0);
@@ -465,9 +482,11 @@ impl ControllerModel {
 
         match button {
             Button::West => self.begin_hold(now, out),
-            // While a hold is in progress B cancels it instead of also backing
-            // out: one press, one meaning.
+            // B is a delayed gesture in the Tauri renderer: release before the
+            // threshold becomes Back, while completion launches the selected
+            // game. It also cancels an in-flight delete hold.
             Button::East if self.hold.is_some() => self.cancel_hold(out),
+            Button::East => self.begin_launch_hold(now, out),
             _ => {
                 if let Some(action) = action_for_button(button) {
                     out.push(ControllerOutput::Action(action));
@@ -488,6 +507,8 @@ impl ControllerModel {
 
         if button == Button::West {
             self.finish_hold(out);
+        } else if button == Button::East {
+            self.finish_launch_hold(out);
         }
     }
 
@@ -610,7 +631,43 @@ impl ControllerModel {
             }
         }
 
+        if let Some(start) = self.launch_hold
+            && !self.launch_hold_completed
+        {
+            let progress = ((now - start) / LAUNCH_HOLD.as_secs_f64()).clamp(0.0, 1.0) as f32;
+            if progress >= 1.0 {
+                self.launch_hold_completed = true;
+                self.launch_hold_reported = 1.0;
+                out.push(ControllerOutput::LaunchHoldCompleted);
+            } else if progress - self.launch_hold_reported >= self.config.hold_report_step {
+                self.launch_hold_reported = progress;
+                out.push(ControllerOutput::LaunchHoldProgress(progress));
+            }
+        }
+
         out
+    }
+
+    fn begin_launch_hold(&mut self, now: f64, out: &mut Vec<ControllerOutput>) {
+        if self.launch_hold.is_some() {
+            return;
+        }
+        self.launch_hold = Some(now);
+        self.launch_hold_completed = false;
+        self.launch_hold_reported = 0.0;
+        out.push(ControllerOutput::LaunchHoldStarted);
+    }
+
+    fn finish_launch_hold(&mut self, out: &mut Vec<ControllerOutput>) {
+        let was_holding = self.launch_hold.take().is_some();
+        let completed = self.launch_hold_completed;
+        self.launch_hold_completed = false;
+        self.launch_hold_reported = 0.0;
+        if was_holding && !completed {
+            // Tauri treats a B release before the threshold as a tap, so the
+            // back action is emitted on release rather than on press.
+            out.push(ControllerOutput::Action(UiAction::Back));
+        }
     }
 }
 
@@ -1025,6 +1082,30 @@ mod tests {
     }
 
     #[test]
+    fn b_taps_back_but_a_three_second_hold_launches() {
+        let mut model = model();
+        assert_eq!(
+            press(&mut model, Button::East, 0.0),
+            [ControllerOutput::LaunchHoldStarted]
+        );
+        assert_eq!(
+            release(&mut model, Button::East, 0.4),
+            [ControllerOutput::Action(UiAction::Back)]
+        );
+
+        assert_eq!(
+            press(&mut model, Button::East, 1.0),
+            [ControllerOutput::LaunchHoldStarted]
+        );
+        assert!(matches!(
+            model.tick(2.5).as_slice(),
+            [ControllerOutput::LaunchHoldProgress(progress)] if *progress > 0.49 && *progress < 0.51
+        ));
+        assert_eq!(model.tick(4.0), [ControllerOutput::LaunchHoldCompleted]);
+        assert!(release(&mut model, Button::East, 4.1).is_empty());
+    }
+
+    #[test]
     fn releasing_x_early_cancels_the_hold() {
         let mut model = model();
         press(&mut model, Button::West, 0.0);
@@ -1048,9 +1129,13 @@ mod tests {
         );
         release(&mut model, Button::East, 0.35);
         assert_eq!(
-            actions(&press(&mut model, Button::East, 0.4)),
+            press(&mut model, Button::East, 0.4),
+            [ControllerOutput::LaunchHoldStarted]
+        );
+        assert_eq!(
+            actions(&release(&mut model, Button::East, 0.4)),
             [UiAction::Back],
-            "a second press is a plain back"
+            "a B release before the threshold is a plain back"
         );
     }
 

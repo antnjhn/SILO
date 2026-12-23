@@ -1020,6 +1020,10 @@ pub struct Silo {
     /// rewinds over 200ms when the hold is released, as the reference's
     /// hover animation does.
     hold_ring: f32,
+    /// B's tap/hold gesture: release before three seconds backs out; completion launches.
+    launch_hold: Option<f32>,
+    /// A modal/page handles B immediately, so its later release must not back out again.
+    suppress_launch_release: bool,
     /// When the keyboard's Delete hold started. Frames advance it, so the hold
     /// survives at any refresh rate without a timer runtime.
     keyboard_hold: Option<std::time::Instant>,
@@ -1213,6 +1217,8 @@ impl Silo {
             controller: None,
             hold: None,
             hold_ring: 0.0,
+            launch_hold: None,
+            suppress_launch_release: false,
             keyboard_hold: None,
             window: None,
             pending: None,
@@ -6351,6 +6357,10 @@ impl Silo {
     /// like a key press, so the two input methods cannot diverge.
     fn controller_output(&mut self, output: ControllerOutput) -> Task<Message> {
         match output {
+            ControllerOutput::Action(UiAction::Back) if self.suppress_launch_release => {
+                self.suppress_launch_release = false;
+                Task::none()
+            }
             ControllerOutput::Action(action) => self.apply(action),
             ControllerOutput::Active(name) => {
                 if name.is_none() {
@@ -6368,6 +6378,35 @@ impl Silo {
             }
             ControllerOutput::DeleteHoldCompleted => self.apply(UiAction::ConfirmDelete),
             ControllerOutput::DeleteHoldCancelled => self.apply(UiAction::CancelDeleteHold),
+            ControllerOutput::LaunchHoldStarted => {
+                if self.nav.is_modal_open() || self.nav.route() != Route::Library {
+                    self.suppress_launch_release = true;
+                    self.apply(UiAction::Back)
+                } else {
+                    self.launch_hold = Some(0.0);
+                    Task::none()
+                }
+            }
+            ControllerOutput::LaunchHoldProgress(progress) => {
+                if self.launch_hold.is_some() {
+                    self.launch_hold = Some(progress);
+                }
+                Task::none()
+            }
+            ControllerOutput::LaunchHoldCompleted => {
+                if self.launch_hold.take().is_some() {
+                    self.launch_selected()
+                } else {
+                    Task::none()
+                }
+            }
+            ControllerOutput::LaunchHoldCancelled => {
+                if self.launch_hold.take().is_some() {
+                    self.apply(UiAction::Back)
+                } else {
+                    Task::none()
+                }
+            }
         }
     }
 
@@ -7638,7 +7677,7 @@ mod tests {
         let mut model = connected_model(&mut by_pad);
         pad_press(&mut model, &mut by_pad, gilrs::Button::South, 0.1);
         pad_press(&mut model, &mut by_pad, gilrs::Button::DPadDown, 0.2);
-        pad_press(&mut model, &mut by_pad, gilrs::Button::East, 0.4);
+        pad_tap(&mut model, &mut by_pad, gilrs::Button::East, 0.4);
 
         assert_eq!(by_key.mode(), by_pad.mode());
         assert_eq!(by_key.focus(), by_pad.focus());
