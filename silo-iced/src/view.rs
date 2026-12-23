@@ -1527,11 +1527,78 @@ fn backdrop(state: &Silo) -> Element<'_, Message> {
     if !painted {
         return Space::new().width(Length::Fill).height(Length::Fill).into();
     }
-    // `#bg-overlay` and its `::after` are already in the pixels (see
-    // `artwork::dim_wallpaper`), where they were composed in sRGB values for
-    // the window. Iced blends a gradient widget in linear light, so drawing
-    // them again here would both double the wash and apply it wrongly.
+    // Keep the source artwork untouched in the cache. The shipping renderer
+    // applies the wallpaper opacity and both fixed washes after the image has
+    // been fitted to the window; doing the same here means cache hits and the
+    // two crossfade layers receive identical treatment.
     layers
+        .push(backdrop_wash(viewport))
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .into()
+}
+
+/// The Tauri background stack, kept as compositor layers instead of baked
+/// pixels so the wash is stable when a wallpaper is reused from the LRU cache.
+/// The first plate reproduces `opacity: .35` over `#05060A`; the two gradients
+/// are the horizontal `#bg-overlay` and its bottom `::after` falloff.
+fn backdrop_wash(viewport: iced::Size) -> Element<'static, Message> {
+    let base = container(Space::new().width(Length::Fill).height(Length::Fill))
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.65))),
+            ..container::Style::default()
+        });
+
+    let horizontal = iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
+        .add_stop(
+            0.0,
+            Color::from_rgba(6.0 / 255.0, 6.0 / 255.0, 12.0 / 255.0, 0.30),
+        )
+        .add_stop(
+            0.40,
+            Color::from_rgba(6.0 / 255.0, 6.0 / 255.0, 12.0 / 255.0, 0.05),
+        )
+        .add_stop(
+            0.70,
+            Color::from_rgba(6.0 / 255.0, 6.0 / 255.0, 12.0 / 255.0, 0.02),
+        )
+        .add_stop(
+            1.0,
+            Color::from_rgba(6.0 / 255.0, 6.0 / 255.0, 12.0 / 255.0, 0.10),
+        );
+    let horizontal = container(Space::new().width(Length::Fill).height(Length::Fill))
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(horizontal))),
+            ..container::Style::default()
+        });
+
+    let vertical = iced::gradient::Linear::new(Radians(0.0))
+        .add_stop(
+            0.0,
+            Color::from_rgba(6.0 / 255.0, 6.0 / 255.0, 12.0 / 255.0, 0.55),
+        )
+        .add_stop(
+            0.25,
+            Color::from_rgba(6.0 / 255.0, 6.0 / 255.0, 12.0 / 255.0, 0.10),
+        )
+        .add_stop(0.50, Color::TRANSPARENT)
+        .add_stop(1.0, Color::TRANSPARENT);
+    let vertical = container(Space::new().width(Length::Fill).height(Length::Fill))
+        .width(Length::Fixed(viewport.width))
+        .height(Length::Fixed(viewport.height))
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(vertical))),
+            ..container::Style::default()
+        });
+
+    Stack::new()
+        .push(base)
+        .push(horizontal)
+        .push(vertical)
         .width(Length::Fixed(viewport.width))
         .height(Length::Fixed(viewport.height))
         .into()

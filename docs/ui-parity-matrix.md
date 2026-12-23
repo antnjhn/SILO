@@ -95,3 +95,19 @@ Deliberate difference: the charts are Iced bars, not an SVG area path. The Iced
 stack in this build has no SVG widget and the canvas feature is not enabled, so the
 reference's bar renderer was used instead of its trend-line renderer. The Statistics
 page has not been captured or visually inspected yet.
+
+## Fourth pass (compositor wallpaper wash)
+
+The wallpaper treatment is now applied in the Iced compositor rather than baked
+into decoded artwork. This keeps the cached source image reusable while every
+crossfade layer receives the same treatment as the Tauri reference: a dark base
+plate reproducing the reference's `opacity: .35`, the four-stop horizontal
+`#bg-overlay`, and the bottom `::after` falloff. The not-installed grayscale /
+brightness filter remains a decode-time operation because it is specific to the
+artwork itself.
+
+This closes the previous failure mode where a cache hit could render the
+wallpaper at full brightness even though the dimmer had been requested during
+decode. The isolated capture used while implementing this pass fell back to the
+fixture's no-artwork state, so a fresh full-library walkthrough is still needed
+for pixel-by-pixel sign-off.
