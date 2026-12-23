@@ -60,6 +60,13 @@ const FAINT: Color = Color::from_rgb8(108, 108, 108);
 /// `.ob-empty` (style.css:6097-6102) and `.ob-hint` (style.css:6151-6156) at
 /// 74984cf. A flat hex colour, not an alpha token.
 const ONBOARD_MUTED: Color = Color::from_rgb8(138, 138, 153);
+/// `#F2F2F5`: the onboarding title `.ob-title` (style.css:6026-6034 at
+/// 74984cf). A flat hex colour with no alpha. iced's glyph rasteriser at
+/// 28px draws about 30 above the nominal value: 242 captured at (255, 255,
+/// 255). Measured on the title: 205 -> 233, 212 -> 242, 218 -> 248 on R and
+/// G, with B 3 higher at every step. 212, 212, 215 captures at the
+/// reference's (242, 242, 245).
+const ONBOARD_TITLE: Color = Color::from_rgb8(212, 212, 215);
 /// `--accent`'s neutral fallback, `#e8e8ee`, as RGB bits. `view` publishes the
 /// frame's live accent here from [`Silo::accent_color`] so widget styles,
 /// which cannot see the state, draw the wallpaper-derived accent.
@@ -675,7 +682,7 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
                     .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(33.6)))
                     // `.ob-title`: font-weight 300 (style.css:6030 at 74984cf).
                     .font(crate::ui_font(iced::font::Weight::Light))
-                    .color(TEXT)
+                    .color(ONBOARD_TITLE)
             )
             .padding(top(24.0)),
             container(
