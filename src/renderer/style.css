@@ -8304,3 +8304,20 @@ body.gamepad-active #page-host .page-screen .page-pad-hint { display: inline-fle
 #power-dialog .power-choice-btn:focus-visible, #power-dialog .settings-back:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #power-dialog .settings-footer { margin-top: auto; }
 #power-dialog #btn-power-cancel { width: 100%; height: 44px; border: 1px solid #303036; border-radius: 10px; background: #000; color: #fff; font-size: 16px; }
+
+/* Delete owns its focus surface and converging arrows. */
+#details-actions:has(#btn-delete-game:hover, #btn-delete-game:focus-visible, #btn-delete-game.dock-focus) .dock-focus-fill {
+  opacity: 0;
+}
+#details-actions #btn-delete-game:is(:hover, :focus-visible, .dock-focus) {
+  background: var(--accent); color: var(--accent-ink); border-color: transparent; outline: none;
+}
+#details-actions #btn-delete-game:is(:hover, :focus-visible, .dock-focus)::before { background: transparent; }
+#details-actions #btn-delete-game:is(:hover, :focus-visible, .dock-focus) .delete-x {
+  color: var(--accent-ink); transform: scale(1); width: 22px; height: 22px;
+}
+#details-actions #btn-delete-game:is(:hover, :focus-visible, .dock-focus) .delete-arrow path { fill: var(--accent-ink); }
+#details-actions #btn-delete-game:is(:hover, :focus-visible, .dock-focus) .delete-arrow--top,
+#details-actions #btn-delete-game:is(:hover, :focus-visible, .dock-focus) .delete-arrow--bottom { transform: translateX(-50%) scale(1.6); }
+#details-actions #btn-delete-game:is(:hover, :focus-visible, .dock-focus) .delete-arrow--left,
+#details-actions #btn-delete-game:is(:hover, :focus-visible, .dock-focus) .delete-arrow--right { transform: translateY(-50%) scale(1.6); }
