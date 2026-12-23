@@ -8984,19 +8984,43 @@ fn dock_style(focused: bool, status: button::Status, idle: Color) -> button::Sty
 /// actually available, so a controller user is never told to press Tab and a
 /// keyboard-only user is never told to press A.
 fn instructions(state: &Silo) -> Element<'_, Message> {
-    let hint = if state.notice().is_empty() {
-        // `.controller-instructions`: 10.5px, rgba(255,255,255,0.48), the same
-        // three hints whichever input is present.
-        text("A / Enter  Select      B / Esc  Back      X  Hold to delete")
+    let key = |label: &'static str| {
+        container(
+            text(label)
+                .size(9)
+                .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72)),
+        )
+        .padding([3, 4])
+        .style(|_: &Theme| container::Style {
+            background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.09))),
+            border: Border {
+                radius: 4.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        })
+    };
+    let label = |value: &'static str| {
+        text(value)
             .size(10.5)
             .color(Color::from_rgba(1.0, 1.0, 1.0, 0.48))
-    } else {
-        // A pressed dock button, or a completed delete hold, says why nothing
-        // happened.
-        text(state.notice().to_string())
-            .size(12)
-            .color(live_accent())
     };
+    let hint = row![
+        key("A"),
+        label("/"),
+        key("Enter"),
+        label("Select"),
+        Space::new().width(Length::Fixed(8.0)),
+        key("B"),
+        label("/"),
+        key("Esc"),
+        label("Back"),
+        Space::new().width(Length::Fixed(8.0)),
+        key("X"),
+        label("Hold to delete")
+    ]
+    .spacing(3)
+    .align_y(Alignment::Center);
 
     // The launch line takes precedence while a session is in flight or just
     // finished: it is the one fact the user needs from outside the library.
@@ -9031,6 +9055,11 @@ fn instructions(state: &Silo) -> Element<'_, Message> {
             .dock_availability(state.dock_action())
             .reason()
             .map(str::to_string)
+    };
+    let secondary = if state.notice().is_empty() {
+        secondary
+    } else {
+        Some(state.notice().to_string())
     };
     match secondary {
         Some(line) => iced::widget::column![hint, text(line).size(11).color(FAINT)]
