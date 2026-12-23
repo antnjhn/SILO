@@ -30,7 +30,7 @@ pub fn discover_uninstallers(app: AppHandle, game_id: String) -> Result<Vec<Unin
     Ok(offers
         .into_iter()
         .map(|offer| UninstallerCandidate {
-            relative_path: offer.file_name.clone(),
+            relative_path: offer.relative_path,
             candidate_id: offer.candidate_id,
             file_name: offer.file_name,
         })

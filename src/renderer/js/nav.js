@@ -13,6 +13,7 @@
    duplicate any of the existing action handlers. */
 import { showAllGames } from './library.js';
 import { showPage, currentPage } from './pages.js';
+import { showToast } from './utils.js';
 
 /* How close to the top edge the pointer has to come to reveal the bar. */
 const TOP_ZONE = 130;
@@ -306,6 +307,41 @@ export function initNav() {
     showAllGames();
     showPage('home');
     setActiveNav('home');
+  });
+
+  // Power menu: opens a focused overlay with Sleep, Shut down and Quit SILO.
+  const powerOverlay = document.getElementById('power-overlay');
+  const openPowerMenu = () => {
+    if (!powerOverlay) return;
+    hideNavNow();
+    powerOverlay.classList.remove('hidden');
+    requestAnimationFrame(() => document.getElementById('btn-power-sleep')?.focus({ preventScroll: true }));
+  };
+  const closePowerMenu = () => {
+    powerOverlay?.classList.add('hidden');
+  };
+  document.getElementById('btn-power')?.addEventListener('click', openPowerMenu);
+  document.getElementById('btn-power-cancel')?.addEventListener('click', closePowerMenu);
+  powerOverlay?.addEventListener('click', (e) => {
+    if (e.target.id === 'power-overlay') closePowerMenu();
+  });
+  document.getElementById('btn-power-sleep')?.addEventListener('click', () => {
+    closePowerMenu();
+    window.vault.systemSleep().catch((err) => {
+      showToast('error', 'Sleep Failed', String(err));
+    });
+  });
+  document.getElementById('btn-power-shutdown')?.addEventListener('click', () => {
+    closePowerMenu();
+    window.vault.systemShutdown().catch((err) => {
+      showToast('error', 'Shutdown Failed', String(err));
+    });
+  });
+  document.getElementById('btn-power-quit')?.addEventListener('click', () => {
+    closePowerMenu();
+    window.vault.quitApp().catch((err) => {
+      showToast('error', 'Quit Failed', String(err));
+    });
   });
 
   // The pointer near the top edge reveals the bar; leaving it starts the

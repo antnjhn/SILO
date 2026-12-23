@@ -149,14 +149,21 @@ export function trackedTimeTitle(uncertain) {
   return `Includes ${fmtShort(lowerBound)} tracked while SILO was not running: the real playtime is at least this much.`;
 }
 
-export function fmtDate(iso) {
+export function fmtDate(iso, nowInput = Date.now()) {
   if (!iso) return 'Never';
-  const d = new Date(iso), now = new Date();
-  const days = Math.floor((now - d) / 86400000);
-  if (days === 0) return 'Today';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return 'Never';
+  const now = nowInput instanceof Date ? nowInput : new Date(nowInput);
+  const diffMs = Math.max(0, now - d);
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return mins === 1 ? '1 min ago' : `${mins} mins ago`;
+  const hours = Math.floor(diffMs / 3600000);
+  if (hours < 24) return hours === 1 ? '1 hour ago' : `${hours} hours ago`;
+  const days = Math.floor(diffMs / 86400000);
   if (days === 1) return 'Yesterday';
   if (days < 7) return `${days}d ago`;
-  if (days < 30) return `${Math.floor(days/7)}w ago`;
+  if (days < 30) return `${Math.floor(days / 7)}w ago`;
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 

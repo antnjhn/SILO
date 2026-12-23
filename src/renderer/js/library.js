@@ -10,7 +10,7 @@ import { hideStatPopoverNow, refreshStatPopover } from './stats.js';
 import { vibrate } from './gamepad.js';
 import { openEditModal } from './modals.js';
 import { showDockFill, hideDockFill } from './dockfill.js';
-import { rememberUiState } from './uistate.js';
+import { rememberUiState, rememberUiStateNow } from './uistate.js';
 
 /* Rail / list state owned here but read across modules. Variables read by other
    modules are exported as live bindings; the rest stay file-local. */
@@ -2192,8 +2192,9 @@ export function renderDetails(g) {
               await window.vault.runUninstallerCandidate(g.id, chosen.candidateId);
               stage.replaceChildren(); uninstallOverlay.classList.add('hidden');
               showToast('success', 'Uninstaller opened', 'SILO has not deleted files or removed the library entry.');
-            } catch {
-              text.textContent = `Could not open ${chosen.fileName}. The game and its files were left unchanged.`;
+            } catch (err) {
+              const reason = err ? ` (${String(err)})` : '';
+              text.textContent = `Could not open ${chosen.fileName}${reason}. The game and its files were left unchanged.`;
               stage.replaceChildren(text, review, cancel); review.disabled = false;
             }
           };
@@ -2575,6 +2576,9 @@ export async function doLaunch(gameId) {
   }
   showToast('info', 'Launching', `${g?.name || 'Game'}...`);
   try {
+    // Persist immediately before launch so Gaming Mode's rebuilt WebView
+    // returns to this exact game even if the debounce timer has not fired.
+    rememberUiStateNow({ selectedGameId: gameId, page: 'home' });
     await window.vault.launchGame(gameId);
     // Do not show "Launched" here: launch_game returns Ok(()) as soon as the
     // background monitor starts, before Windows confirms process creation.

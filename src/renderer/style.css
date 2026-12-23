@@ -573,6 +573,16 @@ body.gamepad-active #topnav.revealed .topnav-shoulder { display: block; }
 .topnav-item.active { color: var(--accent); }
 .topnav-item.active .topnav-icon { opacity: 1; }
 .topnav-item:focus-visible .topnav-icon { opacity: 1; transform: scale(1.06); }
+.topnav-icon-svg {
+  width: 26px;
+  height: 26px;
+  opacity: 0.9;
+  transition: opacity 200ms ease, transform 200ms ease;
+  pointer-events: none;
+}
+.topnav-item:hover .topnav-icon-svg,
+.topnav-item.active .topnav-icon-svg { opacity: 1; }
+.topnav-item:focus-visible .topnav-icon-svg { opacity: 1; transform: scale(1.06); }
 
 /* The active marker: a restrained underline in the accent, nothing more. */
 .topnav-item::after {
@@ -3324,6 +3334,15 @@ body.show-game-titles #details-panel.has-logo #details-logo-caption {
 
 /* Close confirmation modal — modal overlay + minimise-to-tray vs exit choice */
 #close-confirm-overlay.hidden { display: none; }
+#power-overlay.hidden { display: none; }
+#power-overlay:not(.hidden) {
+  position: fixed; inset: 0; z-index: 2200; display: grid; place-items: center;
+  padding: 20px; background: var(--scrim);
+}
+#power-overlay:not(.hidden) .power-modal { width: min(460px, 92vw); }
+.power-choice-btn:focus-visible { outline: none; background: var(--surface-2); border-color: var(--accent); }
+.power-choice-btn-danger:hover,
+.power-choice-btn-danger:focus-visible { border-color: var(--danger, #e05252); }
 #close-confirm-overlay:not(.hidden) {
   position: fixed; inset: 0; z-index: 2200; display: grid; place-items: center;
   padding: 20px; background: var(--scrim);

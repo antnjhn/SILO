@@ -550,4 +550,21 @@ describe('controller navigation and the on-screen keyboard', () => {
     assert.match(css, /body\.gamepad-active \.page :is\(button, input, select, a\[href\]\):focus \{/,
       'pad focus on a page has no visible mark');
   });
+
+  test('the top bar includes a power button opening the Sleep / Shut down / Quit menu', () => {
+    assert.equal(countId('btn-power'), 1, 'power button is missing or duplicated');
+    assert.equal(countId('power-overlay'), 1, 'power overlay is missing or duplicated');
+    for (const id of ['btn-power-sleep', 'btn-power-shutdown', 'btn-power-quit', 'btn-power-cancel']) {
+      assert.equal(countId(id), 1, `#${id} is missing or duplicated`);
+    }
+    assert.match(navigation, /'power-overlay': '#btn-power-cancel'/, 'power overlay Escape binding is missing');
+  });
+
+  test('post-game route restore matches against the sorted games list', () => {
+    assert.match(
+      app,
+      /function restoreRouteMemory\(\) \{[\s\S]*?const index = games\.findIndex\(game => game\.id === rememberedId\);/,
+      'restoreRouteMemory must index into the sorted games list, not allGames',
+    );
+  });
 });

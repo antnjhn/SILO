@@ -101,7 +101,7 @@ async function init() {
     if (idx !== -1) {
       allGames[idx] = updated;
       applyCategoryFilter(false);
-      if (detailsOpen && games[selectedIndex]?.id === updated.id) renderDetails(updated);
+      if (games[selectedIndex]?.id === updated.id) renderDetails(updated);
     }
     hideStatPopoverNow();
   });
@@ -264,7 +264,9 @@ async function init() {
 function restoreRouteMemory() {
   const rememberedId = rememberedGameId();
   if (rememberedId) {
-    const index = allGames.findIndex(game => game.id === rememberedId);
+    // Search `games` (the sorted/filtered rail list), not `allGames` (raw
+    // storage order), otherwise the index points at a different game.
+    const index = games.findIndex(game => game.id === rememberedId);
     if (index !== -1) selectGame(index);
   }
   const page = rememberedPage();

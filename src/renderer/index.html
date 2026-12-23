@@ -95,6 +95,13 @@
         <button id="btn-settings" class="topnav-item" type="button" aria-label="Settings" data-nav-label="Settings">
           <span class="topnav-icon" aria-hidden="true" style="--nav-icon: url('assets/icons/nav-settings.png')"></span>
         </button>
+        <span class="topnav-divider" aria-hidden="true"></span>
+        <button id="btn-power" class="topnav-item topnav-power" type="button" aria-label="Power menu" data-nav-label="Power" aria-haspopup="dialog" aria-controls="power-overlay">
+          <svg class="topnav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M12 2v10"></path>
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+          </svg>
+        </button>
         <img class="topnav-shoulder topnav-shoulder-right" src="assets/xbox-rb-removebg-preview.png" alt="" aria-hidden="true" draggable="false" data-shoulder-hint="rb" />
       </div>
 
@@ -818,6 +825,39 @@
     </div>
   </div>
 
+
+  <!-- POWER MENU MODAL — Sleep, Shut Down, or Quit SILO -->
+  <div id="power-overlay" class="hidden">
+    <div id="power-dialog" class="glass-panel settings-modal power-modal" role="dialog" aria-modal="true" aria-labelledby="power-title">
+      <div class="settings-head">
+        <div class="settings-title" id="power-title">Power</div>
+        <p class="settings-desc" id="power-desc">Choose what you would like to do.</p>
+      </div>
+
+      <div class="settings-body">
+        <div class="settings-section">
+          <div class="settings-card">
+            <button type="button" id="btn-power-sleep" class="close-choice-btn power-choice-btn">
+              <span class="close-choice-title">Sleep</span>
+              <span class="close-choice-desc">Put this PC to sleep while keeping your session open.</span>
+            </button>
+            <button type="button" id="btn-power-shutdown" class="close-choice-btn power-choice-btn power-choice-btn-danger">
+              <span class="close-choice-title">Shut down</span>
+              <span class="close-choice-desc">Turn off this PC immediately.</span>
+            </button>
+            <button type="button" id="btn-power-quit" class="close-choice-btn power-choice-btn">
+              <span class="close-choice-title">Quit SILO</span>
+              <span class="close-choice-desc">Close SILO completely and return to the desktop.</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-footer">
+        <button type="button" id="btn-power-cancel" class="settings-back">Cancel</button>
+      </div>
+    </div>
+  </div>
 
   <!-- SCAN RESULTS MODAL -->
   <div id="scan-results-overlay" class="hidden">

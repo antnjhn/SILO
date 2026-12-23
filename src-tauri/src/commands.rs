@@ -3414,6 +3414,58 @@ pub fn window_start_dragging(window: tauri::Window) {
     window.start_dragging().ok();
 }
 
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    let session_active = crate::gaming_session_guard::session_is_active();
+    crate::gaming_lifecycle::request_quit(&app, session_active);
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "PowrProf")]
+extern "system" {
+    fn SetSuspendState(hibernate: i32, force_critical: i32, disable_wake_event: i32) -> i32;
+}
+
+#[tauri::command]
+pub fn system_sleep() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        // SAFETY: `SetSuspendState` takes three plain integer flags and asks
+        // Windows to suspend the system (hibernate = 0 selects Sleep).
+        let ok = unsafe { SetSuspendState(0, 0, 0) };
+        if ok == 0 {
+            return Err(format!(
+                "Windows could not enter sleep mode: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Sleep is only supported on Windows.".to_string())
+    }
+}
+
+#[tauri::command]
+pub fn system_shutdown() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let status = std::process::Command::new("shutdown")
+            .args(["/s", "/t", "0"])
+            .status()
+            .map_err(|e| format!("Could not start shutdown: {e}"))?;
+        if !status.success() {
+            return Err(format!("Windows shutdown exited with status {status}"));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Shutdown is only supported on Windows.".to_string())
+    }
+}
+
 /// The blacklist lives in `silo-platform` so folder scanning, library import and
 /// launcher discovery share one definition of "not a game".
 pub fn is_blacklisted_exe(lowercase_file_name: &str) -> bool {
