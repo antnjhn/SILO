@@ -281,6 +281,7 @@ pub struct RemovalPlanView {
 pub struct UninstallerView {
     pub candidate_id: String,
     pub file_name: String,
+    pub relative_path: String,
 }
 
 /// What an uninstaller process did.
@@ -616,6 +617,7 @@ pub enum Message {
     },
     /// Open the settings screen (header button, F1, controller Start).
     OpenSettings,
+    OpenPowerMenu,
     /// One message from the settings screen or its services.
     Settings(SettingsMessage),
     /// Open the statistics page (header button).
@@ -1770,7 +1772,7 @@ impl Silo {
         if self.nav.is_modal_open() || self.nav.route() != Route::Library {
             return Task::none();
         }
-        let count = 4;
+        let count = 5;
         let next = self
             .nav_focus
             .map(|index| (index as i32 + delta).rem_euclid(count))
@@ -1789,15 +1791,70 @@ impl Silo {
     fn activate_bar_focus(&mut self) -> Option<Task<Message>> {
         let index = self.nav_focus?;
         self.nav_focus = None;
-        // Home, statistics, import, settings: the bar's four items in order.
-        Some(match index.min(3) {
+        // Home, statistics, import, settings, power: the bar's five items in order.
+        Some(match index.min(4) {
             0 => self.back(),
             1 => self.open_stats(),
             2 => self.open_add_game(),
-            _ => self.open_settings(),
+            3 => self.open_settings(),
+            _ => self.open_power_menu(),
         })
     }
 
+    fn open_power_menu(&mut self) -> Task<Message> {
+        self.topnav.hide();
+        self.nav_focus = None;
+        self.nav
+            .push_modal(Modal::PowerMenu, FocusOrigin::Dock(self.nav.dock()));
+        Task::none()
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "PowrProf")]
+unsafe extern "system" {
+    fn SetSuspendState(hibernate: i32, force_critical: i32, disable_wake_event: i32) -> i32;
+}
+
+fn system_sleep() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        // SAFETY: `SetSuspendState` takes three plain integer flags and asks
+        // Windows to suspend the system (hibernate = 0 selects Sleep).
+        let ok = unsafe { SetSuspendState(0, 0, 0) };
+        if ok == 0 {
+            return Err(format!(
+                "Windows could not enter sleep mode: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Sleep is only supported on Windows.".to_string())
+    }
+}
+
+fn system_shutdown() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let status = std::process::Command::new("shutdown")
+            .args(["/s", "/t", "0"])
+            .status()
+            .map_err(|e| format!("Could not start shutdown: {e}"))?;
+        if !status.success() {
+            return Err(format!("Windows shutdown exited with status {status}"));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Shutdown is only supported on Windows.".to_string())
+    }
+}
+
+impl Silo {
     /// The accent layer's state, for the view.
     /// The primary monitor, once the platform has reported it.
     pub fn display(&self) -> Option<silo_platform::display::Display> {
@@ -1812,6 +1869,7 @@ impl Silo {
         match message {
             Message::Action(action) => self.apply(action),
             Message::OpenSettings => self.open_settings(),
+            Message::OpenPowerMenu => self.open_power_menu(),
             Message::Settings(message) => self.settings_message(message),
             Message::OpenStats => self.open_stats(),
             // The reference's Import button opens the Add game page, not a
@@ -4523,7 +4581,21 @@ impl Silo {
                 self.close_modal();
                 self.minimise_window()
             }
-            ModalChoice::ExitApplication => iced::exit(),
+            ModalChoice::ExitApplication | ModalChoice::PowerQuit => iced::exit(),
+            ModalChoice::PowerSleep => {
+                self.close_modal();
+                if let Err(err) = system_sleep() {
+                    self.notice = err;
+                }
+                Task::none()
+            }
+            ModalChoice::PowerShutdown => {
+                self.close_modal();
+                if let Err(err) = system_shutdown() {
+                    self.notice = err;
+                }
+                Task::none()
+            }
         }
     }
 
@@ -8314,6 +8386,8 @@ mod tests {
         std::mem::drop(silo.apply(UiAction::FocusNextNav));
         std::mem::drop(silo.apply(UiAction::FocusNextNav));
         assert_eq!(silo.nav_focus(), Some(3));
+        std::mem::drop(silo.apply(UiAction::FocusNextNav));
+        assert_eq!(silo.nav_focus(), Some(4));
         std::mem::drop(silo.apply(UiAction::FocusNextNav));
         assert_eq!(silo.nav_focus(), Some(0), "it wraps at the end of the bar");
         // Back to Statistics and press A: the item under the ring opens.

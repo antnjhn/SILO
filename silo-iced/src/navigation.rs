@@ -69,6 +69,8 @@ pub enum Modal {
     /// Shown on a window-close request when the stored policy is "ask every
     /// time". Choosing minimise keeps SILO running; Exit closes it.
     CloseConfirmation,
+    /// Power menu opened from the top navigation bar: Sleep, Shut down, or Quit.
+    PowerMenu,
     /// Advanced → Library snapshots: pick one of the hourly copies to put back.
     SnapshotRestore,
     /// Advanced → Check for Updates found a newer release.
@@ -96,6 +98,7 @@ impl Modal {
             Modal::UninstallConfirmation => "Confirm uninstaller",
             Modal::DeleteConfirmation => "Delete game folder",
             Modal::CloseConfirmation => "Close SILO?",
+            Modal::PowerMenu => "Power",
             Modal::SnapshotRestore => "Restore library",
             Modal::UpdateAvailable => "Update available",
             Modal::BackupManager => "Backup manager",
@@ -162,6 +165,7 @@ impl Modal {
                 "Your settings are saved. Minimising keeps SILO and its session tracking \
                  running in the background; exiting closes it completely."
             }
+            Modal::PowerMenu => "Choose what you would like to do.",
             Modal::SnapshotRestore => {
                 "SILO keeps the ten newest hourly copies of your library, so a bad import \
                  or a broken edit can be undone. The library you have now is saved first."
@@ -212,6 +216,12 @@ impl Modal {
                 ModalChoice::ExitApplication,
                 ModalChoice::Cancel,
             ],
+            Modal::PowerMenu => &[
+                ModalChoice::PowerSleep,
+                ModalChoice::PowerShutdown,
+                ModalChoice::PowerQuit,
+                ModalChoice::Cancel,
+            ],
             Modal::SnapshotRestore => &[ModalChoice::RestoreSnapshot, ModalChoice::Cancel],
             Modal::UpdateAvailable => &[ModalChoice::OpenReleases, ModalChoice::Cancel],
             Modal::BackupManager => &[ModalChoice::VerifyBackups, ModalChoice::CloseManager],
@@ -259,6 +269,9 @@ pub enum ModalChoice {
     DeletePermanently,
     MinimiseToTray,
     ExitApplication,
+    PowerSleep,
+    PowerShutdown,
+    PowerQuit,
     RestoreSnapshot,
     OpenReleases,
     VerifyBackups,
@@ -295,6 +308,9 @@ impl ModalChoice {
             ModalChoice::VerifyBackups => "Verify backups",
             ModalChoice::CloseManager => "Close",
             ModalChoice::ExitApplication => "Exit SILO",
+            ModalChoice::PowerSleep => "Sleep",
+            ModalChoice::PowerShutdown => "Shut down",
+            ModalChoice::PowerQuit => "Quit SILO",
             ModalChoice::Cancel => "Cancel",
         }
     }

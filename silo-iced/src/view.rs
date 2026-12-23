@@ -2556,6 +2556,15 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
         .spacing(10)
         .into();
     }
+    if modal.modal() == Modal::PowerMenu {
+        return iced::widget::column![
+            text("Sleep puts this PC to sleep, Shut down turns it off immediately, and Quit SILO returns to the desktop.")
+                .size(11)
+                .color(FAINT),
+        ]
+        .spacing(10)
+        .into();
+    }
     let Some(game) = state.selected() else {
         return text("No game is selected.").size(12).color(MUTED).into();
     };
@@ -2598,6 +2607,7 @@ fn modal_details<'a>(state: &'a Silo, modal: &'a ModalState) -> Element<'a, Mess
         // Handled above, before the game lookup: neither dialog has a game
         // context.
         Modal::CloseConfirmation
+        | Modal::PowerMenu
         | Modal::SnapshotRestore
         | Modal::UpdateAvailable
         | Modal::BackupManager
@@ -2648,8 +2658,15 @@ fn removal_body<'a>(state: &'a Silo, game: &'a Game, modal: Modal) -> Element<'a
                         state.offers.len()
                     )));
                     for (index, offer) in state.offers.iter().enumerate() {
+                        let label = if offer.relative_path.is_empty()
+                            || offer.relative_path == offer.file_name
+                        {
+                            offer.file_name.clone()
+                        } else {
+                            format!("{} — {}", offer.file_name, offer.relative_path)
+                        };
                         rows.push(uninstaller_row(
-                            &offer.file_name,
+                            &label,
                             index,
                             index == state.selected_offer,
                         ));
@@ -3045,6 +3062,7 @@ fn modal_status<'a>(state: &'a Silo) -> Element<'a, Message> {
             Some(Modal::CloseConfirmation) => {
                 "Minimising keeps the launcher and any running session alive."
             }
+            Some(Modal::PowerMenu) => "Choose Sleep, Shut down, or Quit SILO.",
             Some(Modal::SnapshotRestore) => {
                 "The library you have now is saved first, so this can be undone."
             }
@@ -3348,6 +3366,77 @@ struct NavLook {
     hovered: bool,
 }
 
+fn nav_power_item(
+    index: usize,
+    message: Message,
+    look: NavLook,
+    fade: f32,
+) -> Element<'static, Message> {
+    const POWER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg>"#;
+    let NavLook {
+        current,
+        focused,
+        hovered,
+    } = look;
+    let side = if focused { 26.0 * 1.06 } else { 26.0 };
+    let color = if current || focused || hovered {
+        Color {
+            a: fade,
+            ..live_accent()
+        }
+    } else {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.9 * fade)
+    };
+    let icon = button(
+        iced::widget::svg(iced::widget::svg::Handle::from_memory(POWER_SVG))
+            .width(Length::Fixed(side))
+            .height(Length::Fixed(side))
+            .style(move |_theme: &Theme, _status| iced::widget::svg::Style { color: Some(color) }),
+    )
+    .width(Length::Fixed(60.0))
+    .height(Length::Fixed(60.0))
+    .padding(0)
+    .on_press(message)
+    .style(move |_theme: &Theme, _status| button::Style {
+        background: None,
+        text_color: color,
+        border: Border::default(),
+        shadow: Shadow::default(),
+        snap: false,
+    });
+
+    let marked = current || focused;
+    let strip_opacity = if current { 1.0 } else { 0.55 } * fade;
+    let strip = container(Space::new())
+        .width(Length::Fixed(if marked { 26.0 } else { 0.0 }))
+        .height(Length::Fixed(2.0))
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(Color {
+                a: strip_opacity,
+                ..live_accent()
+            })),
+            ..container::Style::default()
+        });
+    let bar = container(strip)
+        .width(Length::Fixed(60.0))
+        .height(Length::Fixed(60.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::End)
+        .padding(Padding {
+            bottom: 2.0,
+            ..Padding::ZERO
+        });
+    let item = Stack::new()
+        .push(icon)
+        .push(bar)
+        .width(Length::Fixed(60.0))
+        .height(Length::Fixed(60.0));
+    iced::widget::mouse_area(item)
+        .on_enter(Message::NavHover(Some(index)))
+        .on_exit(Message::NavHover(None))
+        .into()
+}
+
 fn nav_item(
     index: usize,
     handle: image::Handle,
@@ -3547,6 +3636,17 @@ fn topnav(state: &Silo, viewport: iced::Size) -> Element<'_, Message> {
             current: active == NavItem::Settings,
             focused: state.nav_focus() == Some(3),
             hovered: state.nav_hover() == Some(3),
+        },
+        fade,
+    ));
+    items.push(nav_divider(fade));
+    items.push(nav_power_item(
+        4,
+        Message::OpenPowerMenu,
+        NavLook {
+            current: false,
+            focused: state.nav_focus() == Some(4),
+            hovered: state.nav_hover() == Some(4),
         },
         fade,
     ));

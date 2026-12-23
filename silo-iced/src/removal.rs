@@ -66,6 +66,7 @@ pub fn discover_uninstallers(root: &Path, game_id: &str, games: &[Game]) -> iced
                         .map(|offer| UninstallerView {
                             candidate_id: offer.candidate_id,
                             file_name: offer.file_name,
+                            relative_path: offer.relative_path,
                         })
                         .collect::<Vec<_>>()
                 })

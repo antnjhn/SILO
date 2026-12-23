@@ -337,18 +337,40 @@ pub fn session_when(value: &str) -> String {
     }
 }
 
-/// `fmtDate`: Today / Yesterday / Nd ago / Nw ago / "24 Nov".
+/// `fmtDate`: Just now / X min(s) ago / X hour(s) ago / Yesterday / Nd ago / Nw ago / "24 Nov".
 pub fn relative_date(value: Option<&str>) -> String {
+    relative_date_at(value, chrono::Local::now())
+}
+
+pub fn relative_date_at(value: Option<&str>, now: chrono::DateTime<chrono::Local>) -> String {
     let Some(value) = value else {
         return "Never".to_string();
     };
     let Some(date) = parse_session_date(value) else {
         return "Never".to_string();
     };
-    let days = (today() - date.date_naive()).num_days();
-    if days <= 0 {
-        "Today".to_string()
-    } else if days == 1 {
+    let elapsed_secs = (now - date).num_seconds().max(0);
+    let mins = elapsed_secs / 60;
+    if mins < 1 {
+        return "Just now".to_string();
+    }
+    if mins < 60 {
+        return if mins == 1 {
+            "1 min ago".to_string()
+        } else {
+            format!("{mins} mins ago")
+        };
+    }
+    let hours = elapsed_secs / 3600;
+    if hours < 24 {
+        return if hours == 1 {
+            "1 hour ago".to_string()
+        } else {
+            format!("{hours} hours ago")
+        };
+    }
+    let days = elapsed_secs / 86_400;
+    if days == 1 {
         "Yesterday".to_string()
     } else if days < 7 {
         format!("{days}d ago")
@@ -363,6 +385,22 @@ pub fn relative_date(value: Option<&str>) -> String {
 mod tests {
     use super::*;
     use silo_core::DurationKind;
+
+    #[test]
+    fn relative_date_formats_minutes_and_hours() {
+        let now = chrono::Local::now();
+        let ago = |secs: i64| (now - chrono::Duration::seconds(secs)).to_rfc3339();
+        assert_eq!(relative_date_at(None, now), "Never");
+        assert_eq!(relative_date_at(Some("bad"), now), "Never");
+        assert_eq!(relative_date_at(Some(&ago(15)), now), "Just now");
+        assert_eq!(relative_date_at(Some(&ago(60)), now), "1 min ago");
+        assert_eq!(relative_date_at(Some(&ago(20 * 60)), now), "20 mins ago");
+        assert_eq!(relative_date_at(Some(&ago(3600)), now), "1 hour ago");
+        assert_eq!(relative_date_at(Some(&ago(5 * 3600)), now), "5 hours ago");
+        assert_eq!(relative_date_at(Some(&ago(26 * 3600)), now), "Yesterday");
+        assert_eq!(relative_date_at(Some(&ago(3 * 86_400)), now), "3d ago");
+        assert_eq!(relative_date_at(Some(&ago(14 * 86_400)), now), "2w ago");
+    }
 
     fn row(game_id: &str, started_at: &str, minutes: u32) -> HistoryRow {
         HistoryRow {
