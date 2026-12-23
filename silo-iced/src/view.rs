@@ -795,13 +795,15 @@ const ONBOARD_BTN_PLAIN: OnboardButtonLook = OnboardButtonLook {
 /// `.ob-btn--ghost`: transparent fill, `#2E2F38` border, `#C9C9D3` text.
 /// iced's 13px glyphs peak above their nominal colour (TEXT 237 reads 245),
 /// so the text is 191, 191, 201 to capture at the reference's (200, 200, 210).
-/// iced anti-aliases the 1px border: at nominal 52, 53, 63 the side columns
-/// read (45, 46, 55) but the top and bottom edges sit on a half pixel and
-/// split over two rows, peaking at (40, 40, 49) and (41, 41, 50). No single
-/// value makes both read 46, 47, 56, so the sides are kept at the reference.
+/// The border is the reference value 46, 47, 56 itself. An earlier nominal of
+/// 52, 53, 63 came from reading the 1536x864 capture, which scales the 1920
+/// screen down and spreads a 1.25px stroke (peaks about 0.8 of the colour).
+/// At native 1920x1080 the stroke's full pixels read the nominal exactly: the
+/// reference at Chrome scale 1.25 reads (46, 47, 56) there and the shell read
+/// (52, 53, 63), 6 too bright.
 const ONBOARD_BTN_GHOST: OnboardButtonLook = OnboardButtonLook {
     fill: None,
-    border: Color::from_rgb8(52, 53, 63),
+    border: Color::from_rgb8(46, 47, 56),
     text: Color::from_rgb8(191, 191, 201),
 };
 
