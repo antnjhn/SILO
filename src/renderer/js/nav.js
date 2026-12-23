@@ -27,6 +27,7 @@ let idleTimer = null;
 let pointerInside = false;
 let focusInside = false;
 let revealed = false;
+let settingsNavPinned = false;
 /* With no games saved there is nothing to look at and the bar is the only way
    into the app, so it stays on screen instead of timing out. The first game
    added releases it back to the ordinary reveal-on-approach behaviour. */
@@ -77,7 +78,7 @@ export function revealNav() {
 export function hideNav() {
   const nav = navEl();
   if (!nav) return;
-  if (pinned) return;
+  if (pinned || settingsNavPinned) return;
   // Never hide while the pointer or the keyboard focus is on the bar, while
   // a search is open, or while a full-screen overlay is up.
   if (pointerInside || focusInside) return;
@@ -94,6 +95,13 @@ export function hideNav() {
    focus goes, so every hide path agrees. */
 export function hideNavNow() {
   const nav = navEl();
+  if (settingsNavPinned) {
+    clearTimeout(idleTimer);
+    releaseNavKeyboard();
+    focusInside = false;
+    restoreFocusFromNav();
+    return;
+  }
   if (pinned) {
     clearTimeout(idleTimer);
     return;
@@ -276,6 +284,13 @@ export function releaseNavKeyboard() {
 
 function syncActiveNav() {
   const page = currentPage();
+  if (page === 'settings' && !settingsNavPinned) {
+    settingsNavPinned = true;
+    revealNav();
+  } else if (page !== 'settings' && settingsNavPinned) {
+    settingsNavPinned = false;
+    scheduleHide();
+  }
   // Opening Settings or Statistics drops the hover blur: their panels must
   // stay sharp, and the pointer may already be over a nav icon.
   if (navBlurBlocked()) setNavBlur(false);
@@ -317,7 +332,6 @@ export function initNav() {
   const cancelShutdown = () => {
     cancelAnimationFrame(shutdownFrame); shutdownFrame = 0; shutdownSource = null;
     shutdown?.style.setProperty('--hold-progress', '0');
-    if (shutdown) shutdown.querySelector('.close-choice-desc').textContent = 'Turns off this PC immediately';
   };
   const startShutdown = (source) => {
     if (shutdownSource || powerBusy || powerOverlay?.classList.contains('hidden') || document.activeElement !== shutdown) return;

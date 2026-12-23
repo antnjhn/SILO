@@ -12,7 +12,7 @@ use std::time::Duration;
 /// SILO's released version lives in `src-tauri/tauri.conf.json`; the native
 /// frontend ships as the same application, so it reports the same number. A test
 /// below pins the value so a release bump cannot silently leave it behind.
-pub const APP_VERSION: &str = "0.5.5";
+pub const APP_VERSION: &str = "0.5.6";
 
 /// Where the release notes and downloads live.
 pub const RELEASES_URL: &str = "https://github.com/antnjhn/SILO/releases";

@@ -153,6 +153,64 @@ pub fn restore(root: &Path, name: &str) -> Result<usize, String> {
     Ok(games.len())
 }
 
+/// Restore only missing entries, keeping a permanent copy outside hourly rotation.
+pub fn restore_missing(root: &Path, name: &str) -> Result<usize, String> {
+    use silo_core::persistence::{DataBackend, WRITE_LOCK_WAIT};
+    use std::io::Write;
+
+    let name = name.trim();
+    if !rules::is_snapshot_name(name) {
+        return Err("That is not a library snapshot.".into());
+    }
+    let text = fs::read_to_string(folder(root).join(name))
+        .map_err(|_| "That snapshot is no longer there.".to_string())?;
+    let mut snapshot = silo_core::library::parse_library_json(&text)
+        .map_err(|_| "That snapshot cannot be read.".to_string())?;
+    if snapshot.is_empty() {
+        return Err("That snapshot holds no games, so nothing was restored.".into());
+    }
+    for game in &mut snapshot {
+        game.is_installed = Some(
+            game.exe_path
+                .as_ref()
+                .is_some_and(|path| Path::new(path).exists()),
+        );
+    }
+
+    let backend = DirectoryBackend::new(root);
+    let _lock = backend.lock(WRITE_LOCK_WAIT).map_err(|e| e.to_string())?;
+    let mut current = load_games(&backend).map_err(|e| e.to_string())?;
+    let original = backend
+        .read("games.json")
+        .map_err(|e| e.to_string())?
+        .unwrap_or(silo_core::library_write::document_bytes(&current).map_err(|e| e.to_string())?);
+    let added = rules::add_missing_games(&mut current, snapshot);
+    if added == 0 {
+        return Ok(0);
+    }
+
+    let backup_dir = root.join("library-restore-backups");
+    fs::create_dir_all(&backup_dir).map_err(|e| format!("Could not save the safety copy: {e}"))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let backup_path = backup_dir.join(format!(
+        "before-restore-{stamp}-{}.json",
+        std::process::id()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(backup_path)
+        .map_err(|e| format!("Could not save the safety copy: {e}"))?;
+    file.write_all(&original)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("Could not save the safety copy: {e}"))?;
+    save_games(&backend, &current).map_err(|e| e.to_string())?;
+    Ok(added)
+}
+
 /// How long a snapshot stays fresh, re-exported for the tests.
 pub const MIN_GAP: Duration = Duration::from_secs(rules::MIN_GAP_SECONDS as u64);
 
@@ -247,6 +305,43 @@ mod tests {
         let root = root("traversal");
         assert!(restore(&root, "../games.json").is_err());
         assert!(restore(&root, "library-backups/library-x.json").is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn protected_restore_adds_only_missing_and_keeps_a_safety_copy() {
+        let root = root("protected");
+        write_library(&root, &[("a", "Old name"), ("b", "Two")]);
+        rotate(&root);
+        let snapshot = list(&root)[0].name.clone();
+        write_library(&root, &[("a", "Current name"), ("c", "Three")]);
+        let before = fs::read(root.join("games.json")).unwrap();
+        assert_eq!(restore_missing(&root, &snapshot).unwrap(), 1);
+        let games = load_games(&DirectoryBackend::new(&root)).unwrap();
+        assert_eq!(games.len(), 3);
+        assert_eq!(games[0].name, "Current name");
+        let backup = fs::read_dir(root.join("library-restore-backups"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read(backup).unwrap(), before);
+        assert_eq!(restore_missing(&root, &snapshot).unwrap(), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn protected_restore_refuses_to_write_when_safety_copy_fails() {
+        let root = root("protected-failure");
+        write_library(&root, &[("a", "One")]);
+        rotate(&root);
+        let snapshot = list(&root)[0].name.clone();
+        write_library(&root, &[("b", "Two")]);
+        let before = fs::read(root.join("games.json")).unwrap();
+        fs::write(root.join("library-restore-backups"), b"not a directory").unwrap();
+        assert!(restore_missing(&root, &snapshot).is_err());
+        assert_eq!(fs::read(root.join("games.json")).unwrap(), before);
         let _ = fs::remove_dir_all(&root);
     }
 }

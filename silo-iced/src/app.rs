@@ -8863,7 +8863,7 @@ mod tests {
         std::mem::drop(silo.update(Message::UpdateChecked(Ok(None))));
         assert_eq!(
             silo.settings().status.as_deref(),
-            Some("You are on 0.5.5."),
+            Some("You are on 0.5.6."),
             "the reference reports the running version"
         );
         assert_eq!(silo.modal_count(), 0, "nothing to say, so no dialog");

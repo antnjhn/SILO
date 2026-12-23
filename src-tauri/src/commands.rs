@@ -100,6 +100,7 @@ pub struct LibrarySnapshot {
 
 /// A snapshot name is a bare file name: the renderer never gets to name a path,
 /// so a restore cannot reach outside the snapshots folder.
+#[cfg(test)]
 fn is_snapshot_name(name: &str) -> bool {
     !name.is_empty()
         && Path::new(name).file_name().and_then(|part| part.to_str()) == Some(name)
@@ -149,30 +150,16 @@ pub fn list_library_snapshots(app: AppHandle) -> Vec<LibrarySnapshot> {
     snapshots.into_iter().map(|(_, snapshot)| snapshot).collect()
 }
 
-/// Puts one snapshot back. The library it replaces is written the normal way,
-/// so the current contents become the newest `.bak` and a fresh snapshot before
-/// anything changes: restoring the wrong copy is itself undoable.
+/// Add missing games from a snapshot after saving a permanent safety copy.
 #[tauri::command]
 pub fn restore_library_snapshot(app: AppHandle, name: String) -> Result<usize, String> {
-    let clean = name.trim();
-    if !is_snapshot_name(clean) {
-        return Err("That is not a library snapshot.".to_string());
-    }
-    let dir = library_snapshots_dir(&app).ok_or("The library folder is unavailable.")?;
-    let mut games = read_snapshot(&dir, clean)?;
-    // Install state is checked against this machine, not restored from the day
-    // the copy was taken: a snapshot from before an uninstall would otherwise
-    // bring back a tile that claims to be installed.
-    for game in &mut games {
-        game.is_installed = Some(game.exe_path.as_ref().is_some_and(|path| Path::new(path).exists()));
-    }
-    let count = games.len();
-    save_games_atomic(&app, &games)?;
-    Ok(count)
+    let paths = crate::data_paths::data_paths(&app);
+    silo_platform::library_snapshots::restore_missing(paths.root(), &name)
 }
 
 /// Reads one snapshot out of its folder. Kept apart from the command so the
 /// refusal cases can be tested without an app handle or a real library.
+#[cfg(test)]
 fn read_snapshot(dir: &Path, name: &str) -> Result<Vec<Game>, String> {
     if !is_snapshot_name(name) {
         return Err("That is not a library snapshot.".to_string());

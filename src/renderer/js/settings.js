@@ -6,8 +6,13 @@ import { showPage } from './pages.js';
 import { listen } from './api.js';
 import { setScreensaverPreferences } from './screensaver.js';
 
+function syncScreensaverControls() {
+  document.getElementById('screensaver-minutes').disabled = !document.getElementById('screensaver-enabled').checked;
+}
+
 for (const id of ['screensaver-enabled', 'screensaver-minutes']) {
   document.getElementById(id)?.addEventListener('change', async () => {
+    syncScreensaverControls();
     const prefs = {
       screensaverEnabled: document.getElementById('screensaver-enabled').checked,
       screensaverMinutes: Number(document.getElementById('screensaver-minutes').value),
@@ -21,6 +26,7 @@ for (const id of ['screensaver-enabled', 'screensaver-minutes']) {
       if (saved) {
         document.getElementById('screensaver-enabled').checked = saved.screensaverEnabled !== false;
         document.getElementById('screensaver-minutes').value = String(saved.screensaverMinutes || 2.5);
+        syncScreensaverControls();
       }
     }
   });
@@ -47,6 +53,7 @@ async function openSettingsModal() {
     cachedSettings = s;
     document.getElementById('screensaver-enabled').checked = s.screensaverEnabled !== false;
     document.getElementById('screensaver-minutes').value = String(s.screensaverMinutes || 2.5);
+    syncScreensaverControls();
     setShowGameTitles(!!s.showGameTitles);
     document.getElementById('input-sgdb-key').value = s.sgdbApiKey || '';
     const closeBehaviourIds = { askEveryTime: 'ask', minimiseToTray: 'tray', exitApplication: 'exit' };
@@ -128,7 +135,8 @@ async function refreshArtStatus() {
   text.textContent = status.hasKey
     ? `${status.missing} of ${status.total} games still need artwork.`
     : `${status.missing} of ${status.total} games need artwork. Add a key to fetch it.`;
-  retry.hidden = !status.hasKey;
+  retry.hidden = false;
+  retry.disabled = !status.hasKey;
 }
 
 document.getElementById('btn-restore-snapshot')?.addEventListener('click', async () => {
@@ -139,7 +147,7 @@ document.getElementById('btn-restore-snapshot')?.addEventListener('click', async
   const label = select.options[select.selectedIndex]?.textContent || name;
   const { ask } = window.__TAURI__.dialog;
   const yes = await ask(
-    `Restore the library from ${label}? The library you have now is saved first, so this can be undone.`,
+    `Restore missing games from the snapshot dated ${label}? A permanent copy of your current library will be saved first. Existing games will be kept.`,
     { title: 'Restore library', kind: 'warning' },
   );
   if (!yes) return;
@@ -148,7 +156,7 @@ document.getElementById('btn-restore-snapshot')?.addEventListener('click', async
     const count = await window.vault.restoreLibrarySnapshot(name);
     setAllGames(await window.vault.getGames());
     applyCategoryFilter(false);
-    showToast('success', 'Library Restored', `${count} game${count === 1 ? '' : 's'} restored.`);
+    showToast('success', 'Library Restored', `${count} missing game${count === 1 ? '' : 's'} added.`);
   } catch (err) {
     showToast('error', 'Restore Failed', err);
   } finally {

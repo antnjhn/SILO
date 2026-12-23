@@ -490,12 +490,14 @@
         <div class="page-body settings-body" data-scroll>
           <div class="set-list">
               <div class="set-item">
-                <div class="set-copy"><div class="set-title">Idle screensaver</div><p class="set-desc">Show game artwork when SILO is idle.</p></div>
-                <label class="settings-toggle-row"><input id="screensaver-enabled" type="checkbox" checked /> Enabled</label>
+                <label class="settings-toggle-row" for="screensaver-enabled">
+                  <span class="toggle-copy"><span class="toggle-title">Idle screensaver</span><span class="toggle-sub">Show game artwork when SILO is idle.</span></span>
+                  <span class="toggle-track"><input id="screensaver-enabled" type="checkbox" checked /><span class="toggle-thumb"></span></span>
+                </label>
               </div>
               <div class="set-item">
-                <label for="screensaver-minutes" class="set-title">Screensaver delay</label>
-                <select id="screensaver-minutes" class="settings-input" style="width:auto">
+                <div class="set-copy"><label for="screensaver-minutes" class="toggle-title">Screensaver delay</label><p class="set-desc">Time without input before it starts.</p></div>
+                <select id="screensaver-minutes" class="settings-input">
                   <option value="1">1 minute</option><option value="2.5" selected>2.5 minutes</option>
                   <option value="5">5 minutes</option><option value="10">10 minutes</option>
                 </select>
@@ -614,7 +616,7 @@
             <div class="set-group-title">Advanced</div>
             <div class="set-nav-list">
               <button type="button" id="btn-backup-manager" class="set-nav">
-                <span>Backup Manager</span>
+                <span>Backup manager</span>
                 <svg class="set-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6" /></svg>
               </button>
               <div class="set-item set-item-stack snapshot-block" id="snapshot-block">
@@ -626,11 +628,11 @@
                 </div>
               </div>
               <button type="button" id="btn-open-logs" class="set-nav">
-                <span>Open Logs Folder</span>
+                <span>Open logs folder</span>
                 <svg class="set-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6" /></svg>
               </button>
               <button type="button" id="btn-check-updates" class="set-nav">
-                <span>Check for Updates</span>
+                <span>Check for updates</span>
                 <svg class="set-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6" /></svg>
               </button>
 
@@ -644,7 +646,7 @@
               <img class="set-app-icon" src="assets/icon.png" alt="" />
               <div class="set-app-text">
                 <div class="set-app-name">SILO</div>
-                <div class="set-app-version">Version 0.5.5</div>
+                <div class="set-app-version">Version 0.5.6</div>
               </div>
             </div>
             <p class="set-app-tag">Every game. Its own place.</p>
@@ -854,7 +856,7 @@
             </button>
             <button type="button" id="btn-power-shutdown" class="close-choice-btn power-choice-btn power-choice-btn-danger">
               <span class="power-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v9M7 6a9 9 0 1 0 10 0"/></svg></span><span><span class="close-choice-title">Shut down</span>
-              <span class="close-choice-desc">Turns off this PC immediately</span></span>
+              <span class="close-choice-desc">Hold to turn off this PC</span></span>
             </button>
             <button type="button" id="btn-power-quit" class="close-choice-btn power-choice-btn">
               <span class="power-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 4H5v16h5m4-12 5 4-5 4m-5-4h10"/></svg></span><span><span class="close-choice-title">Quit SILO</span>

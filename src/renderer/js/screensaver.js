@@ -22,7 +22,7 @@ export function initScreensaver() {
   const battery = root.querySelector('.saver-battery');
   let enabled = true, minutes = 2.5, lastInput = performance.now();
   let visible = false, dismissing = false, generation = 0, front = 0, order = [], cursor = 0;
-  let cycleTimer = 0, hideTimer = 0, clockTimer = 0, pollTimer = 0, disposed = false;
+  let cycleTimer = 0, hideTimer = 0, clockTimer = 0, batteryTimer = 0, pollTimer = 0, disposed = false;
   let checking = false, padBlocked = false, pointerBlocked = false;
   const keysBlocked = new Set();
   const animations = new Set();
@@ -34,15 +34,14 @@ export function initScreensaver() {
     time.textContent = now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     date.textContent = now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   }
-  let batteryObject;
-  const updateBattery = () => {
-    battery.hidden = !batteryObject || !Number.isFinite(batteryObject.level);
-    if (!battery.hidden) battery.textContent = `Battery ${Math.round(batteryObject.level * 100)}%`;
-  };
-  navigator.getBattery?.().then(b => {
-    if (disposed) return;
-    batteryObject = b; b.addEventListener('levelchange', updateBattery); updateBattery();
-  }).catch(() => {});
+  async function updateBattery() {
+    try {
+      const percent = await window.__TAURI__.core.invoke('get_battery_percent');
+      if (disposed || !visible) return;
+      battery.hidden = !Number.isInteger(percent) || percent < 0 || percent > 100;
+      if (!battery.hidden) battery.textContent = `Battery ${percent}%`;
+    } catch { battery.hidden = true; }
+  }
   function clearLayer(layer) {
     layer.getAnimations({ subtree: true }).forEach(a => a.cancel());
     layer.replaceChildren(); layer.style.opacity = '0';
@@ -52,7 +51,7 @@ export function initScreensaver() {
     if (!visible && !immediate) return;
     visible = false; generation++; reset();
     dismissing = !immediate;
-    clearTimeout(cycleTimer); clearTimeout(hideTimer); clearInterval(clockTimer);
+    clearTimeout(cycleTimer); clearTimeout(hideTimer); clearInterval(clockTimer); clearInterval(batteryTimer);
     fadeTimers.forEach(clearTimeout); fadeTimers.clear();
     root.classList.remove('shown');
     const finish = () => {
@@ -115,6 +114,8 @@ export function initScreensaver() {
     clearTimeout(hideTimer); layers.forEach(clearLayer);
     mount(layers[0], first); layers[0].style.opacity = '1';
     root.hidden = false; visible = true; updateClock();
+    battery.hidden = true; updateBattery();
+    batteryTimer = setInterval(updateBattery, 60000);
     clockTimer = setInterval(updateClock, 1000);
     requestAnimationFrame(() => { if (visible && token === generation) root.classList.add('shown'); });
     if (first && order.length > 1) scheduleNext(token);
@@ -180,7 +181,6 @@ export function initScreensaver() {
     disposed = true; generation++; hide(true); clearInterval(pollTimer);
     events.forEach(e => window.removeEventListener(e, input, true));
     window.removeEventListener('blur', onBlur); document.removeEventListener('visibilitychange', onBlur);
-    batteryObject?.removeEventListener('levelchange', updateBattery);
   };
   window.addEventListener('pagehide', dispose, { once: true });
   return {

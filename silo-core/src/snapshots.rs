@@ -62,6 +62,35 @@ pub fn snapshot_name(timestamp: &str) -> String {
     format!("{SNAPSHOT_PREFIX}{timestamp}{SNAPSHOT_SUFFIX}")
 }
 
+/// Add snapshot entries absent from the live library, preserving existing records.
+pub fn add_missing_games(live: &mut Vec<crate::Game>, snapshot: Vec<crate::Game>) -> usize {
+    fn executable_key(path: &str) -> String {
+        path.trim()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase()
+    }
+    let mut added = 0;
+    for game in snapshot {
+        let path = game
+            .exe_path
+            .as_deref()
+            .map(executable_key)
+            .filter(|p| !p.is_empty());
+        let exists = live.iter().any(|existing| {
+            existing.id == game.id
+                || path.as_ref().is_some_and(|path| {
+                    existing.exe_path.as_deref().map(executable_key).as_ref() == Some(path)
+                })
+        });
+        if !exists {
+            live.push(game);
+            added += 1;
+        }
+    }
+    added
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

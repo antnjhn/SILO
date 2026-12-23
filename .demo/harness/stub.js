@@ -82,7 +82,7 @@
     get_game_backups: () => [],
     list_library_snapshots: () => [],
     verify_save_backups: () => ({ ok: true, checked: 0, failures: [] }),
-    check_for_update: () => ({ available: false, current: '0.5.5', latest: '0.5.5' }),
+    check_for_update: () => ({ available: false, current: '0.5.6', latest: '0.5.6' }),
     validate_sgdb_key: () => true,
     survey_save_folders: () => ({ folders: [] }),
     update_game: () => GAMES[0],
@@ -103,7 +103,7 @@
     core: { invoke, convertFileSrc: (p) => p, transformCallback: (cb) => cb },
     event: { listen: () => Promise.resolve(() => {}), emit: () => Promise.resolve() },
     window: { getCurrentWindow: () => ({}) },
-    app: { getVersion: () => Promise.resolve('0.5.5') },
+    app: { getVersion: () => Promise.resolve('0.5.6') },
   };
 
   /* ── A single virtual pad so the real poll loop drives the real mapping ── */
