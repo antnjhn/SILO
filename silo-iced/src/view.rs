@@ -8863,6 +8863,7 @@ fn favourite_button(state: &Silo) -> Element<'static, Message> {
 /// The delete mark and its four inward-pointing arrowheads.
 struct DeleteMark {
     ink: Color,
+    focused: bool,
 }
 
 impl<Message> iced::widget::canvas::Program<Message> for DeleteMark {
@@ -8874,16 +8875,18 @@ impl<Message> iced::widget::canvas::Program<Message> for DeleteMark {
         renderer: &iced::Renderer,
         _theme: &Theme,
         bounds: iced::Rectangle,
-        _cursor: iced::mouse::Cursor,
+        cursor: iced::mouse::Cursor,
     ) -> Vec<iced::widget::canvas::Geometry> {
         use iced::widget::canvas::{Frame, Path, Stroke};
         let mut frame = Frame::new(renderer, bounds.size());
-        let point = |x, y| iced::Point::new(x, y);
+        let active = self.focused || cursor.position_in(bounds).is_some();
+        let point = |x: f32, y: f32| iced::Point::new(x + 12.0, y + 12.0);
+        let inset = if active { 5.0 } else { 8.0 };
         let cross = Path::new(|path| {
-            path.move_to(point(8.0, 8.0));
-            path.line_to(point(24.0, 24.0));
-            path.move_to(point(24.0, 8.0));
-            path.line_to(point(8.0, 24.0));
+            path.move_to(point(inset, inset));
+            path.line_to(point(32.0 - inset, 32.0 - inset));
+            path.move_to(point(32.0 - inset, inset));
+            path.line_to(point(inset, 32.0 - inset));
         });
         frame.stroke(
             &cross,
@@ -8913,11 +8916,9 @@ fn delete_button(state: &Silo) -> Element<'static, Message> {
     let focused = state.dock_focused() && state.dock_action() == DockAction::Delete;
     button(
         container(
-            iced::widget::canvas::Canvas::new(DeleteMark {
-                ink: if focused { accent_ink() } else { TEXT },
-            })
-            .width(Length::Fixed(32.0))
-            .height(Length::Fixed(32.0)),
+            iced::widget::canvas::Canvas::new(DeleteMark { ink: TEXT, focused })
+                .width(Length::Fixed(56.0))
+                .height(Length::Fixed(56.0)),
         )
         .width(Length::Fill)
         .height(Length::Fill)
@@ -8931,14 +8932,12 @@ fn delete_button(state: &Silo) -> Element<'static, Message> {
     .style(move |_theme: &Theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(Background::Color(if focused {
-                live_accent()
-            } else if hovered {
+            background: Some(Background::Color(if hovered {
                 DOCK_HOVER
             } else {
                 DOCK_SURFACE
             })),
-            text_color: if focused { accent_ink() } else { TEXT },
+            text_color: TEXT,
             border: Border {
                 color: if focused { live_accent() } else { HAIRLINE },
                 width: 1.0,
