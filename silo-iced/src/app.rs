@@ -3829,7 +3829,17 @@ impl Silo {
         {
             return false;
         }
-        self.onboarding = Some(crate::onboarding::OnboardingState::new());
+        let mut state = crate::onboarding::OnboardingState::new();
+        // `SILO_PROBE_ONBOARD_STEP=2|3|4` opens the setup already on that step,
+        // so a capture can show a step the harness cannot reach with a click.
+        // It is read from the environment and does nothing in normal use.
+        if let Ok(value) = std::env::var("SILO_PROBE_ONBOARD_STEP")
+            && let Ok(number) = value.parse::<usize>()
+            && (2..=crate::onboarding::STEPS_COUNT).contains(&number)
+        {
+            state.step = number - 1;
+        }
+        self.onboarding = Some(state);
         true
     }
 
