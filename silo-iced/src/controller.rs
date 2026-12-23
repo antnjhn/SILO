@@ -144,9 +144,9 @@ pub fn action_for_button(button: Button) -> Option<UiAction> {
     match button {
         Button::South => Some(UiAction::Select),
         Button::East => Some(UiAction::Back),
-        // gilrs names the bumpers "triggers": `LeftTrigger` is LB. The reference
-        // binds LB to the category wheel, the same action as C and LEFT.
-        Button::LeftTrigger => Some(UiAction::OpenCategories),
+        // The reference uses LB contextually: it walks backward through the
+        // top bar when that bar owns focus, otherwise it opens categories.
+        Button::LeftTrigger => Some(UiAction::FocusPreviousNav),
         // The reference uses the right shoulder for `moveNavFocus(1)`: it
         // walks the bar's four items, it does not change the game.
         Button::RightTrigger => Some(UiAction::FocusNextNav),
@@ -845,7 +845,7 @@ mod tests {
         assert_eq!(action_for_button(Button::East), Some(UiAction::Back));
         assert_eq!(
             action_for_button(Button::LeftTrigger),
-            Some(UiAction::OpenCategories)
+            Some(UiAction::FocusPreviousNav)
         );
         assert_eq!(
             action_for_button(Button::RightTrigger),

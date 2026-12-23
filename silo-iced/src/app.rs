@@ -2968,6 +2968,12 @@ impl Silo {
             // its rows are the only focusable controls there.
             UiAction::OpenSettings => return self.open_settings(),
             UiAction::OpenCategories => return self.open_categories(),
+            UiAction::FocusPreviousNav => {
+                if self.topnav.is_open() {
+                    return self.focus_bar(-1);
+                }
+                return self.open_categories();
+            }
             UiAction::FocusSearch => {
                 // The field lives in the bar, so the bar has to be on screen.
                 self.filter_open = false;

@@ -50,6 +50,8 @@ pub enum UiAction {
     NextGame,
     /// Move the focus one item along the top bar (the right shoulder).
     FocusNextNav,
+    /// Move the focus one item back along the top bar (the left shoulder).
+    FocusPreviousNav,
     PreviousGame,
     BeginDeleteHold,
     CancelDeleteHold,
