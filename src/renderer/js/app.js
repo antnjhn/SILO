@@ -32,6 +32,7 @@ import { initOnboarding } from './onboarding.js';
 import { initBackgroundMotion } from './background.js';
 import { initDisplayMonitoring } from './display.js';
 import { showPage, currentPage } from './pages.js';
+import { startScreensaver, setScreensaverPreferences } from './screensaver.js';
 import { rememberedGameId, rememberedPage } from './uistate.js';
 import {
   initNav, revealNavAndFocus, dismissNav, isNavRevealed,
@@ -40,6 +41,7 @@ import {
 
 /* ── Init ──────────────────────────────────────────────────────────────────*/
 async function init() {
+  startScreensaver();
   // Apply the motion override before anything measures or animates.
   document.body.classList.toggle('force-motion', forceMotion);
   syncMotionToggle();
@@ -47,6 +49,7 @@ async function init() {
   setAllGames(await window.vault.getGames());
   try {
     const s = await window.vault.getSettings();
+    setScreensaverPreferences(s);
     setShowGameTitles(!!s.showGameTitles);
   } catch (e) {
     setShowGameTitles(false);

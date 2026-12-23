@@ -14,6 +14,7 @@
 import { showAllGames } from './library.js';
 import { showPage, currentPage } from './pages.js';
 import { showToast } from './utils.js';
+import { games, selectedIndex } from './state.js';
 
 /* How close to the top edge the pointer has to come to reveal the bar. */
 const TOP_ZONE = 130;
@@ -311,13 +312,68 @@ export function initNav() {
 
   // Power menu: opens a focused overlay with Sleep, Shut down and Quit SILO.
   const powerOverlay = document.getElementById('power-overlay');
+  const shutdown = document.getElementById('btn-power-shutdown');
+  let shutdownFrame = 0, shutdownSource = null, powerBusy = false;
+  const cancelShutdown = () => {
+    cancelAnimationFrame(shutdownFrame); shutdownFrame = 0; shutdownSource = null;
+    shutdown?.style.setProperty('--hold-progress', '0');
+    if (shutdown) shutdown.querySelector('.close-choice-desc').textContent = 'Turns off this PC immediately';
+  };
+  const startShutdown = (source) => {
+    if (shutdownSource || powerBusy || powerOverlay?.classList.contains('hidden') || document.activeElement !== shutdown) return;
+    shutdownSource = source;
+    shutdown.querySelector('.close-choice-desc').textContent = 'Hold to turn off this PC';
+    const start = performance.now();
+    const tick = (now) => {
+      if (document.activeElement !== shutdown || powerOverlay.classList.contains('hidden') || !document.hasFocus()) return cancelShutdown();
+      const progress = Math.min(1, (now - start) / 1200);
+      shutdown.style.setProperty('--hold-progress', String(progress));
+      if (progress < 1) shutdownFrame = requestAnimationFrame(tick);
+      else {
+        cancelShutdown(); powerBusy = true; closePowerMenu();
+        window.vault.systemShutdown().catch(err => showToast('error', 'Shutdown Failed', String(err)))
+          .finally(() => { powerBusy = false; });
+      }
+    };
+    shutdownFrame = requestAnimationFrame(tick);
+  };
+  if (shutdown) {
+    shutdown._startGamepadHold = () => startShutdown('pad');
+    shutdown._resetGamepadHold = () => { if (shutdownSource === 'pad') cancelShutdown(); };
+    shutdown.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      shutdown.focus(); shutdown.setPointerCapture(e.pointerId); startShutdown('pointer');
+    });
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'])
+      shutdown.addEventListener(event, () => { if (shutdownSource === 'pointer') cancelShutdown(); });
+    shutdown.addEventListener('click', e => { e.preventDefault(); e.stopImmediatePropagation(); });
+    shutdown.addEventListener('blur', cancelShutdown);
+    window.addEventListener('blur', cancelShutdown);
+    window.addEventListener('keydown', e => {
+      if (powerOverlay.classList.contains('hidden')) return;
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+      if (document.activeElement === shutdown && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault(); e.stopImmediatePropagation(); startShutdown('key');
+      }
+    }, true);
+    window.addEventListener('keyup', e => {
+      if (shutdownSource === 'key' && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault(); e.stopImmediatePropagation(); cancelShutdown();
+      }
+    }, true);
+  }
   const openPowerMenu = () => {
     if (!powerOverlay) return;
+    const accent = games[selectedIndex]?.wallpaper
+      ? document.documentElement.style.getPropertyValue('--accent').trim() || '#c9d6ff'
+      : '#c9d6ff';
+    powerOverlay.style.setProperty('--power-accent', accent);
     hideNavNow();
     powerOverlay.classList.remove('hidden');
     requestAnimationFrame(() => document.getElementById('btn-power-sleep')?.focus({ preventScroll: true }));
   };
   const closePowerMenu = () => {
+    cancelShutdown();
     powerOverlay?.classList.add('hidden');
   };
   document.getElementById('btn-power')?.addEventListener('click', openPowerMenu);
@@ -329,12 +385,6 @@ export function initNav() {
     closePowerMenu();
     window.vault.systemSleep().catch((err) => {
       showToast('error', 'Sleep Failed', String(err));
-    });
-  });
-  document.getElementById('btn-power-shutdown')?.addEventListener('click', () => {
-    closePowerMenu();
-    window.vault.systemShutdown().catch((err) => {
-      showToast('error', 'Shutdown Failed', String(err));
     });
   });
   document.getElementById('btn-power-quit')?.addEventListener('click', () => {

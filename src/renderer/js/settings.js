@@ -4,6 +4,27 @@ import { showToast } from './utils.js';
 import { applyMotionPref, syncMotionToggle, setForceMotion, setDynamicAccent, syncDynamicAccentToggle, applyCategoryFilter } from './library.js';
 import { showPage } from './pages.js';
 import { listen } from './api.js';
+import { setScreensaverPreferences } from './screensaver.js';
+
+for (const id of ['screensaver-enabled', 'screensaver-minutes']) {
+  document.getElementById(id)?.addEventListener('change', async () => {
+    const prefs = {
+      screensaverEnabled: document.getElementById('screensaver-enabled').checked,
+      screensaverMinutes: Number(document.getElementById('screensaver-minutes').value),
+    };
+    try {
+      await window.vault.setSettings({ settings: prefs });
+      setScreensaverPreferences(prefs);
+    } catch (err) {
+      showToast('error', 'Save Failed', String(err));
+      const saved = await window.vault.getSettings().catch(() => null);
+      if (saved) {
+        document.getElementById('screensaver-enabled').checked = saved.screensaverEnabled !== false;
+        document.getElementById('screensaver-minutes').value = String(saved.screensaverMinutes || 2.5);
+      }
+    }
+  });
+}
 
 /* ── Settings & Backup ─────────────────────────────────────────────────────*/
 let cachedSettings = null;
@@ -24,6 +45,8 @@ async function openSettingsModal() {
   try {
     const s = await window.vault.getSettings();
     cachedSettings = s;
+    document.getElementById('screensaver-enabled').checked = s.screensaverEnabled !== false;
+    document.getElementById('screensaver-minutes').value = String(s.screensaverMinutes || 2.5);
     setShowGameTitles(!!s.showGameTitles);
     document.getElementById('input-sgdb-key').value = s.sgdbApiKey || '';
     const closeBehaviourIds = { askEveryTime: 'ask', minimiseToTray: 'tray', exitApplication: 'exit' };

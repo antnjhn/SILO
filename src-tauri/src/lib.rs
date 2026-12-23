@@ -79,6 +79,7 @@ pub fn run() {
             commands::window_close,
             commands::window_start_dragging,
             commands::quit_app,
+            commands::is_gaming_session_active,
             commands::system_sleep,
             commands::system_shutdown,
             commands::scan_folder,

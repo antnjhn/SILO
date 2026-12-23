@@ -3420,6 +3420,11 @@ pub fn quit_app(app: AppHandle) {
     crate::gaming_lifecycle::request_quit(&app, session_active);
 }
 
+#[tauri::command]
+pub fn is_gaming_session_active() -> bool {
+    crate::gaming_session_guard::session_is_active()
+}
+
 #[cfg(target_os = "windows")]
 #[link(name = "PowrProf")]
 extern "system" {

@@ -48,6 +48,10 @@ pub struct Settings {
     /// keeps the same flag in local storage.
     #[serde(rename = "onboardingDone")]
     pub onboarding_done: bool,
+    #[serde(rename = "screensaverEnabled")]
+    pub screensaver_enabled: bool,
+    #[serde(rename = "screensaverMinutes")]
+    pub screensaver_minutes: f32,
 }
 
 impl Default for Settings {
@@ -59,6 +63,8 @@ impl Default for Settings {
             gaming_mode_release_webview: true,
             close_behaviour: CloseBehaviour::default(),
             onboarding_done: false,
+            screensaver_enabled: true,
+            screensaver_minutes: 2.5,
         }
     }
 }
@@ -67,6 +73,9 @@ impl Settings {
     /// Trim an optional key and drop it when empty, so "no key" has one
     /// spelling in memory and on disk.
     pub fn normalize(&mut self) {
+        if ![1.0, 2.5, 5.0, 10.0].contains(&self.screensaver_minutes) {
+            self.screensaver_minutes = 2.5;
+        }
         self.sgdb_api_key = self
             .sgdb_api_key
             .as_deref()
@@ -253,6 +262,9 @@ mod tests {
             gaming_mode_release_webview: false,
             close_behaviour: CloseBehaviour::MinimiseToTray,
             onboarding_done: true,
+            screensaver_enabled: false,
+            screensaver_minutes: 5.0,
+            ..Settings::default()
         };
         save_settings(&backend, &settings).unwrap();
 
