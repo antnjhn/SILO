@@ -124,10 +124,6 @@ const LOGO_HEIGHT: f32 = 130.0;
 /// `#details-actions .action-bar .action-dock-btn` height.
 /// The bar the buttons sit in (`#details-actions > .action-bar`).
 /// `#details-stats` gap.
-/// Where the stage's column starts, measured from the playtime's: the
-/// reference draws the hidden sessions and last-played blocks' space. Fresh
-/// capture: playtime ink starts at 482, the stage value at 887.
-const STAT_COLUMN: f32 = 405.0;
 /// `--ink-shadow: 0 1px 12px rgba(0, 0, 0, 0.60)`. Iced has no text shadow, so
 /// the glyphs are drawn twice: one `rgba(0,0,0,0.60)` copy `INK_SHADOW_OFFSET`
 /// down, then the real text on top. The reference's 12px blur is approximated
@@ -1547,7 +1543,9 @@ fn backdrop_wash(viewport: iced::Size) -> Element<'static, Message> {
         .width(Length::Fixed(viewport.width))
         .height(Length::Fixed(viewport.height))
         .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.65))),
+            // CSS blends the wallpaper in sRGB. Iced's renderer blends in
+            // linear light, so 0.35 sRGB brightness needs about 0.90 opacity.
+            background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.90))),
             ..container::Style::default()
         });
 
@@ -8265,22 +8263,30 @@ fn details<'a>(state: &'a Silo, game: &'a Game, metrics: Metrics) -> Element<'a,
         let start = 0.060 * index as f32;
         ease_out_cubic(((state.hero() * 0.560 - start) / 0.460).clamp(0.0, 1.0))
     };
-    // The reference shows two groups at rest: the playtime and the stage. The
-    // sessions and last-played blocks are hidden there, and their columns stay
-    // where the four-column grid would have put them: the stage's ink starts
-    // 398px past the playtime's (483 and 881 in the capture).
-    let playtime = container(hover_stat(
-        crate::app::StatMetric::Playtime,
-        format::playtime(game.playtime_minutes),
-        "PLAYTIME",
-        block(0),
-    ))
-    .width(Length::Fixed(STAT_COLUMN))
-    .align_x(Alignment::Start);
-    let stats = row![playtime, stage_stat(game.stage().to_string(), block(2)),]
-        .spacing(0.0)
-        .align_y(Alignment::Start)
-        .width(Length::Fixed(metrics.details_width));
+    // Tauri shows all four values in a single row, with 56px between blocks.
+    let stats = row![
+        hover_stat(
+            crate::app::StatMetric::Playtime,
+            format::playtime(game.playtime_minutes),
+            "PLAYTIME",
+            block(0)
+        ),
+        hover_stat(
+            crate::app::StatMetric::Sessions,
+            game.session_count.to_string(),
+            "SESSIONS",
+            block(1)
+        ),
+        stat(
+            crate::stats::relative_date(game.last_played.as_deref()),
+            "LAST PLAYED",
+            block(2)
+        ),
+        stage_stat(game.stage().to_string(), block(3)),
+    ]
+    .spacing(56.0)
+    .align_y(Alignment::Start)
+    .width(Length::Fixed(metrics.details_width));
 
     // `#details-panel:not(.is-preview)`: `#details-content` gap 14px plus
     // `#details-actions` padding-top 10px, and `.controller-instructions`
@@ -8375,7 +8381,6 @@ fn stat(value: String, label: &'static str, enter: f32) -> Element<'static, Mess
         top: 12.0 * (1.0 - enter),
         ..Padding::ZERO
     })
-    .width(Length::FillPortion(1))
     .into()
 }
 
@@ -8754,13 +8759,30 @@ fn dock_button(action: DockAction, state: &Silo) -> Element<'static, Message> {
             .into(),
     };
 
-    button(content)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([0, 14])
-        .on_press(Message::Dock(index))
-        .style(move |_theme: &Theme, status| dock_style(focused, status, color))
-        .into()
+    button(
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding([0, 14])
+    .on_press(Message::Dock(index))
+    .style(move |_theme: &Theme, status| {
+        // The travelling layer supplies the focus fill inside the bar.
+        dock_style(
+            false,
+            if focused {
+                button::Status::Active
+            } else {
+                status
+            },
+            color,
+        )
+    })
+    .into()
 }
 
 /// The dock's part widths, for the accent layer's geometry in `app`.
@@ -9482,8 +9504,8 @@ mod tests {
             "logo, gap and details column need {used}px of {}",
             viewport.width
         );
-        // Two groups: the playtime's fixed column, then the stage beside it.
-        let stage = metrics.details_width - STAT_COLUMN;
+        // Reserve room for the four values and their three gaps.
+        let stage = metrics.details_width - 3.0 * 56.0 - 260.0;
         assert!(
             stage > 100.0,
             "the stage gets {stage}px past the playtime's column"
