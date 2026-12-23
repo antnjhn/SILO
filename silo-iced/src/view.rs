@@ -579,9 +579,14 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
                     );
                 }
             }
-            content.push(onboarding_button(
+            // `#ob-add-folder` is `class="ob-btn ob-btn--ghost"` (index.html:709 at
+            // 74984cf): ghost colours, weight 500, 12px padding as before.
+            content.push(onboarding_button_padded(
                 "+ Add folder",
                 Message::Onboarding(crate::app::OnboardingMessage::AddFolder),
+                12.0,
+                iced::font::Weight::Medium,
+                ONBOARD_BTN_GHOST,
             ));
         }
         Step::Artwork => {
