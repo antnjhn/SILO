@@ -97,7 +97,7 @@ pub fn monitor_session(
     #[cfg(windows)]
     let spawn_result = crate::game_launch::spawn_direct_game(&cfg.executable, &cfg.cwd, &spawn_args, true);
     #[cfg(not(windows))]
-    let spawn_result = crate::game_launch::spawn_direct_game(&cfg.executable, &cfg.cwd, &spawn_args);
+    let spawn_result = crate::game_launch::spawn_direct_game(&cfg.executable, &cfg.cwd, &spawn_args, false);
     let root = match spawn_result {
         Ok(crate::game_launch::DirectSpawnOutcome::Tracked(process)) => {
             on_spawn_confirmed(process.identity.pid);
