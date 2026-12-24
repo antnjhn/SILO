@@ -69,6 +69,12 @@ const ONBOARD_MUTED: Color = Color::from_rgb8(138, 138, 153);
 /// on the three lines, inside 3 of the reference; the paragraph's single
 /// brightest 12 pixels read (205, 205, 216).
 const ONBOARD_DESC: Color = Color::from_rgb8(190, 190, 200);
+/// `#A58BFF`: the onboarding key link `.ob-link` (style.css:6139-6148 at
+/// 74984cf), 13px weight 400, underlined (`text-underline-offset: 3px`,
+/// `text-decoration-thickness: 1px`). iced draws text above its nominal value,
+/// so the nominal is 159, 135, 248: captured (165, 139, 253) against the
+/// reference (165, 139, 255). The hover colour `#C9BFFF` (6149) is not drawn.
+const ONBOARD_LINK: Color = Color::from_rgb8(159, 135, 248);
 /// `#F2F2F5`: the onboarding title `.ob-title` (style.css:6026-6034 at
 /// 74984cf). A flat hex colour with no alpha. iced's glyph rasteriser at
 /// 28px draws about 30 above the nominal value: 242 captured at (255, 255,
@@ -598,10 +604,28 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
             ));
         }
         Step::Artwork => {
-            content.push(onboarding_button(
-                "Open steamgriddb.com → profile → API → Get a key ↗",
-                Message::Onboarding(crate::app::OnboardingMessage::OpenKeyPage),
-            ));
+            // `#ob-get-key` is `a.ob-link` (index.html:725-727 at 74984cf): a
+            // 13px weight 400 violet underlined text link, not a button
+            // (style.css:6139-6148). iced has no underlined text, so the bare
+            // text is clickable through a `mouse_area` and [`LinkLabel`] draws
+            // the 1px underline below it. The 40px wrapper keeps the queued
+            // field label's space, so the input, hint and action rows stay.
+            content.push(
+                container(LinkLabel::new(
+                    iced::widget::mouse_area(
+                        text("Open steamgriddb.com → profile → API → Get a key ↗")
+                            .size(13)
+                            .font(crate::ui_font(iced::font::Weight::Normal))
+                            .color(ONBOARD_LINK),
+                    )
+                    .on_press(Message::Onboarding(
+                        crate::app::OnboardingMessage::OpenKeyPage,
+                    )),
+                    ONBOARD_LINK,
+                ))
+                .height(Length::Fixed(40.0))
+                .into(),
+            );
             content.push(
                 iced::widget::text_input("Paste your key", &setup.key)
                     .id(iced::widget::Id::new("onboarding-key"))
@@ -873,6 +897,141 @@ fn onboarding_button_padded(
         ..button::Style::default()
     })
     .into()
+}
+
+/// `.ob-link`'s underline: iced `text` cannot draw one, so this wrapper lets
+/// the child (a `mouse_area` over the bare label) draw the text and paints a
+/// 1px line the width of the label, 1px below the text ink, as the reference
+/// does (`text-underline-offset: 3px`, off row 429 under ink rows 416..428).
+struct LinkLabel<'a, Message> {
+    child: Element<'a, Message>,
+    color: Color,
+}
+
+impl<'a, Message> LinkLabel<'a, Message> {
+    fn new(child: impl Into<Element<'a, Message>>, color: Color) -> Self {
+        Self {
+            child: child.into(),
+            color,
+        }
+    }
+}
+
+impl<Message> iced::advanced::Widget<Message, Theme, iced::Renderer> for LinkLabel<'_, Message> {
+    fn size(&self) -> iced::Size<iced::Length> {
+        self.child.as_widget().size()
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.child)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_ref(&self.child));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.child
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.child
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        self.child.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.child.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+        self.child.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+        let bounds = layout.bounds();
+        let left = bounds.x.round();
+        let right = (bounds.x + bounds.width).round();
+        let row = (bounds.y + 16.0).round();
+        let line = iced::advanced::renderer::Quad {
+            bounds: iced::Rectangle::new(
+                iced::Point::new(left, row),
+                iced::Size::new(right - left, 1.0),
+            ),
+            ..iced::advanced::renderer::Quad::default()
+        };
+        renderer.fill_quad(line, Background::Color(self.color));
+    }
+}
+
+impl<'a, Message: 'a> From<LinkLabel<'a, Message>> for Element<'a, Message> {
+    fn from(label: LinkLabel<'a, Message>) -> Self {
+        Element::new(label)
+    }
 }
 
 /// `#stat-popover`: a small card above the statistics with the metric's trend,
