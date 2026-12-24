@@ -69,6 +69,11 @@ const ONBOARD_MUTED: Color = Color::from_rgb8(138, 138, 153);
 /// on the three lines, inside 3 of the reference; the paragraph's single
 /// brightest 12 pixels read (205, 205, 216).
 const ONBOARD_DESC: Color = Color::from_rgb8(190, 190, 200);
+/// `#C9C9D3`: the onboarding field label `.ob-field-label` (style.css:6113-6119
+/// at 74984cf): 12px, weight 500, the same hex as `.ob-desc`. iced draws text
+/// above its nominal value, so the nominal sits below the reference's
+/// (201, 201, 211).
+const ONBOARD_LABEL: Color = Color::from_rgb8(190, 190, 200);
 /// `#A58BFF`: the onboarding key link `.ob-link` (style.css:6139-6148 at
 /// 74984cf), 13px weight 400, underlined (`text-underline-offset: 3px`,
 /// `text-decoration-thickness: 1px`). iced draws text above its nominal value,
@@ -608,8 +613,10 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
             // 13px weight 400 violet underlined text link, not a button
             // (style.css:6139-6148). iced has no underlined text, so the bare
             // text is clickable through a `mouse_area` and [`LinkLabel`] draws
-            // the 1px underline below it. The 40px wrapper keeps the queued
-            // field label's space, so the input, hint and action rows stay.
+            // the 1px underline below it. The container is 17px tall like the
+            // reference link box (DOM 411.9..428.9), so the link + 16px +
+            // label 15px + 8px budget is 56px, the space the link took before
+            // the label existed; input, hint, action and card rows stay put.
             content.push(
                 container(LinkLabel::new(
                     iced::widget::mouse_area(
@@ -623,21 +630,38 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
                     )),
                     ONBOARD_LINK,
                 ))
-                .height(Length::Fixed(40.0))
+                .height(Length::Fixed(17.0))
                 .into(),
             );
+            // `#ob-sgdb-key` sits in `label.ob-field` with its span
+            // `.ob-field-label` "SteamGridDB API key" (index.html:728-732 at
+            // 74984cf): 12px weight 500 `#C9C9D3`, `margin-bottom: 8px`, and
+            // `margin-top: 16px` on the field (style.css:6112-6119), which the
+            // content column's 16px spacing gives here. The label and the
+            // input share an 8px column so the input rows stay at 474..502.
             content.push(
-                iced::widget::text_input("Paste your key", &setup.key)
-                    .id(iced::widget::Id::new("onboarding-key"))
-                    .secure(true)
-                    .size(12)
-                    .padding(6)
-                    .on_input(|value| {
-                        Message::Onboarding(crate::app::OnboardingMessage::KeyChanged(value))
-                    })
-                    .on_submit(Message::Onboarding(crate::app::OnboardingMessage::SaveKey))
-                    .style(page_input_style)
-                    .into(),
+                iced::widget::column![
+                    text("SteamGridDB API key")
+                        .size(12)
+                        .font(crate::ui_font(iced::font::Weight::Medium))
+                        .color(ONBOARD_LABEL)
+                        // `.ob-field-label` has no `line-height`, so its box
+                        // is 15px tall (DOM 444.9..459.9); iced's default
+                        // 1.3em would be 15.6 and grow the card by 0.5px.
+                        .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(15.0))),
+                    iced::widget::text_input("Paste your key", &setup.key)
+                        .id(iced::widget::Id::new("onboarding-key"))
+                        .secure(true)
+                        .size(12)
+                        .padding(6)
+                        .on_input(|value| {
+                            Message::Onboarding(crate::app::OnboardingMessage::KeyChanged(value))
+                        })
+                        .on_submit(Message::Onboarding(crate::app::OnboardingMessage::SaveKey))
+                        .style(page_input_style),
+                ]
+                .spacing(8)
+                .into(),
             );
             content.push(
                 // 12px like `.ob-hint` (style.css:6151-6156 at 74984cf). No
