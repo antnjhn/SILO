@@ -717,7 +717,15 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
                     .size(14)
                     .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(22.4)))
                     .color(ONBOARD_DESC)
-                    .width(Length::Fill)
+                    // `.ob-shell` is 520px with `box-sizing: border-box`, a 1px
+                    // border and `padding: 36px` (style.css:5958-5972 at
+                    // 74984cf), so `.ob-desc` is 446px wide (DOM 545..991).
+                    // iced keeps the border out of the layout, so its text box
+                    // would be 448px and let "SteamGridDB" (the first word of
+                    // the reference's third line) fit at the end of line 2.
+                    // 446px breaks the step-2 description at the reference's
+                    // words: line ends 973, 899 and 806.
+                    .width(Length::Fixed(446.0))
             )
             .padding(top(12.0)),
             container(iced::widget::column(content).spacing(16)).padding(top(24.0)),
