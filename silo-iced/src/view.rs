@@ -60,6 +60,15 @@ const FAINT: Color = Color::from_rgb8(108, 108, 108);
 /// `.ob-empty` (style.css:6097-6102) and `.ob-hint` (style.css:6151-6156) at
 /// 74984cf. A flat hex colour, not an alpha token.
 const ONBOARD_MUTED: Color = Color::from_rgb8(138, 138, 153);
+/// `#C9C9D3`: the onboarding description `.ob-desc` (style.css:6035-6041 at
+/// 74984cf), the same rule on all four steps. A flat hex colour with no alpha.
+/// iced's 14px paragraph path draws above the nominal value: the old muted
+/// 138, 138, 138 captured at (145, 145, 145) on its top 12 pixels, and the
+/// reference reads (201, 201, 211) on every line. At nominal 190, 190, 200 the
+/// step-2 capture reads (201, 201, 211), (204, 204, 214) and (198, 198, 208)
+/// on the three lines, inside 3 of the reference; the paragraph's single
+/// brightest 12 pixels read (205, 205, 216).
+const ONBOARD_DESC: Color = Color::from_rgb8(190, 190, 200);
 /// `#F2F2F5`: the onboarding title `.ob-title` (style.css:6026-6034 at
 /// 74984cf). A flat hex colour with no alpha. iced's glyph rasteriser at
 /// 28px draws about 30 above the nominal value: 242 captured at (255, 255,
@@ -707,7 +716,7 @@ fn onboarding_overlay<'a>(state: &'a Silo, viewport: iced::Size) -> Element<'a, 
                 text(step.description())
                     .size(14)
                     .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(22.4)))
-                    .color(MUTED)
+                    .color(ONBOARD_DESC)
                     .width(Length::Fill)
             )
             .padding(top(12.0)),
