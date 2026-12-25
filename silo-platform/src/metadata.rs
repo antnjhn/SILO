@@ -48,12 +48,7 @@ impl SteamGridDb {
         if key.is_empty() {
             return Err(MetadataError::NoApiKey);
         }
-        let client = reqwest::blocking::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-            .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|error| MetadataError::Network(error.to_string()))?;
+        let client = artwork_client()?;
         Ok(Self {
             base: base.into().trim_end_matches('/').to_string(),
             key,
@@ -152,27 +147,7 @@ impl SteamGridDb {
     /// sent with it. A response larger than [`MAX_ARTWORK_BYTES`] is refused
     /// before it is read into memory.
     pub fn download(&self, url: &str) -> Result<Vec<u8>, MetadataError> {
-        let response = self
-            .client
-            .get(url)
-            .send()
-            .map_err(|error| MetadataError::Network(error.to_string()))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(MetadataError::Http(status.as_u16()));
-        }
-        if let Some(length) = response.content_length() {
-            if length > MAX_ARTWORK_BYTES {
-                return Err(MetadataError::TooLarge(length));
-            }
-        }
-        let bytes = response
-            .bytes()
-            .map_err(|error| MetadataError::Network(error.to_string()))?;
-        if bytes.len() as u64 > MAX_ARTWORK_BYTES {
-            return Err(MetadataError::TooLarge(bytes.len() as u64));
-        }
-        Ok(bytes.to_vec())
+        download_bytes(&self.client, url)
     }
 
     /// Fetch the first still art of `kind` for a game, if there is one.
@@ -184,6 +159,49 @@ impl SteamGridDb {
         let page = self.art(game_id, kind, 0, SGDB_DEFAULT_LIMIT)?;
         Ok(metadata::first_static_art(page.arts))
     }
+}
+
+/// One pooled client with the artwork timeouts and user agent.
+fn artwork_client() -> Result<reqwest::blocking::Client, MetadataError> {
+    reqwest::blocking::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|error| MetadataError::Network(error.to_string()))
+}
+
+/// Fetch a CDN asset with no API key, refusing anything over the size cap
+/// before it is read into memory.
+fn download_bytes(client: &reqwest::blocking::Client, url: &str) -> Result<Vec<u8>, MetadataError> {
+    let response = client
+        .get(url)
+        .send()
+        .map_err(|error| MetadataError::Network(error.to_string()))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(MetadataError::Http(status.as_u16()));
+    }
+    if let Some(length) = response.content_length() {
+        if length > MAX_ARTWORK_BYTES {
+            return Err(MetadataError::TooLarge(length));
+        }
+    }
+    let bytes = response
+        .bytes()
+        .map_err(|error| MetadataError::Network(error.to_string()))?;
+    if bytes.len() as u64 > MAX_ARTWORK_BYTES {
+        return Err(MetadataError::TooLarge(bytes.len() as u64));
+    }
+    Ok(bytes.to_vec())
+}
+
+/// Download artwork stored as a plain URL (an `http`/`https` logo path kept in
+/// the library record). No API key is needed: the CDN URL is the whole address.
+/// This is what the reference's `<img src="https://…">` does.
+pub fn fetch_artwork(url: &str) -> Result<Vec<u8>, MetadataError> {
+    let client = artwork_client()?;
+    download_bytes(&client, url)
 }
 
 fn status_error(status: u16) -> MetadataError {

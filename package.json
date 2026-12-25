@@ -1,6 +1,6 @@
 {
   "name": "silo-launcher",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "description": "A fast, aesthetic game launcher with controller support",
   "license": "MIT",
   "main": "src/main/main.js",
@@ -9,7 +9,7 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "tauri": "tauri build",
-    "test": "node --test src/renderer/js/gamepad.test.mjs src/renderer/js/structure.test.mjs",
+    "test": "node --test src/renderer/js/gamepad.test.mjs src/renderer/js/structure.test.mjs src/renderer/js/utils.test.mjs",
     "agentmail": "node src/main/agentmail.mjs"
   },
   "dependencies": {

@@ -43,6 +43,15 @@ pub struct Settings {
     pub gaming_mode_release_webview: bool,
     #[serde(rename = "closeBehaviour")]
     pub close_behaviour: CloseBehaviour,
+    /// The four-step first-run setup has been shown and finished or skipped.
+    /// Absent in an older file, which reads as "not shown yet"; the reference
+    /// keeps the same flag in local storage.
+    #[serde(rename = "onboardingDone")]
+    pub onboarding_done: bool,
+    #[serde(rename = "screensaverEnabled")]
+    pub screensaver_enabled: bool,
+    #[serde(rename = "screensaverMinutes")]
+    pub screensaver_minutes: f32,
 }
 
 impl Default for Settings {
@@ -53,6 +62,9 @@ impl Default for Settings {
             show_game_titles: false,
             gaming_mode_release_webview: true,
             close_behaviour: CloseBehaviour::default(),
+            onboarding_done: false,
+            screensaver_enabled: true,
+            screensaver_minutes: 2.5,
         }
     }
 }
@@ -61,6 +73,9 @@ impl Settings {
     /// Trim an optional key and drop it when empty, so "no key" has one
     /// spelling in memory and on disk.
     pub fn normalize(&mut self) {
+        if ![1.0, 2.5, 5.0, 10.0].contains(&self.screensaver_minutes) {
+            self.screensaver_minutes = 2.5;
+        }
         self.sgdb_api_key = self
             .sgdb_api_key
             .as_deref()
@@ -246,6 +261,10 @@ mod tests {
             show_game_titles: true,
             gaming_mode_release_webview: false,
             close_behaviour: CloseBehaviour::MinimiseToTray,
+            onboarding_done: true,
+            screensaver_enabled: false,
+            screensaver_minutes: 5.0,
+            ..Settings::default()
         };
         save_settings(&backend, &settings).unwrap();
 
@@ -255,6 +274,7 @@ mod tests {
         assert!(back.show_game_titles);
         assert!(!back.gaming_mode_release_webview);
         assert_eq!(back.close_behaviour, CloseBehaviour::MinimiseToTray);
+        assert!(back.onboarding_done, "the flag round-trips");
 
         let raw = String::from_utf8(backend.get(SETTINGS_FILE).unwrap()).unwrap();
         assert!(

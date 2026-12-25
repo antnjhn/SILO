@@ -4087,7 +4087,7 @@ dependencies = [
 
 [[package]]
 name = "silo"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4140,6 +4140,7 @@ dependencies = [
  "uuid",
  "walkdir",
  "windows 0.58.0",
+ "winreg 0.55.0",
  "zip 0.6.6",
 ]
 

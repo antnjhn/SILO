@@ -1,7 +1,13 @@
 /* ── api.js — the renderer ↔ Rust IPC surface (all invoke/listen calls) ────── */
 
 /* ── Tauri IPC Shim ────────────────────────────────────────────────────────*/
-export const invoke = window.__TAURI__.core.invoke;
+let pendingOperations = 0;
+export const hasPendingOperations = () => pendingOperations > 0;
+export const invoke = async (...args) => {
+  pendingOperations++;
+  try { return await window.__TAURI__.core.invoke(...args); }
+  finally { pendingOperations--; }
+};
 export const listen = window.__TAURI__.event.listen;
 window.vault = {
   getGames: () => invoke('get_games'),
@@ -21,6 +27,9 @@ window.vault = {
   windowMaximize: () => invoke('window_maximize'),
   windowClose: () => invoke('window_close'),
   windowStartDragging: () => invoke('window_start_dragging'),
+  quitApp: () => invoke('quit_app'),
+  systemSleep: () => invoke('system_sleep'),
+  systemShutdown: () => invoke('system_shutdown'),
   getGameBackups: (gameId) => invoke('get_game_backups', { gameId }),
   restoreBackup: (gameId, backupName) => invoke('restore_backup', { gameId, backupName }),
   surveySaveFolders: () => invoke('survey_save_folders'),
@@ -34,7 +43,10 @@ window.vault = {
   restoreLibrarySnapshot: (name) => invoke('restore_library_snapshot', { name }),
   fetchMetadata: (name) => invoke('fetch_metadata', { name }),
   getSettings: () => invoke('get_settings'),
-  setSettings: (data) => invoke('set_settings', { settings: data.settings }),
+  setSettings: async (data) => {
+    const current = await invoke('get_settings');
+    return invoke('set_settings', { settings: { ...current, ...data.settings } });
+  },
   confirmClose: (choice, remember) => invoke('confirm_close', { choice, remember }),
   openLogsFolder: () => invoke('open_logs_folder'),
   openExternalUrl: (url) => invoke('open_external_url', { url }),

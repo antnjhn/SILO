@@ -48,6 +48,153 @@ pub struct SgdbArt {
     pub animated: bool,
 }
 
+/// A monitor's pixel size. The domain needs only this much of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Screen {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// `ASPECT_TOLERANCE` in `display.js`: 3% counts as the same shape.
+pub const ASPECT_TOLERANCE: f32 = 0.03;
+
+/// How one wallpaper will render on a monitor, in the reference's four tiers:
+/// 0 native match, 1 larger but a different shape, 2 smaller than the screen,
+/// 3 dimensions (or the monitor) unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fit {
+    pub tier: u8,
+    pub label: &'static str,
+    pub note: &'static str,
+}
+
+impl Fit {
+    const UNKNOWN: Self = Self {
+        tier: 3,
+        label: "Size unknown",
+        note: "Dimensions unavailable — SILO crops it to fill.",
+    };
+    const NATIVE: Self = Self {
+        tier: 0,
+        label: "Fits this monitor",
+        note: "Matches your screen. No cropping.",
+    };
+    const LARGER: Self = Self {
+        tier: 1,
+        label: "Larger, different shape",
+        note: "Higher resolution than your screen but a different shape — SILO crops it to fill.",
+    };
+    const SMALLER: Self = Self {
+        tier: 2,
+        label: "Below display size",
+        note: "Smaller than your monitor — SILO upscales it, so it will look softer.",
+    };
+}
+
+/// `describeWallpaper` from `display.js`, tier for tier.
+pub fn describe_wallpaper(width: u32, height: u32, screen: Option<Screen>) -> Fit {
+    if width == 0 || height == 0 {
+        return Fit::UNKNOWN;
+    }
+    let Some(screen) = screen else {
+        return Fit::UNKNOWN;
+    };
+    if screen.width == 0 || screen.height == 0 {
+        return Fit::UNKNOWN;
+    }
+    let image_ratio = width as f32 / height as f32;
+    let screen_ratio = screen.width as f32 / screen.height as f32;
+    let same_shape = (image_ratio - screen_ratio).abs() / screen_ratio <= ASPECT_TOLERANCE;
+    let large_enough = width >= screen.width && height >= screen.height;
+    match (large_enough, same_shape) {
+        (true, true) => Fit::NATIVE,
+        (true, false) => Fit::LARGER,
+        _ => Fit::SMALLER,
+    }
+}
+
+/// `sortWallpapers` from `display.js`: tier, then pixel area, then the order the
+/// API sent. Stable, and every art stays in the list.
+pub fn sort_sgdb_arts_by_fit(arts: Vec<SgdbArt>, screen: Option<Screen>) -> Vec<SgdbArt> {
+    let mut entries: Vec<(usize, SgdbArt)> = arts.into_iter().enumerate().collect();
+    entries.sort_by(|(a_index, a), (b_index, b)| {
+        let a_fit = describe_wallpaper(a.width, a.height, screen);
+        let b_fit = describe_wallpaper(b.width, b.height, screen);
+        let a_area = a.width as u64 * a.height as u64;
+        let b_area = b.width as u64 * b.height as u64;
+        a_fit
+            .tier
+            .cmp(&b_fit.tier)
+            .then_with(|| b_area.cmp(&a_area))
+            .then_with(|| a_index.cmp(b_index))
+    });
+    entries.into_iter().map(|(_, art)| art).collect()
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    fn screen() -> Screen {
+        Screen {
+            width: 1920,
+            height: 1080,
+        }
+    }
+
+    #[test]
+    fn a_matching_screen_is_the_native_tier() {
+        assert_eq!(describe_wallpaper(1920, 1080, Some(screen())).tier, 0);
+        assert_eq!(describe_wallpaper(2560, 1440, Some(screen())).tier, 0);
+    }
+
+    #[test]
+    fn a_bigger_other_shape_is_the_second_tier() {
+        assert_eq!(describe_wallpaper(3440, 1440, Some(screen())).tier, 1);
+    }
+
+    #[test]
+    fn anything_smaller_is_the_third_tier() {
+        assert_eq!(describe_wallpaper(1280, 720, Some(screen())).tier, 2);
+        assert_eq!(describe_wallpaper(1920, 1000, Some(screen())).tier, 2);
+    }
+
+    #[test]
+    fn missing_dimensions_or_a_missing_monitor_are_unknown() {
+        assert_eq!(describe_wallpaper(0, 0, Some(screen())).tier, 3);
+        assert_eq!(describe_wallpaper(1920, 1080, None).tier, 3);
+        assert_eq!(
+            describe_wallpaper(1920, 1080, Some(screen())).label,
+            "Fits this monitor"
+        );
+    }
+
+    #[test]
+    fn the_sort_keeps_every_art_and_orders_by_fit_then_area() {
+        let art = |id, width, height| SgdbArt {
+            id,
+            url: String::new(),
+            thumb: String::new(),
+            width,
+            height,
+            mime: "image/png".into(),
+            style: None,
+            author: None,
+            animated: false,
+        };
+        let arts = vec![
+            art(1, 1280, 720),  // tier 2
+            art(2, 3840, 2160), // tier 0, bigger area
+            art(3, 1920, 1080), // tier 0, smaller area
+            art(4, 3440, 1440), // tier 1
+        ];
+        let sorted = sort_sgdb_arts_by_fit(arts, Some(screen()));
+        let ids: Vec<u32> = sorted.iter().map(|art| art.id).collect();
+        assert_eq!(ids, vec![2, 3, 4, 1]);
+        assert_eq!(sorted.len(), 4, "nothing is filtered out");
+    }
+}
+
 /// One page of a game's artwork catalogue.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

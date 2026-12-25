@@ -3,6 +3,7 @@
 const EXCLUDED_OVERLAYS = new Set(['bg-overlay', 'category-wheel-overlay', 'onboarding-overlay']);
 const BACK_CONTROLS = {
   'close-confirm-overlay': '#close-confirm-cancel',
+  'power-overlay': '#btn-power-cancel',
   'discovery-overlay': '#btn-discovery-later',
   'scan-results-overlay': '#btn-scan-cancel',
   'metadata-overlay': '#btn-metadata-cancel',

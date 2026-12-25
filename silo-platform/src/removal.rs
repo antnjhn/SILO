@@ -684,11 +684,14 @@ pub struct UninstallerOffer {
     /// Opaque, single-use, and worthless outside this process.
     pub candidate_id: String,
     pub file_name: String,
+    /// Display path relative to the game's executable directory.
+    pub relative_path: String,
 }
 
 #[derive(Clone)]
 struct Candidate {
     game_id: String,
+    exe_dir: PathBuf,
     root: PathBuf,
     path: PathBuf,
     len: u64,
@@ -755,49 +758,189 @@ fn uninstaller_identity(
     ))
 }
 
-/// Find executable uninstaller-looking files directly inside the game folder.
+/// How many ancestor folders above the executable's directory discovery checks
+/// when searching for an uninstaller (e.g. `Game\Binaries\Win64\game.exe` ->
+/// `Game\unins000.exe`).
+const MAX_ANCESTOR_LEVELS: usize = 3;
+
+/// How deep inside the executable's directory discovery checks for
+/// uninstallers (e.g. `Game\Uninstall\unins000.exe`).
+const MAX_DESCENDANT_DEPTH: usize = 2;
+
+/// Folder names that are shared containers rather than a single game's install
+/// directory. Walking up stops before entering these so discovery never offers
+/// another game's uninstaller.
+const GENERIC_CONTAINER_NAMES: &[&str] = &[
+    "games",
+    "steam",
+    "steamapps",
+    "common",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "users",
+    "desktop",
+    "downloads",
+    "documents",
+    "windows",
+    "system32",
+    "syswow64",
+    "appdata",
+    "epic games",
+    "gog games",
+    "riot games",
+    "xboxgames",
+];
+
+fn is_safe_ancestor_dir(dir: &Path) -> bool {
+    let normal_count = dir
+        .components()
+        .filter(|component| matches!(component, std::path::Component::Normal(_)))
+        .count();
+    if normal_count < 2 {
+        return false;
+    }
+    let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    !GENERIC_CONTAINER_NAMES.contains(&lower.as_str())
+}
+
+fn format_relative_path(base: &Path, target: &Path) -> String {
+    if let Ok(rel) = target.strip_prefix(base) {
+        return rel.to_string_lossy().replace('/', "\\");
+    }
+    // Build a simple `..\` relative path for ancestor locations.
+    let base_parts: Vec<_> = base.components().collect();
+    let target_parts: Vec<_> = target.components().collect();
+    let mut common = 0usize;
+    while common < base_parts.len()
+        && common < target_parts.len()
+        && base_parts[common] == target_parts[common]
+    {
+        common += 1;
+    }
+    let mut parts = Vec::new();
+    for _ in common..base_parts.len() {
+        parts.push("..".to_string());
+    }
+    for part in &target_parts[common..] {
+        parts.push(part.as_os_str().to_string_lossy().into_owned());
+    }
+    parts.join("\\")
+}
+
+fn collect_uninstaller_dirs(exe_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![exe_dir.to_path_buf()];
+
+    // Walk down up to MAX_DESCENDANT_DEPTH inside exe_dir.
+    let mut queue = vec![(exe_dir.to_path_buf(), 0usize)];
+    while let Some((current, depth)) = queue.pop() {
+        if depth >= MAX_DESCENDANT_DEPTH {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_link_like(&path, &metadata) || !metadata.is_dir() {
+                continue;
+            }
+            if let Ok(canonical) = path.canonicalize() {
+                if !dirs.contains(&canonical) {
+                    dirs.push(canonical.clone());
+                    queue.push((canonical, depth + 1));
+                }
+            }
+        }
+    }
+
+    // Walk up up to MAX_ANCESTOR_LEVELS, stopping before drive roots or shared
+    // container folders like `Games`, `steamapps\common`, or `Program Files`.
+    let mut cursor = exe_dir.to_path_buf();
+    for _ in 0..MAX_ANCESTOR_LEVELS {
+        let Some(parent) = cursor.parent() else {
+            break;
+        };
+        if !is_safe_ancestor_dir(parent) {
+            break;
+        }
+        if has_reparse_component(parent) {
+            break;
+        }
+        let Ok(canonical) = parent.canonicalize() else {
+            break;
+        };
+        if !dirs.contains(&canonical) {
+            dirs.push(canonical.clone());
+        }
+        cursor = canonical;
+    }
+
+    dirs
+}
+
+/// Find executable uninstaller-looking files inside the game folder, nearby
+/// subdirectories, and safe ancestor installation directories (stopping before
+/// drive roots and generic container folders).
 ///
-/// Discovery is unchanged from the desktop application: the install root comes
-/// from the configured executable's parent, only the top level is scanned, and
-/// nothing is executed. Each scan invalidates that game's previous tokens.
+/// Nothing is executed. Each scan invalidates that game's previous tokens.
 pub fn discover_uninstallers(
     game_id: &str,
     games: &[Game],
 ) -> Result<Vec<UninstallerOffer>, RemovalError> {
     let game = removal::requested_game(games, game_id)?;
-    let (_, root) = resolve_install_site(game)?;
-    let entries = fs::read_dir(&root)
-        .map_err(|error| permission_or_failure(&root, error, "reading the game folder"))?;
+    let (_, exe_dir) = resolve_install_site(game)?;
+    let search_dirs = collect_uninstaller_dirs(&exe_dir);
 
+    let mut seen_paths = std::collections::HashSet::new();
     let mut found = Vec::new();
-    for entry in entries {
-        let entry = entry
-            .map_err(|error| permission_or_failure(&root, error, "reading the game folder"))?;
-        let path = entry.path();
-        let Some(file_name) = entry.file_name().to_str().map(str::to_string) else {
+    for root in search_dirs {
+        let Ok(entries) = fs::read_dir(&root) else {
             continue;
         };
-        if !removal::is_executable_file_name(&file_name)
-            || !removal::is_uninstaller_file_name(&file_name)
-        {
-            continue;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let path = entry.path();
+            let Some(file_name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if !removal::is_executable_file_name(&file_name)
+                || !removal::is_uninstaller_file_name(&file_name)
+            {
+                continue;
+            }
+            let Ok((canonical, len, modified, identity)) = uninstaller_identity(&path, &root)
+            else {
+                continue;
+            };
+            if !seen_paths.insert(canonical.clone()) {
+                continue;
+            }
+            let relative_path = format_relative_path(&exe_dir, &canonical);
+            found.push((
+                file_name,
+                relative_path,
+                Candidate {
+                    game_id: game_id.to_string(),
+                    exe_dir: exe_dir.clone(),
+                    root: root.clone(),
+                    path: canonical,
+                    len,
+                    modified,
+                    identity,
+                },
+            ));
         }
-        let Ok((canonical, len, modified, identity)) = uninstaller_identity(&path, &root) else {
-            continue;
-        };
-        found.push((
-            file_name,
-            Candidate {
-                game_id: game_id.to_string(),
-                root: root.clone(),
-                path: canonical,
-                len,
-                modified,
-                identity,
-            },
-        ));
     }
-    found.sort_by_key(|(name, _)| name.to_lowercase());
+    found.sort_by_key(|(name, rel, _)| (rel.to_lowercase(), name.to_lowercase()));
     found.truncate(MAX_CANDIDATES);
 
     let mut candidates = candidate_store().lock().map_err(|_| {
@@ -817,15 +960,37 @@ pub fn discover_uninstallers(
     }
 
     let mut offers = Vec::with_capacity(found.len());
-    for (file_name, candidate) in found {
+    for (file_name, relative_path, candidate) in found {
         let candidate_id = uuid::Uuid::new_v4().to_string();
         candidates.insert(candidate_id.clone(), (Instant::now(), candidate));
         offers.push(UninstallerOffer {
             candidate_id,
             file_name,
+            relative_path,
         });
     }
     Ok(offers)
+}
+
+enum SpawnedUninstaller {
+    Std(Child),
+    #[cfg(target_os = "windows")]
+    Elevated(isize),
+}
+
+impl Drop for SpawnedUninstaller {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        if let SpawnedUninstaller::Elevated(raw) = *self {
+            if raw != 0 {
+                unsafe {
+                    let _ = windows::Win32::Foundation::CloseHandle(
+                        windows::Win32::Foundation::HANDLE(raw as *mut _),
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// A started uninstaller. The child belongs to the caller so it can wait for
@@ -835,7 +1000,7 @@ pub struct UninstallerProcess {
     pub file_name: String,
     pub path: PathBuf,
     pub pid: u32,
-    child: Child,
+    child: SpawnedUninstaller,
 }
 
 impl std::fmt::Debug for UninstallerProcess {
@@ -870,26 +1035,94 @@ impl UninstallerReport {
 
 impl UninstallerProcess {
     pub fn wait(mut self) -> Result<UninstallerReport, RemovalError> {
-        let status = self.child.wait().map_err(|error| {
-            RemovalError::OperationFailed(format!(
-                "Could not wait for {} to finish: {error}",
-                self.file_name
-            ))
-        })?;
+        let exit_code = match &mut self.child {
+            SpawnedUninstaller::Std(child) => {
+                let status = child.wait().map_err(|error| {
+                    RemovalError::OperationFailed(format!(
+                        "Could not wait for {} to finish: {error}",
+                        self.file_name
+                    ))
+                })?;
+                status.code()
+            }
+            #[cfg(target_os = "windows")]
+            SpawnedUninstaller::Elevated(raw) => {
+                use windows::Win32::Foundation::{HANDLE, WAIT_FAILED};
+                use windows::Win32::System::Threading::{
+                    GetExitCodeProcess, WaitForSingleObject, INFINITE,
+                };
+                let handle = HANDLE(*raw as *mut _);
+                let wait_result = unsafe { WaitForSingleObject(handle, INFINITE) };
+                if wait_result == WAIT_FAILED {
+                    return Err(RemovalError::OperationFailed(format!(
+                        "Could not wait for {} to finish: {}",
+                        self.file_name,
+                        io::Error::last_os_error()
+                    )));
+                }
+                let mut code = 0u32;
+                let ok = unsafe { GetExitCodeProcess(handle, &mut code) }.is_ok();
+                if ok {
+                    Some(code as i32)
+                } else {
+                    None
+                }
+            }
+        };
         Ok(UninstallerReport {
             game_id: self.game_id,
             file_name: self.file_name,
             path: self.path,
-            exit_code: status.code(),
+            exit_code,
         })
     }
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_uninstaller_elevated(executable: &Path, cwd: &Path) -> Result<(isize, u32), io::Error> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Threading::GetProcessId;
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let file: Vec<u16> = executable
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let dir: Vec<u16> = cwd.as_os_str().encode_wide().chain(Some(0)).collect();
+    let verb: Vec<u16> = "runas".encode_utf16().chain(Some(0)).collect();
+
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS;
+    info.lpVerb = windows::core::PCWSTR(verb.as_ptr());
+    info.lpFile = windows::core::PCWSTR(file.as_ptr());
+    info.lpParameters = windows::core::PCWSTR::null();
+    info.lpDirectory = windows::core::PCWSTR(dir.as_ptr());
+    info.nShow = SW_SHOWNORMAL.0;
+
+    if unsafe { ShellExecuteExW(&mut info) }.is_err() {
+        return Err(io::Error::last_os_error());
+    }
+    if info.hProcess == HANDLE::default() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "elevated uninstaller process handle missing",
+        ));
+    }
+    let pid = unsafe { GetProcessId(info.hProcess) };
+    Ok((info.hProcess.0 as isize, pid))
 }
 
 /// Start a discovered uninstaller after re-verifying the exact object.
 ///
 /// The token is consumed first, the game folder must be unchanged, and the file
 /// must still have the size, timestamp and identity it had when it was offered.
-/// No arguments are passed and no shell is involved.
+/// No arguments are passed and no shell is involved (except Windows UAC
+/// elevation retry via `ShellExecuteExW` with the `runas` verb when Windows
+/// returns `ERROR_ELEVATION_REQUIRED`).
 pub fn launch_uninstaller(
     game_id: &str,
     games: &[Game],
@@ -914,10 +1147,17 @@ pub fn launch_uninstaller(
     }
 
     let game = removal::requested_game(games, game_id)?;
-    let (_, root) = resolve_install_site(game)?;
-    if root != candidate.root {
+    let (_, exe_dir) = resolve_install_site(game)?;
+    if exe_dir != candidate.exe_dir {
         return Err(RemovalError::StalePath(
             "The game folder changed; scan for uninstallers again.".to_string(),
+        ));
+    }
+    let root = candidate.root.clone();
+    if !collect_uninstaller_dirs(&exe_dir).contains(&root) {
+        return Err(RemovalError::StalePath(
+            "The uninstaller folder is no longer in the game's search scope; scan again."
+                .to_string(),
         ));
     }
     let plan = removal::plan_run_uninstaller(games, game_id, &root, &candidate.path, policy)?;
@@ -958,13 +1198,43 @@ pub fn launch_uninstaller(
     }
 
     // Direct process creation: no shell, no command string, no arguments.
-    let child = Command::new(&path)
+    // On Windows, retry via ShellExecuteExW("runas") if the uninstaller
+    // manifest requires administrator privileges (ERROR_ELEVATION_REQUIRED = 740).
+    let (child, pid) = match Command::new(&path)
+        .current_dir(&root)
         .stdin(Stdio::null())
         .spawn()
-        .map_err(|error| permission_or_failure(&path, error, "starting the uninstaller"))?;
+    {
+        Ok(child) => {
+            let pid = child.id();
+            (SpawnedUninstaller::Std(child), pid)
+        }
+        #[cfg(target_os = "windows")]
+        Err(error) if error.raw_os_error() == Some(740) => {
+            drop(held);
+            let (raw_handle, pid) = spawn_uninstaller_elevated(&path, &root)
+                .map_err(|e| permission_or_failure(&path, e, "starting the uninstaller"))?;
+            return Ok(UninstallerProcess {
+                game_id: game_id.to_string(),
+                file_name: path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path,
+                pid,
+                child: SpawnedUninstaller::Elevated(raw_handle),
+            });
+        }
+        Err(error) => {
+            return Err(permission_or_failure(
+                &path,
+                error,
+                "starting the uninstaller",
+            ));
+        }
+    };
     drop(held);
 
-    let pid = child.id();
     Ok(UninstallerProcess {
         game_id: game_id.to_string(),
         file_name: path
@@ -1606,5 +1876,51 @@ fn main() {
         assert!(installation_present(&games, "g1"));
         fs::remove_file(dir.join("game.exe")).unwrap();
         assert!(!installation_present(&games, "g1"));
+    }
+
+    #[test]
+    fn discovery_finds_uninstaller_in_parent_and_subdir_but_stops_at_container() {
+        let fixture = Fixture::new("nested-uninstall");
+        let games_container = fixture.root.join("Games");
+        let install_root = games_container.join("MyGame");
+        let bin_dir = install_root.join("Binaries").join("Win64");
+        let sub_dir = bin_dir.join("Uninstall");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let exe = bin_dir.join("game.exe");
+        fs::write(&exe, b"game").unwrap();
+
+        let ext = if cfg!(windows) { "exe" } else { "bin" };
+        let parent_unins = install_root.join(format!("unins000.{ext}"));
+        let sub_unins = sub_dir.join(format!("remove.{ext}"));
+        let container_unins = games_container.join(format!("unins_other.{ext}"));
+        for path in [&parent_unins, &sub_unins, &container_unins] {
+            fs::write(path, b"stub").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+
+        let g: Game = serde_json::from_value(serde_json::json!({
+            "id": "g1",
+            "name": "MyGame",
+            "exePath": exe.to_string_lossy(),
+        }))
+        .unwrap();
+        let offers = discover_uninstallers("g1", &[g]).unwrap();
+        let names: Vec<&str> = offers.iter().map(|o| o.file_name.as_str()).collect();
+        assert!(
+            names.contains(&format!("unins000.{ext}").as_str()),
+            "should find parent uninstaller: {offers:?}"
+        );
+        assert!(
+            names.contains(&format!("remove.{ext}").as_str()),
+            "should find subdir uninstaller: {offers:?}"
+        );
+        assert!(
+            !names.contains(&format!("unins_other.{ext}").as_str()),
+            "must NOT walk up into generic Games container: {offers:?}"
+        );
     }
 }

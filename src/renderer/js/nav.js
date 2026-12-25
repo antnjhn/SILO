@@ -13,6 +13,8 @@
    duplicate any of the existing action handlers. */
 import { showAllGames } from './library.js';
 import { showPage, currentPage } from './pages.js';
+import { showToast } from './utils.js';
+import { games, selectedIndex } from './state.js';
 
 /* How close to the top edge the pointer has to come to reveal the bar. */
 const TOP_ZONE = 130;
@@ -25,6 +27,7 @@ let idleTimer = null;
 let pointerInside = false;
 let focusInside = false;
 let revealed = false;
+let settingsNavPinned = false;
 /* With no games saved there is nothing to look at and the bar is the only way
    into the app, so it stays on screen instead of timing out. The first game
    added releases it back to the ordinary reveal-on-approach behaviour. */
@@ -75,7 +78,7 @@ export function revealNav() {
 export function hideNav() {
   const nav = navEl();
   if (!nav) return;
-  if (pinned) return;
+  if (pinned || settingsNavPinned) return;
   // Never hide while the pointer or the keyboard focus is on the bar, while
   // a search is open, or while a full-screen overlay is up.
   if (pointerInside || focusInside) return;
@@ -92,6 +95,13 @@ export function hideNav() {
    focus goes, so every hide path agrees. */
 export function hideNavNow() {
   const nav = navEl();
+  if (settingsNavPinned) {
+    clearTimeout(idleTimer);
+    releaseNavKeyboard();
+    focusInside = false;
+    restoreFocusFromNav();
+    return;
+  }
   if (pinned) {
     clearTimeout(idleTimer);
     return;
@@ -274,6 +284,13 @@ export function releaseNavKeyboard() {
 
 function syncActiveNav() {
   const page = currentPage();
+  if (page === 'settings' && !settingsNavPinned) {
+    settingsNavPinned = true;
+    revealNav();
+  } else if (page !== 'settings' && settingsNavPinned) {
+    settingsNavPinned = false;
+    scheduleHide();
+  }
   // Opening Settings or Statistics drops the hover blur: their panels must
   // stay sharp, and the pointer may already be over a nav icon.
   if (navBlurBlocked()) setNavBlur(false);
@@ -306,6 +323,89 @@ export function initNav() {
     showAllGames();
     showPage('home');
     setActiveNav('home');
+  });
+
+  // Power menu: opens a focused overlay with Sleep, Shut down and Quit SILO.
+  const powerOverlay = document.getElementById('power-overlay');
+  const shutdown = document.getElementById('btn-power-shutdown');
+  let shutdownFrame = 0, shutdownSource = null, powerBusy = false;
+  const cancelShutdown = () => {
+    cancelAnimationFrame(shutdownFrame); shutdownFrame = 0; shutdownSource = null;
+    shutdown?.style.setProperty('--hold-progress', '0');
+  };
+  const startShutdown = (source) => {
+    if (shutdownSource || powerBusy || powerOverlay?.classList.contains('hidden') || document.activeElement !== shutdown) return;
+    shutdownSource = source;
+    shutdown.querySelector('.close-choice-desc').textContent = 'Hold to turn off this PC';
+    const start = performance.now();
+    const tick = (now) => {
+      if (document.activeElement !== shutdown || powerOverlay.classList.contains('hidden') || !document.hasFocus()) return cancelShutdown();
+      const progress = Math.min(1, (now - start) / 1200);
+      shutdown.style.setProperty('--hold-progress', String(progress));
+      if (progress < 1) shutdownFrame = requestAnimationFrame(tick);
+      else {
+        cancelShutdown(); powerBusy = true; closePowerMenu();
+        window.vault.systemShutdown().catch(err => showToast('error', 'Shutdown Failed', String(err)))
+          .finally(() => { powerBusy = false; });
+      }
+    };
+    shutdownFrame = requestAnimationFrame(tick);
+  };
+  if (shutdown) {
+    shutdown._startGamepadHold = () => startShutdown('pad');
+    shutdown._resetGamepadHold = () => { if (shutdownSource === 'pad') cancelShutdown(); };
+    shutdown.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      shutdown.focus(); shutdown.setPointerCapture(e.pointerId); startShutdown('pointer');
+    });
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'])
+      shutdown.addEventListener(event, () => { if (shutdownSource === 'pointer') cancelShutdown(); });
+    shutdown.addEventListener('click', e => { e.preventDefault(); e.stopImmediatePropagation(); });
+    shutdown.addEventListener('blur', cancelShutdown);
+    window.addEventListener('blur', cancelShutdown);
+    window.addEventListener('keydown', e => {
+      if (powerOverlay.classList.contains('hidden')) return;
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+      if (document.activeElement === shutdown && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault(); e.stopImmediatePropagation(); startShutdown('key');
+      }
+    }, true);
+    window.addEventListener('keyup', e => {
+      if (shutdownSource === 'key' && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault(); e.stopImmediatePropagation(); cancelShutdown();
+      }
+    }, true);
+  }
+  const openPowerMenu = () => {
+    if (!powerOverlay) return;
+    const accent = games[selectedIndex]?.wallpaper
+      ? document.documentElement.style.getPropertyValue('--accent').trim() || '#c9d6ff'
+      : '#c9d6ff';
+    powerOverlay.style.setProperty('--power-accent', accent);
+    hideNavNow();
+    powerOverlay.classList.remove('hidden');
+    requestAnimationFrame(() => document.getElementById('btn-power-sleep')?.focus({ preventScroll: true }));
+  };
+  const closePowerMenu = () => {
+    cancelShutdown();
+    powerOverlay?.classList.add('hidden');
+  };
+  document.getElementById('btn-power')?.addEventListener('click', openPowerMenu);
+  document.getElementById('btn-power-cancel')?.addEventListener('click', closePowerMenu);
+  powerOverlay?.addEventListener('click', (e) => {
+    if (e.target.id === 'power-overlay') closePowerMenu();
+  });
+  document.getElementById('btn-power-sleep')?.addEventListener('click', () => {
+    closePowerMenu();
+    window.vault.systemSleep().catch((err) => {
+      showToast('error', 'Sleep Failed', String(err));
+    });
+  });
+  document.getElementById('btn-power-quit')?.addEventListener('click', () => {
+    closePowerMenu();
+    window.vault.quitApp().catch((err) => {
+      showToast('error', 'Quit Failed', String(err));
+    });
   });
 
   // The pointer near the top edge reveals the bar; leaving it starts the

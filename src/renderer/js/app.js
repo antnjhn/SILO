@@ -32,6 +32,7 @@ import { initOnboarding } from './onboarding.js';
 import { initBackgroundMotion } from './background.js';
 import { initDisplayMonitoring } from './display.js';
 import { showPage, currentPage } from './pages.js';
+import { startScreensaver, setScreensaverPreferences } from './screensaver.js';
 import { rememberedGameId, rememberedPage } from './uistate.js';
 import {
   initNav, revealNavAndFocus, dismissNav, isNavRevealed,
@@ -40,6 +41,7 @@ import {
 
 /* ── Init ──────────────────────────────────────────────────────────────────*/
 async function init() {
+  startScreensaver();
   // Apply the motion override before anything measures or animates.
   document.body.classList.toggle('force-motion', forceMotion);
   syncMotionToggle();
@@ -47,6 +49,7 @@ async function init() {
   setAllGames(await window.vault.getGames());
   try {
     const s = await window.vault.getSettings();
+    setScreensaverPreferences(s);
     setShowGameTitles(!!s.showGameTitles);
   } catch (e) {
     setShowGameTitles(false);
@@ -101,7 +104,7 @@ async function init() {
     if (idx !== -1) {
       allGames[idx] = updated;
       applyCategoryFilter(false);
-      if (detailsOpen && games[selectedIndex]?.id === updated.id) renderDetails(updated);
+      if (games[selectedIndex]?.id === updated.id) renderDetails(updated);
     }
     hideStatPopoverNow();
   });
@@ -264,7 +267,9 @@ async function init() {
 function restoreRouteMemory() {
   const rememberedId = rememberedGameId();
   if (rememberedId) {
-    const index = allGames.findIndex(game => game.id === rememberedId);
+    // Search `games` (the sorted/filtered rail list), not `allGames` (raw
+    // storage order), otherwise the index points at a different game.
+    const index = games.findIndex(game => game.id === rememberedId);
     if (index !== -1) selectGame(index);
   }
   const page = rememberedPage();

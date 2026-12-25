@@ -95,6 +95,13 @@
         <button id="btn-settings" class="topnav-item" type="button" aria-label="Settings" data-nav-label="Settings">
           <span class="topnav-icon" aria-hidden="true" style="--nav-icon: url('assets/icons/nav-settings.png')"></span>
         </button>
+        <span class="topnav-divider" aria-hidden="true"></span>
+        <button id="btn-power" class="topnav-item topnav-power" type="button" aria-label="Power menu" data-nav-label="Power" aria-haspopup="dialog" aria-controls="power-overlay">
+          <svg class="topnav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M12 2v10"></path>
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+          </svg>
+        </button>
         <img class="topnav-shoulder topnav-shoulder-right" src="assets/xbox-rb-removebg-preview.png" alt="" aria-hidden="true" draggable="false" data-shoulder-hint="rb" />
       </div>
 
@@ -482,6 +489,19 @@
 
         <div class="page-body settings-body" data-scroll>
           <div class="set-list">
+              <div class="set-item">
+                <label class="settings-toggle-row" for="screensaver-enabled">
+                  <span class="toggle-copy"><span class="toggle-title">Idle screensaver</span><span class="toggle-sub">Show game artwork when SILO is idle.</span></span>
+                  <span class="toggle-track"><input id="screensaver-enabled" type="checkbox" checked /><span class="toggle-thumb"></span></span>
+                </label>
+              </div>
+              <div class="set-item">
+                <div class="set-copy"><label for="screensaver-minutes" class="toggle-title">Screensaver delay</label><p class="set-desc">Time without input before it starts.</p></div>
+                <select id="screensaver-minutes" class="settings-input">
+                  <option value="1">1 minute</option><option value="2.5" selected>2.5 minutes</option>
+                  <option value="5">5 minutes</option><option value="10">10 minutes</option>
+                </select>
+              </div>
             <div class="set-item">
               <div class="set-copy">
                 <div class="set-title">Library backup</div>
@@ -596,7 +616,7 @@
             <div class="set-group-title">Advanced</div>
             <div class="set-nav-list">
               <button type="button" id="btn-backup-manager" class="set-nav">
-                <span>Backup Manager</span>
+                <span>Backup manager</span>
                 <svg class="set-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6" /></svg>
               </button>
               <div class="set-item set-item-stack snapshot-block" id="snapshot-block">
@@ -608,11 +628,11 @@
                 </div>
               </div>
               <button type="button" id="btn-open-logs" class="set-nav">
-                <span>Open Logs Folder</span>
+                <span>Open logs folder</span>
                 <svg class="set-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6" /></svg>
               </button>
               <button type="button" id="btn-check-updates" class="set-nav">
-                <span>Check for Updates</span>
+                <span>Check for updates</span>
                 <svg class="set-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6" /></svg>
               </button>
 
@@ -626,7 +646,7 @@
               <img class="set-app-icon" src="assets/icon.png" alt="" />
               <div class="set-app-text">
                 <div class="set-app-name">SILO</div>
-                <div class="set-app-version">Version 0.5.5</div>
+                <div class="set-app-version">Version 0.5.7</div>
               </div>
             </div>
             <p class="set-app-tag">Every game. Its own place.</p>
@@ -818,6 +838,39 @@
     </div>
   </div>
 
+
+  <!-- POWER MENU MODAL — Sleep, Shut Down, or Quit SILO -->
+  <div id="power-overlay" class="hidden">
+    <div id="power-dialog" class="glass-panel settings-modal power-modal" role="dialog" aria-modal="true" aria-labelledby="power-title">
+      <div class="settings-head">
+        <div class="settings-title" id="power-title">Power</div>
+        <p class="settings-desc" id="power-desc">Your PC, or just SILO.</p>
+      </div>
+
+      <div class="settings-body">
+        <div class="settings-section">
+          <div class="power-choices">
+            <button type="button" id="btn-power-sleep" class="close-choice-btn power-choice-btn">
+              <span class="power-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20.9 13.4A9 9 0 0 1 10.6 3.1a9 9 0 1 0 10.3 10.3Z"/></svg></span><span><span class="close-choice-title">Sleep</span>
+              <span class="close-choice-desc">Keeps your session open</span></span>
+            </button>
+            <button type="button" id="btn-power-shutdown" class="close-choice-btn power-choice-btn power-choice-btn-danger">
+              <span class="power-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v9M7 6a9 9 0 1 0 10 0"/></svg></span><span><span class="close-choice-title">Shut down</span>
+              <span class="close-choice-desc">Hold to turn off this PC</span></span>
+            </button>
+            <button type="button" id="btn-power-quit" class="close-choice-btn power-choice-btn">
+              <span class="power-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 4H5v16h5m4-12 5 4-5 4m-5-4h10"/></svg></span><span><span class="close-choice-title">Quit SILO</span>
+              <span class="close-choice-desc">Returns to the desktop</span></span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-footer">
+        <button type="button" id="btn-power-cancel" class="settings-back">Cancel</button>
+      </div>
+    </div>
+  </div>
 
   <!-- SCAN RESULTS MODAL -->
   <div id="scan-results-overlay" class="hidden">
@@ -1076,6 +1129,10 @@
     </div>
   </div>
 
+  <div id="idle-screensaver" hidden aria-hidden="true">
+    <div class="saver-layer"></div><div class="saver-layer"></div>
+    <div class="saver-clock"><div class="saver-time"></div><div class="saver-date"></div><div class="saver-battery" hidden></div></div>
+  </div>
   <script type="module" src="js/app.js"></script>
 </body>
 </html>

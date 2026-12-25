@@ -17,6 +17,26 @@ use std::path::{Path, PathBuf};
 use silo_core::discovery::{self, DiscoveryCandidate};
 use walkdir::WalkDir;
 
+/// List the immediate subfolders of each root that exists, for "Find on this
+/// PC". A root that cannot be read is skipped, not reported: the search is a
+/// convenience, and one missing folder must not hide the others.
+pub fn save_folders(roots: &[String]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            out.push((name, entry.path().display().to_string()));
+        }
+    }
+    out
+}
+
 /// One executable the scan believes is a game.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ScannedGame {

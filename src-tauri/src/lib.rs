@@ -1,4 +1,5 @@
 mod commands;
+mod power_status;
 pub mod data_paths;
 pub mod discovery;
 pub mod display;
@@ -78,6 +79,11 @@ pub fn run() {
             commands::window_maximize,
             commands::window_close,
             commands::window_start_dragging,
+            commands::quit_app,
+            commands::is_gaming_session_active,
+            power_status::get_battery_percent,
+            commands::system_sleep,
+            commands::system_shutdown,
             commands::scan_folder,
             commands::fetch_steam_metadata,
             commands::fetch_wallpaper_bytes,

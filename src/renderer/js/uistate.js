@@ -14,6 +14,7 @@ const KEY = 'silo.ui';
 const WRITE_DEBOUNCE_MS = 250;
 
 let writeTimer = null;
+let pendingState = null;
 
 /* The stored hint, or null when there is nothing usable. */
 export function readUiState() {
@@ -27,27 +28,51 @@ export function readUiState() {
   }
 }
 
+function writeUiState(state) {
+  try {
+    window.localStorage.setItem(KEY, JSON.stringify(state));
+  } catch (e) {
+    /* storage may be full or blocked; the launcher still works without it */
+  }
+}
+
 /* Records one field of the route memory, keeping the others (debounced, so
    arrow-key browsing does not write on every frame). */
 export function rememberUiState(patch) {
-  const merged = { ...(readUiState() || {}), ...patch };
+  const merged = { ...(pendingState || readUiState() || {}), ...patch };
+  pendingState = merged;
   if (writeTimer !== null) clearTimeout(writeTimer);
   writeTimer = setTimeout(() => {
     writeTimer = null;
-    try {
-      window.localStorage.setItem(KEY, JSON.stringify(merged));
-    } catch (e) {
-      /* storage may be full or blocked; the launcher still works without it */
-    }
+    pendingState = null;
+    writeUiState(merged);
   }, WRITE_DEBOUNCE_MS);
+}
+
+/* Persists route memory immediately, e.g. right before launching a game that
+   may tear down the WebView in Gaming Mode. */
+export function rememberUiStateNow(patch) {
+  const merged = { ...(pendingState || readUiState() || {}), ...patch };
+  if (writeTimer !== null) {
+    clearTimeout(writeTimer);
+    writeTimer = null;
+  }
+  pendingState = null;
+  writeUiState(merged);
 }
 
 /* Flushes the pending write immediately: used before the window is released,
    so a route change in the last moment is not lost. */
 export function flushUiState() {
-  if (writeTimer === null) return;
-  clearTimeout(writeTimer);
-  writeTimer = null;
+  if (writeTimer !== null) {
+    clearTimeout(writeTimer);
+    writeTimer = null;
+  }
+  if (pendingState !== null) {
+    const state = pendingState;
+    pendingState = null;
+    writeUiState(state);
+  }
 }
 
 /* The game id that should be focused when the rebuilt renderer boots. */

@@ -15,6 +15,7 @@ import {
 import { showPage, currentPage } from './pages.js';
 import { isKeyboardOpen, openKeyboard, handleKeyboardPad } from './osk.js';
 import { scrollFromStick } from './pagescroll.js';
+import { screensaverConsumesPad } from './screensaver.js';
 
 // Gamepad
 const DEADZONE = 0.4;
@@ -270,6 +271,11 @@ function paintOnboardingFocus() {
 }
 
 function handlePad(pad, dt = 1 / 60) {
+  // Keep sampling button edges while the screensaver owns the controller.
+  if (screensaverConsumesPad()) {
+    for (const [index, key] of [[0,'A'],[1,'B'],[2,'X'],[3,'Y'],[4,'LB'],[5,'RB'],[9,'START']]) btnPressed(pad, index, key);
+    return;
+  }
   const now = Date.now();
   const modalOpen = !document.getElementById('modal-overlay').classList.contains('hidden');
   const metadataOpen = !document.getElementById('metadata-overlay').classList.contains('hidden');

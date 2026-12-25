@@ -573,6 +573,16 @@ body.gamepad-active #topnav.revealed .topnav-shoulder { display: block; }
 .topnav-item.active { color: var(--accent); }
 .topnav-item.active .topnav-icon { opacity: 1; }
 .topnav-item:focus-visible .topnav-icon { opacity: 1; transform: scale(1.06); }
+.topnav-icon-svg {
+  width: 26px;
+  height: 26px;
+  opacity: 0.9;
+  transition: opacity 200ms ease, transform 200ms ease;
+  pointer-events: none;
+}
+.topnav-item:hover .topnav-icon-svg,
+.topnav-item.active .topnav-icon-svg { opacity: 1; }
+.topnav-item:focus-visible .topnav-icon-svg { opacity: 1; transform: scale(1.06); }
 
 /* The active marker: a restrained underline in the accent, nothing more. */
 .topnav-item::after {
@@ -3324,6 +3334,15 @@ body.show-game-titles #details-panel.has-logo #details-logo-caption {
 
 /* Close confirmation modal — modal overlay + minimise-to-tray vs exit choice */
 #close-confirm-overlay.hidden { display: none; }
+#power-overlay.hidden { display: none; }
+#power-overlay:not(.hidden) {
+  position: fixed; inset: 0; z-index: 2200; display: grid; place-items: center;
+  padding: 20px; background: var(--scrim);
+}
+#power-overlay:not(.hidden) .power-modal { width: min(460px, 92vw); }
+.power-choice-btn:focus-visible { outline: none; background: var(--surface-2); border-color: var(--accent); }
+.power-choice-btn-danger:hover,
+.power-choice-btn-danger:focus-visible { border-color: var(--danger, #e05252); }
 #close-confirm-overlay:not(.hidden) {
   position: fixed; inset: 0; z-index: 2200; display: grid; place-items: center;
   padding: 20px; background: var(--scrim);
@@ -8228,4 +8247,102 @@ body.gamepad-active #page-host .page-screen .page-pad-hint { display: inline-fle
 #page-host #settings-modal .set-nav { font-size: calc(14px * var(--ui-scale)); padding: calc(11px * var(--ui-scale)) 0; }
 #page-host #settings-modal .toggle-title { font-size: var(--page-label); font-weight: 600; }
 #page-host #settings-modal .toggle-sub { font-size: var(--page-hint); }
+#page-host #settings-modal :is(.set-desc, .toggle-sub, .close-behaviour-desc) { color: #9a9aa2; }
+#page-host #settings-modal .settings-hint { color: #9a9aa2; }
+#page-host #settings-modal .snapshot-row #snapshot-select { flex: 0 1 360px; width: 360px; max-width: 100%; }
+#page-host #settings-modal .set-item:has(#screensaver-minutes) { align-items: center; }
+#page-host #settings-modal label[for="screensaver-minutes"] {
+  display: block;
+  margin: 0;
+  font-family: inherit;
+  font-size: var(--page-label);
+  font-weight: 600;
+  color: var(--text);
+  text-transform: none;
+  letter-spacing: normal;
+}
+#page-host #settings-modal #screensaver-minutes {
+  width: 160px;
+  min-width: 160px;
+  flex: 0 0 160px;
+  margin-left: auto;
+  box-sizing: border-box;
+  color-scheme: dark;
+}
+#page-host #settings-modal #screensaver-minutes:disabled { opacity: .5; cursor: not-allowed; }
+#screensaver-minutes option { background: #151519; color: #ededf0; }
+#settings-modal #btn-art-retry[hidden] { display: none !important; }
+@supports (appearance: base-select) and selector(::picker(select)) {
+  #screensaver-minutes, #screensaver-minutes::picker(select) { appearance: base-select; }
+  #screensaver-minutes::picker(select) {
+    background: #151519;
+    color: #ededf0;
+    border: 1px solid #303036;
+    border-radius: 10px;
+    padding: 4px;
+  }
+  #screensaver-minutes option { border-radius: 6px; padding: 8px 12px; }
+  #screensaver-minutes option:is(:hover, :focus, :checked) { background: var(--accent-soft); color: #fff; }
+}
 #page-host #settings-modal .settings-back { display: none; }
+
+/* Idle artwork and its logo share one crossfading layer. */
+#idle-screensaver[hidden] { display: none !important; }
+#idle-screensaver {
+  position: fixed; inset: 0; z-index: 10000; overflow: hidden; background: #000;
+  opacity: 0; transition: opacity 600ms ease-in-out;
+}
+#idle-screensaver.shown { opacity: 1; transition-duration: 1500ms; }
+.saver-layer { position: absolute; inset: 0; overflow: hidden; opacity: 0; transition: opacity 3s ease-in-out; }
+.saver-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.saver-layer::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(to top, rgba(0,0,0,.8), transparent 48%);
+}
+.saver-logo, .saver-title { position: absolute; z-index: 1; right: 5vw; bottom: 5vh; }
+.saver-logo, .saver-title { animation: saver-drift 48s ease-in-out infinite alternate; }
+.saver-logo { width: min(360px, 32vw); height: min(160px, 24vh); object-fit: contain; object-position: right bottom; }
+.saver-title { color: white; font-size: 32px; font-weight: 600; }
+.saver-clock { position: absolute; z-index: 3; left: 5vw; bottom: 5vh; color: white; pointer-events: none; animation: saver-drift 48s ease-in-out infinite alternate; }
+.saver-time { font-size: clamp(54px, 7vw, 120px); line-height: 1; font-weight: 500; font-variant-numeric: tabular-nums; }
+.saver-date, .saver-battery { margin-top: 8px; font-size: clamp(16px, 1.6vw, 26px); color: #ddd; }
+@keyframes saver-drift { from { transform: translate(0, 0); } to { transform: translate(5px, -5px); } }
+@media (prefers-reduced-motion: reduce) { .saver-clock, .saver-logo, .saver-title { animation: none; } }
+
+/* Power dialog */
+#power-overlay:not(.hidden) #power-dialog {
+  width: min(460px, 92vw); max-height: 92vh; display: flex; flex-direction: column;
+  padding: 28px; background: #000; border: 1px solid #1d1d21; border-radius: 24px;
+  box-shadow: none; color: #fff; overflow: auto;
+}
+#power-dialog .settings-head, #power-dialog .settings-body, #power-dialog .settings-section,
+#power-dialog .settings-footer { padding: 0; margin: 0; border: 0; background: transparent; }
+#power-dialog .settings-head { padding: 10px 16px 0; }
+#power-dialog .settings-title { font-size: 40px; font-weight: 600; line-height: 1.15; color: #fff; }
+#power-dialog .settings-desc { font-size: 16px; color: #a1a1aa; margin: 8px 0 0; }
+#power-dialog .settings-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+#power-dialog .power-choices { margin-top: 28px; }
+#power-dialog .power-choice-btn {
+  position: relative; overflow: hidden; width: 100%; display: flex; flex-direction: row;
+  align-items: center; gap: 16px; min-height: 90px; padding: 14px 16px; margin: 0;
+  background: transparent; border: 1px solid transparent; border-radius: 14px;
+}
+#power-dialog .power-choice-btn > span { position: relative; z-index: 1; }
+#power-dialog .power-choice-btn > span:not(.power-icon) { display: flex; flex-direction: column; gap: 6px; }
+#power-dialog .power-icon { width: 56px; height: 56px; border: 1px solid #303036; border-radius: 50%; display: grid; place-items: center; flex: 0 0 56px; }
+#power-dialog .power-icon svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#power-dialog .close-choice-title { font-size: 22px; font-weight: 600; }
+#power-dialog .close-choice-desc { font-size: 14px; font-weight: 400; color: #a1a1aa; margin-top: 0; white-space: nowrap; }
+#power-dialog #btn-power-sleep { border-color: var(--power-accent, #c9d6ff); background: #0e0e10; }
+#power-dialog #btn-power-sleep .power-icon { background: var(--power-accent, #c9d6ff); color: var(--accent-ink, #000); border-color: transparent; }
+#power-dialog #btn-power-shutdown { color: #ff8d8d; }
+#power-dialog #btn-power-shutdown .power-icon { border-color: #633438; }
+#power-dialog #btn-power-shutdown::before { content: ''; position: absolute; inset: 0; background: rgba(255,90,90,.22); transform: scaleX(var(--hold-progress, 0)); transform-origin: left; }
+#power-dialog #btn-power-quit { margin-top: 18px; border-radius: 0; border-top: 1px solid #242428; }
+#power-dialog .power-choice-btn:focus-visible, #power-dialog .settings-back:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+#power-dialog .settings-footer { margin-top: 32px; }
+#power-dialog #btn-power-cancel { width: 100%; height: 44px; border: 1px solid #303036; border-radius: 10px; background: #000; color: #fff; font-size: 16px; font-weight: 500; letter-spacing: normal; }
+
+/* Keep the arrows visible when hover overlaps the accent selection fill. */
+#details-actions .dock-delete:is(:focus-visible, .dock-focus) .delete-x { color: var(--accent-ink); }
+#details-actions .dock-delete:is(:focus-visible, .dock-focus) .delete-arrow path { fill: var(--accent-ink); }

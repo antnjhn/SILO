@@ -100,6 +100,7 @@ pub struct LibrarySnapshot {
 
 /// A snapshot name is a bare file name: the renderer never gets to name a path,
 /// so a restore cannot reach outside the snapshots folder.
+#[cfg(test)]
 fn is_snapshot_name(name: &str) -> bool {
     !name.is_empty()
         && Path::new(name).file_name().and_then(|part| part.to_str()) == Some(name)
@@ -149,30 +150,16 @@ pub fn list_library_snapshots(app: AppHandle) -> Vec<LibrarySnapshot> {
     snapshots.into_iter().map(|(_, snapshot)| snapshot).collect()
 }
 
-/// Puts one snapshot back. The library it replaces is written the normal way,
-/// so the current contents become the newest `.bak` and a fresh snapshot before
-/// anything changes: restoring the wrong copy is itself undoable.
+/// Add missing games from a snapshot after saving a permanent safety copy.
 #[tauri::command]
 pub fn restore_library_snapshot(app: AppHandle, name: String) -> Result<usize, String> {
-    let clean = name.trim();
-    if !is_snapshot_name(clean) {
-        return Err("That is not a library snapshot.".to_string());
-    }
-    let dir = library_snapshots_dir(&app).ok_or("The library folder is unavailable.")?;
-    let mut games = read_snapshot(&dir, clean)?;
-    // Install state is checked against this machine, not restored from the day
-    // the copy was taken: a snapshot from before an uninstall would otherwise
-    // bring back a tile that claims to be installed.
-    for game in &mut games {
-        game.is_installed = Some(game.exe_path.as_ref().is_some_and(|path| Path::new(path).exists()));
-    }
-    let count = games.len();
-    save_games_atomic(&app, &games)?;
-    Ok(count)
+    let paths = crate::data_paths::data_paths(&app);
+    silo_platform::library_snapshots::restore_missing(paths.root(), &name)
 }
 
 /// Reads one snapshot out of its folder. Kept apart from the command so the
 /// refusal cases can be tested without an app handle or a real library.
+#[cfg(test)]
 fn read_snapshot(dir: &Path, name: &str) -> Result<Vec<Game>, String> {
     if !is_snapshot_name(name) {
         return Err("That is not a library snapshot.".to_string());
@@ -3412,6 +3399,63 @@ pub fn window_close(window: tauri::Window) {
 #[tauri::command]
 pub fn window_start_dragging(window: tauri::Window) {
     window.start_dragging().ok();
+}
+
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    let session_active = crate::gaming_session_guard::session_is_active();
+    crate::gaming_lifecycle::request_quit(&app, session_active);
+}
+
+#[tauri::command]
+pub fn is_gaming_session_active() -> bool {
+    crate::gaming_session_guard::session_is_active()
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "PowrProf")]
+extern "system" {
+    fn SetSuspendState(hibernate: i32, force_critical: i32, disable_wake_event: i32) -> i32;
+}
+
+#[tauri::command]
+pub fn system_sleep() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        // SAFETY: `SetSuspendState` takes three plain integer flags and asks
+        // Windows to suspend the system (hibernate = 0 selects Sleep).
+        let ok = unsafe { SetSuspendState(0, 0, 0) };
+        if ok == 0 {
+            return Err(format!(
+                "Windows could not enter sleep mode: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Sleep is only supported on Windows.".to_string())
+    }
+}
+
+#[tauri::command]
+pub fn system_shutdown() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let status = std::process::Command::new("shutdown")
+            .args(["/s", "/t", "0"])
+            .status()
+            .map_err(|e| format!("Could not start shutdown: {e}"))?;
+        if !status.success() {
+            return Err(format!("Windows shutdown exited with status {status}"));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Shutdown is only supported on Windows.".to_string())
+    }
 }
 
 /// The blacklist lives in `silo-platform` so folder scanning, library import and

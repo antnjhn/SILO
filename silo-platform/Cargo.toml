@@ -45,6 +45,10 @@ windows = { version = "0.58", features = [
     # windows 0.58 gates `ShellExecuteExW` behind this feature even though the
     # elevation retry does not touch the registry.
     "Win32_System_Registry",
+    "Win32_UI_HiDpi",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The store readers ask the registry where Steam and GOG are installed. winreg
+# is the same crate the Tauri command layer used, so both read the same keys.
+winreg = "0.55"
